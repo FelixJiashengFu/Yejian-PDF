@@ -1,0 +1,18 @@
+{
+  "name": "yejian-pdf",
+  "displayName": "Yejian PDF · 页间 PDF",
+  "description": "Pure, quiet PDF reader with 24 reading backgrounds, 15 paper-ink themes, local PDF.js parsing, thumbnails, and reading memory in Antigravity's sidebar and side pane.",
+  "version": "1.1.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Jiasheng Fu",
+    "url": "https://github.com/FelixJiashengFu"
+  },
+  "homepage": "https://github.com/FelixJiashengFu/Yejian-PDF",
+  "repository": "https://github.com/FelixJiashengFu/Yejian-PDF",
+  "suggestedPrompts": [
+    "打开页间 PDF 阅读器，体验内置阅读示例",
+    "用页间 PDF 的星空背景和羊皮纸纸墨打开我的 PDF",
+    "查看页间 PDF 的 24 种阅读背景和 15 种纸墨推荐搭配"
+  ]
+}

@@ -1,5 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  RESOURCE_MIME_TYPE,
+  registerAppResource,
+  registerAppTool,
+} from '@modelcontextprotocol/ext-apps/server';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ServerConfig } from './config.js';
@@ -21,7 +27,7 @@ import {
   verifyFileSha256,
 } from './data/product-info.js';
 import { extractPdfText, getPdfInfo, searchPdfText } from './pdf/engine.js';
-import { loadPdfSource } from './pdf/loader.js';
+import { loadPdfSource, type LoadedPdfSource, type PdfSourceInput } from './pdf/loader.js';
 import {
   generateInteractiveReaderHtml,
   renderPdfPage,
@@ -30,6 +36,8 @@ import {
 import { ReadingMemoryStore } from './storage/reading-memory.js';
 import { formatBytes } from './utils/format.js';
 import { resolveSafeLocalPath } from './utils/security.js';
+
+const APP_UI_URI = 'ui://yejian-pdf/reader.html';
 
 function textResult(text: string) {
   return {
@@ -47,11 +55,175 @@ function errorResult(err: unknown) {
 
 export function createYejianMcpServer(config: ServerConfig): McpServer {
   const memoryStore = new ReadingMemoryStore(config.dataDir);
+  const openDocCache = new Map<string, LoadedPdfSource>();
+
+  const cacheOpenSource = (source: LoadedPdfSource): string => {
+    for (const [id, existing] of openDocCache.entries()) {
+      if (existing.docKey === source.docKey && existing.resolvedLocation === source.resolvedLocation) {
+        return id;
+      }
+    }
+    if (openDocCache.size >= 6) {
+      const oldestKey = openDocCache.keys().next().value;
+      if (oldestKey) openDocCache.delete(oldestKey);
+    }
+    const docId = randomUUID();
+    openDocCache.set(docId, source);
+    return docId;
+  };
+
+  const resolveAppSource = async (
+    args: PdfSourceInput & { doc_id?: string; file_name?: string }
+  ): Promise<LoadedPdfSource> => {
+    if (args.doc_id && openDocCache.has(args.doc_id)) {
+      return openDocCache.get(args.doc_id)!;
+    }
+    const source = await loadPdfSource(args, config);
+    if (args.file_name && source.sourceKind === 'base64') {
+      const safeName = path.basename(args.file_name.trim()) || source.fileName;
+      return {
+        ...source,
+        fileName: safeName,
+        docKey: `${safeName}::${source.fileSize}`,
+      };
+    }
+    return source;
+  };
 
   const server = new McpServer({
     name: 'yejian-pdf-mcp',
     version: YEJIAN_VERSION,
   });
+
+  // ---------------------------------------------------------------------------
+  // MCP App UI Resource & Sidebar / Aux Pane Entrypoint
+  // ---------------------------------------------------------------------------
+  registerAppResource(
+    server,
+    'Yejian PDF Reader UI',
+    APP_UI_URI,
+    {
+      description:
+        'Interactive Yejian PDF reader UI with 24 backgrounds, 15 paper-ink themes, thumbnail drawer, local reading memory, and search.',
+      _meta: {
+        ui: {
+          prefersBorder: false,
+        },
+      },
+    },
+    async () => {
+      const html = await fs.readFile(config.appHtmlPath, 'utf8');
+      return {
+        contents: [
+          {
+            uri: APP_UI_URI,
+            mimeType: RESOURCE_MIME_TYPE,
+            text: html,
+            _meta: {
+              ui: {
+                prefersBorder: false,
+              },
+            },
+          },
+        ],
+      };
+    }
+  );
+
+  registerAppTool(
+    server,
+    'yejian_open_reader',
+    {
+      title: 'Yejian PDF · 页间 PDF',
+      description:
+        'Open the interactive Yejian PDF reader panel in Antigravity sidebar, side pane, or inline view with 24 reading backgrounds, 15 paper-ink themes, thumbnails, and reading memory. 打开交互式「页间 PDF」阅读器面板（支持侧边栏常驻入口、内置示例或指定本地 PDF）。',
+      inputSchema: {
+        file_path: z
+          .string()
+          .optional()
+          .describe('Optional local PDF file path to open / 可选要打开的本地 PDF 路径'),
+        use_sample: z
+          .boolean()
+          .optional()
+          .describe('Open built-in Yejian sample PDF when file_path is omitted / 是否打开内置示例 PDF'),
+        page: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe('Optional initial 1-based page number / 可选初始页码'),
+        background: z
+          .string()
+          .optional()
+          .describe('Optional initial background ID or Chinese name / 可选初始阅读背景'),
+        paper_ink: z
+          .string()
+          .optional()
+          .describe('Optional initial paper-ink ID or Chinese name / 可选初始页面纸墨'),
+        zoom: z
+          .number()
+          .int()
+          .min(50)
+          .max(250)
+          .optional()
+          .describe('Optional initial zoom 50-250% / 可选初始缩放比例'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+        },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: '页间 PDF' },
+            { type: 'global', title: '页间 PDF' },
+          ],
+        },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (args) => {
+      try {
+        const input = args ?? {};
+        const prefs = await memoryStore.getPreferences();
+        const recent = await memoryStore.listDocuments();
+        const resolvedBg = input.background
+          ? resolveBackground(input.background)?.id ?? prefs.background
+          : prefs.background;
+        const resolvedInk = input.paper_ink
+          ? resolvePaperInk(input.paper_ink).id
+          : prefs.paperInk;
+
+        const targetLabel = input.file_path
+          ? path.basename(input.file_path)
+          : 'sample-yejian.pdf（内置阅读示例）';
+
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `已打开「页间 PDF」交互阅读器：${targetLabel}（背景: ${resolvedBg}，纸墨: ${resolvedInk}，最近记忆文档: ${recent.length} 份）。`,
+            },
+          ],
+          structuredContent: {
+            initialFilePath: input.file_path || '',
+            initialUseSample: input.use_sample ?? !input.file_path,
+            initialPage: input.page ?? null,
+            initialBackground: resolvedBg,
+            initialPaperInk: resolvedInk,
+            initialZoom: input.zoom ?? prefs.zoom,
+            recentCount: recent.length,
+          },
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
 
   // ---------------------------------------------------------------------------
   // 1. yejian_list_themes
@@ -701,6 +873,300 @@ export function createYejianMcpServer(config: ServerConfig): McpServer {
         }
 
         return textResult(exported.html);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // App-only Tools (hidden from model, callable by Yejian PDF UI via app.callServerTool)
+  // ---------------------------------------------------------------------------
+  registerAppTool(
+    server,
+    'yejian_app_bootstrap',
+    {
+      title: 'App Bootstrap',
+      description: 'Load saved preferences and recent reading memory for the Yejian PDF UI.',
+      inputSchema: {},
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+          visibility: ['app'],
+        },
+      },
+    },
+    async () => {
+      try {
+        const preferences = await memoryStore.getPreferences();
+        const recentDocs = await memoryStore.listDocuments();
+        return {
+          content: [{ type: 'text' as const, text: 'ok' }],
+          structuredContent: { preferences, recentDocs },
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  registerAppTool(
+    server,
+    'yejian_app_open_pdf',
+    {
+      title: 'App Open PDF',
+      description: 'Open and cache a PDF source for interactive Yejian UI reading.',
+      inputSchema: {
+        file_path: z.string().optional().describe('Local PDF path'),
+        pdf_base64: z.string().optional().describe('Base64 PDF bytes'),
+        file_name: z.string().optional().describe('Original file name for uploaded PDF'),
+        use_sample: z.boolean().optional().describe('Open built-in sample PDF'),
+        password: z.string().optional().describe('Optional PDF password'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const input = args ?? {};
+        const source = await resolveAppSource(input);
+        const info = await getPdfInfo(source, input.password, true);
+        const docId = cacheOpenSource(source);
+        const savedMemory = await memoryStore.getDocument(info.docKey);
+        return {
+          content: [{ type: 'text' as const, text: `Opened ${info.fileName}` }],
+          structuredContent: {
+            docId,
+            docKey: info.docKey,
+            fileName: info.fileName,
+            fileSizeBytes: info.fileSizeBytes,
+            pageCount: info.pageCount,
+            metadata: info.metadata,
+            outline: info.outline,
+            savedMemory,
+          },
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  registerAppTool(
+    server,
+    'yejian_app_render_page',
+    {
+      title: 'App Render Page',
+      description: 'Render a single PDF page in original color for client-side instant paper-ink theming.',
+      inputSchema: {
+        doc_id: z.string().optional().describe('Cached open document ID'),
+        file_path: z.string().optional().describe('Fallback local PDF path'),
+        use_sample: z.boolean().optional().describe('Fallback sample PDF'),
+        password: z.string().optional().describe('Optional PDF password'),
+        page: z.number().int().min(1).describe('1-based page number'),
+        zoom: z.number().int().min(50).max(250).optional().describe('Render zoom scale'),
+        format: z.enum(['png', 'jpeg', 'webp']).optional().describe('Output image format'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const source = await resolveAppSource(args);
+        const rendered = await renderPdfPage(source, {
+          password: args.password,
+          page: args.page,
+          zoom: args.zoom ?? 120,
+          paperInk: 'original',
+          includeScene: false,
+          format: args.format ?? 'png',
+        });
+        const dataUrl = `data:${rendered.mimeType};base64,${rendered.buffer.toString('base64')}`;
+        return {
+          content: [{ type: 'text' as const, text: `Page ${rendered.page}/${rendered.totalPages}` }],
+          structuredContent: {
+            page: rendered.page,
+            totalPages: rendered.totalPages,
+            width: rendered.width,
+            height: rendered.height,
+            mimeType: rendered.mimeType,
+            dataUrl,
+          },
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  registerAppTool(
+    server,
+    'yejian_app_thumbnails',
+    {
+      title: 'App Thumbnails',
+      description: 'Render individual page thumbnails for the Yejian thumbnail drawer.',
+      inputSchema: {
+        doc_id: z.string().optional().describe('Cached open document ID'),
+        file_path: z.string().optional().describe('Fallback local PDF path'),
+        use_sample: z.boolean().optional().describe('Fallback sample PDF'),
+        password: z.string().optional().describe('Optional PDF password'),
+        start_page: z.number().int().min(1).optional().describe('Start page'),
+        end_page: z.number().int().min(1).optional().describe('End page'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const input = args ?? {};
+        const source = await resolveAppSource(input);
+        const info = await getPdfInfo(source, input.password, false);
+        const start = Math.max(1, Math.min(input.start_page ?? 1, info.pageCount));
+        const end = Math.max(
+          start,
+          Math.min(input.end_page ?? Math.min(info.pageCount, start + 11), start + 11, info.pageCount)
+        );
+
+        const thumbnails: Array<{ page: number; dataUrl: string }> = [];
+        for (let p = start; p <= end; p++) {
+          const r = await renderPdfPage(source, {
+            password: input.password,
+            page: p,
+            zoom: 50,
+            paperInk: 'original',
+            includeScene: false,
+            format: 'jpeg',
+          });
+          thumbnails.push({
+            page: p,
+            dataUrl: `data:${r.mimeType};base64,${r.buffer.toString('base64')}`,
+          });
+        }
+
+        return {
+          content: [{ type: 'text' as const, text: `Thumbnails ${start}-${end}` }],
+          structuredContent: {
+            startPage: start,
+            endPage: end,
+            totalPages: info.pageCount,
+            thumbnails,
+          },
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  registerAppTool(
+    server,
+    'yejian_app_search',
+    {
+      title: 'App Search PDF',
+      description: 'Search text inside the active PDF for the Yejian UI.',
+      inputSchema: {
+        doc_id: z.string().optional().describe('Cached open document ID'),
+        file_path: z.string().optional().describe('Fallback local PDF path'),
+        use_sample: z.boolean().optional().describe('Fallback sample PDF'),
+        password: z.string().optional().describe('Optional PDF password'),
+        query: z.string().min(1).describe('Search keyword'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const source = await resolveAppSource(args);
+        const res = await searchPdfText(source, {
+          password: args.password,
+          query: args.query,
+          maxMatches: 25,
+        });
+        return {
+          content: [{ type: 'text' as const, text: `${res.totalMatches} matches` }],
+          structuredContent: res as unknown as Record<string, unknown>,
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  registerAppTool(
+    server,
+    'yejian_app_save_state',
+    {
+      title: 'App Save State',
+      description: 'Persist reading position and appearance preferences from the Yejian UI.',
+      inputSchema: {
+        doc_key: z.string().optional().describe('Document key'),
+        file_name: z.string().optional().describe('File name'),
+        file_size_bytes: z.number().int().min(0).optional().describe('File size'),
+        last_page: z.number().int().min(1).optional().describe('Last page'),
+        total_pages: z.number().int().min(1).optional().describe('Total pages'),
+        zoom: z.number().int().min(50).max(250).optional().describe('Zoom %'),
+        background: z.string().optional().describe('Background ID'),
+        paper_ink: z.string().optional().describe('Paper-ink ID'),
+        custom_paper_color: z.string().optional().describe('Custom paper hex'),
+        custom_ink_color: z.string().optional().describe('Custom ink hex'),
+        dim_percent: z.number().min(0).max(60).optional().describe('Dim %'),
+        blur_px: z.number().min(0).max(16).optional().describe('Blur px'),
+      },
+      _meta: {
+        ui: {
+          resourceUri: APP_UI_URI,
+          visibility: ['app'],
+        },
+      },
+    },
+    async (args) => {
+      try {
+        const input = args ?? {};
+        const preferences = await memoryStore.savePreferences({
+          background: input.background,
+          paperInk: input.paper_ink,
+          zoom: input.zoom,
+          dimPercent: input.dim_percent,
+          blurPx: input.blur_px,
+          customPaperColor: input.custom_paper_color,
+          customInkColor: input.custom_ink_color,
+        });
+
+        let document = null;
+        if (input.doc_key) {
+          document = await memoryStore.saveDocument(input.doc_key, {
+            fileName: input.file_name,
+            fileSizeBytes: input.file_size_bytes,
+            lastPage: input.last_page,
+            totalPages: input.total_pages,
+            zoom: input.zoom,
+            background: input.background,
+            paperInk: input.paper_ink,
+            customPaperColor: input.custom_paper_color,
+            customInkColor: input.custom_ink_color,
+          });
+        }
+
+        return {
+          content: [{ type: 'text' as const, text: 'saved' }],
+          structuredContent: { saved: true, preferences, document },
+        };
       } catch (err) {
         return errorResult(err);
       }

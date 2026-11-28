@@ -21,6 +21,7 @@ export interface ServerConfig {
   packageRoot: string;
   repoRoot: string | null;
   samplePdfPath: string;
+  appHtmlPath: string;
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -74,6 +75,9 @@ export function loadConfig(argv: string[] = process.argv.slice(2)): ServerConfig
   const packageRoot = resolvePackageRoot();
   const repoRoot = resolveRepoRoot(packageRoot);
   const samplePdfPath = path.join(packageRoot, 'assets', 'sample-yejian.pdf');
+  let appHtmlPath = process.env.YEJIAN_APP_HTML?.trim()
+    ? path.resolve(process.env.YEJIAN_APP_HTML.trim())
+    : path.join(packageRoot, 'dist', 'app.html');
 
   let transport: TransportMode =
     (process.env.YEJIAN_MCP_TRANSPORT?.trim().toLowerCase() as TransportMode) === 'http'
@@ -103,43 +107,64 @@ export function loadConfig(argv: string[] = process.argv.slice(2)): ServerConfig
     maxPdfBytes = 52428800;
   }
 
+  const takeValue = (arg: string, eqIdx: number, iRef: { i: number }): string | undefined => {
+    if (eqIdx !== -1) {
+      return arg.slice(eqIdx + 1);
+    }
+    const next = argv[iRef.i + 1];
+    if (next !== undefined) {
+      iRef.i++;
+      return next;
+    }
+    return undefined;
+  };
+
   for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    const next = argv[i + 1];
-    if (arg === '--transport' && next) {
-      transport = next.toLowerCase() === 'http' ? 'http' : 'stdio';
-      i++;
-    } else if (arg === '--http') {
+    const rawArg = argv[i];
+    const eqIdx = rawArg.indexOf('=');
+    const flag = eqIdx !== -1 ? rawArg.slice(0, eqIdx) : rawArg;
+    const iRef = { i };
+
+    if (flag === '--transport') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) transport = val.toLowerCase() === 'http' ? 'http' : 'stdio';
+    } else if (flag === '--http') {
       transport = 'http';
-    } else if (arg === '--stdio') {
+    } else if (flag === '--stdio') {
       transport = 'stdio';
-    } else if (arg === '--http-mode' && next) {
-      const m = next.toLowerCase();
+    } else if (flag === '--http-mode') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      const m = val?.toLowerCase();
       if (m === 'auto' || m === 'stateful' || m === 'stateless') {
         httpMode = m;
       }
-      i++;
-    } else if (arg === '--host' && next) {
-      host = next;
-      i++;
-    } else if (arg === '--port' && next) {
-      const parsed = Number.parseInt(next, 10);
-      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 65535) {
-        port = parsed;
+    } else if (flag === '--host') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) host = val;
+    } else if (flag === '--port') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) {
+        const parsed = Number.parseInt(val, 10);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 65535) {
+          port = parsed;
+        }
       }
-      i++;
-    } else if (arg === '--api-key' && next) {
-      apiKey = next;
-      i++;
-    } else if (arg === '--json-response') {
+    } else if (flag === '--api-key') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) apiKey = val;
+    } else if (flag === '--json-response') {
       jsonResponseOnly = true;
-    } else if (arg === '--allowed-dirs' && next) {
-      allowedDirs = parseAllowedDirs(next);
-      i++;
-    } else if (arg === '--data-dir' && next) {
-      dataDir = path.resolve(next);
-      i++;
+    } else if (flag === '--allowed-dirs') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) allowedDirs = parseAllowedDirs(val);
+    } else if (flag === '--data-dir') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) dataDir = path.resolve(val);
+    } else if (flag === '--app-html') {
+      const val = takeValue(rawArg, eqIdx, iRef);
+      if (val) appHtmlPath = path.resolve(val);
     }
+    i = iRef.i;
   }
 
   return {
@@ -157,5 +182,6 @@ export function loadConfig(argv: string[] = process.argv.slice(2)): ServerConfig
     packageRoot,
     repoRoot,
     samplePdfPath,
+    appHtmlPath,
   };
 }

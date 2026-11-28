@@ -13,6 +13,7 @@
     "dist",
     "assets",
     "configs",
+    "antigravity-plugin",
     "README.md",
     "LICENSE",
     "server.json"
@@ -32,7 +33,8 @@
     "stdio"
   ],
   "scripts": {
-    "build": "tsc",
+    "build:ui": "node scripts/build-ui.mjs",
+    "build": "tsc && node scripts/build-ui.mjs",
     "generate:sample": "node scripts/generate-sample-pdf.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -41,6 +43,7 @@
     "prepublishOnly": "npm run generate:sample && npm run build && npm test"
   },
   "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@napi-rs/canvas": "^1.2.1",
     "pdfjs-dist": "5.6.205",
@@ -48,6 +51,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
     "pdf-lib": "^1.17.1",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"

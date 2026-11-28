@@ -38,7 +38,7 @@ describe('End-to-end MCP transports (stdio, Streamable HTTP, Legacy SSE)', () =>
     closers.push(() => client.close());
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(9);
+    expect(tools).toHaveLength(16);
 
     const themesRes = await client.callTool({
       name: 'yejian_list_themes',
@@ -122,7 +122,7 @@ describe('End-to-end MCP transports (stdio, Streamable HTTP, Legacy SSE)', () =>
     const rawToolsJson = (await rawToolsResp.json()) as {
       result: { tools: Array<{ name: string }> };
     };
-    expect(rawToolsJson.result.tools).toHaveLength(9);
+    expect(rawToolsJson.result.tools).toHaveLength(16);
 
     // 5. Official StreamableHTTPClientTransport (stateful session)
     const streamClient = new Client({ name: 'streamable-tester', version: '1.0.0' });

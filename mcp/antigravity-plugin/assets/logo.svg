@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Yejian PDF">
+  <rect x="8" y="13" width="22" height="39" rx="5" fill="#D97757" fill-opacity="0.16" stroke="#D97757" stroke-width="2.6"/>
+  <rect x="34" y="13" width="22" height="39" rx="5" fill="#D97757" fill-opacity="0.10" stroke="#D97757" stroke-width="2.6"/>
+  <path d="M30 18c1.2-.9 2.8-.9 4 0M30 47c1.2-.9 2.8-.9 4 0" stroke="#D97757" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M14 23h10M14 30h10M14 37h7M40 23h10M40 30h10M40 37h7" stroke="#D97757" stroke-width="2.4" stroke-linecap="round" stroke-opacity="0.88"/>
+  <circle cx="51" cy="11" r="3.5" fill="#D97757"/>
+</svg>
