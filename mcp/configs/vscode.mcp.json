@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "yejian-pdf": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["/ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js"]
+    }
+  }
+}

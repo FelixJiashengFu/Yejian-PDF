@@ -1,0 +1,21 @@
+services:
+  yejian-pdf-mcp:
+    build: .
+    container_name: yejian-pdf-mcp
+    restart: unless-stopped
+    ports:
+      - "3333:3333"
+    environment:
+      YEJIAN_MCP_TRANSPORT: "http"
+      YEJIAN_MCP_HTTP_MODE: "auto"
+      YEJIAN_MCP_HOST: "0.0.0.0"
+      YEJIAN_MCP_PORT: "3333"
+      YEJIAN_MCP_API_KEY: "${YEJIAN_MCP_API_KEY:-change-me-in-production}"
+      YEJIAN_ALLOWED_DIRS: "/data/pdfs"
+      YEJIAN_DATA_DIR: "/data/memory"
+    volumes:
+      - ./pdfs:/data/pdfs:ro
+      - yejian_memory:/data/memory
+
+volumes:
+  yejian_memory:

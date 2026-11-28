@@ -73,6 +73,13 @@ Windows 版已在本次发布整理中核对实机界面，Mac 版画面由作�
 
 视频使用作者提供的一张 Windows 与两张 Mac 版实机截图，配合中文动效字幕，讲述创作初衷、阅读外观、本地解析、导航缩放、记忆功能和双平台下载。时长 2 分 23 秒，采用安静的无声呈现；Windows 截图使用软件内置示例，Mac 截图展示作者提供的阅读画面。[视频文字稿](docs/VIDEO-SCRIPT.zh-CN.md) · [字幕文件](media/Yejian-PDF-1.1.0-introduction-zh-CN.srt)
 
+## MCP 服务（适配主流中美 AI 平台）
+
+本仓库在 [`mcp/`](mcp/README.md) 目录提供了基于 **TypeScript + PDF.js** 的通用 MCP 服务（`yejian-pdf-mcp`），支持同时以本地 `stdio` 与远程双协议 `Streamable HTTP (/mcp)` + `Legacy SSE (/sse)` 运行，并严格扁平化所有工具 Schema，可直接接入 **Claude Desktop / Code、ChatGPT / Codex、Cursor、VS Code、Windsurf、Cline、Gemini CLI、Cherry Studio、Trae、通义灵码、文心快码、CodeBuddy、Dify、Coze、阿里百炼、魔搭 ModelScope、腾讯元器、火山方舟、百度千帆** 等中美平台。
+
+- 能力包含：本地 PDF 元信息/目录/文本提取与搜索、24 种阅读背景与 15 种纸墨渲染、逐页缩略图目录、本机阅读位置记忆、离线交互 HTML 预览、v1.1.0 安装包 SHA-256 校验。
+- 快速查看接入方式与各平台模板：[MCP 使用说明](mcp/README.md) · [中美 AI 平台接入矩阵](mcp/configs/PLATFORMS.zh-CN.md)
+
 ## 关于本仓库
 
-本仓库用于分发安装包、产品介绍、实机截图和介绍视频。软件源码未在本次发布中提供。公开下载不等同于授予开源许可；软件权利归原权利人所有，第三方组件遵循各自许可。
+本仓库用于分发安装包、产品介绍、实机截图、介绍视频与 [`mcp/`](mcp/README.md) MCP 服务。桌面客户端软件源码未在本次发布中提供；公开下载桌面安装包不等同于授予开源许可，桌面端权利归原权利人所有，第三方组件遵循各自许可。[`mcp/`](mcp/README.md) 子项目中的 MCP 服务端代码采用独立的 [MIT 许可](mcp/LICENSE)。

@@ -1,0 +1,22 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      allowedDirs:
+        type: string
+        title: Allowed PDF Directories
+        description: Optional comma/semicolon-separated local directory allowlist
+      dataDir:
+        type: string
+        title: Reading Memory Directory
+        description: Optional override for local reading memory JSON storage
+  commandFunction: |-
+    (config) => ({
+      command: 'npx',
+      args: ['-y', 'yejian-pdf-mcp'],
+      env: {
+        ...(config.allowedDirs ? { YEJIAN_ALLOWED_DIRS: config.allowedDirs } : {}),
+        ...(config.dataDir ? { YEJIAN_DATA_DIR: config.dataDir } : {})
+      }
+    })

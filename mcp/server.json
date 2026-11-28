@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.FelixJiashengFu/yejian-pdf-mcp",
+  "title": "Yejian PDF (页间 PDF) Universal MCP Server",
+  "description": "Local PDF.js parsing, 24 reading backgrounds, 15 paper-ink themes (360 combinations), thumbnail grid, reading memory, and Streamable HTTP + Legacy SSE + stdio compatibility across US & Chinese AI platforms.",
+  "version": "1.1.0",
+  "repository": {
+    "url": "https://github.com/FelixJiashengFu/Yejian-PDF",
+    "source": "github",
+    "subfolder": "mcp"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "yejian-pdf-mcp",
+      "version": "1.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:3333/mcp"
+    },
+    {
+      "type": "sse",
+      "url": "http://127.0.0.1:3333/sse"
+    }
+  ]
+}

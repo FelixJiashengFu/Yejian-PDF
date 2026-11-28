@@ -1,0 +1,11 @@
+{
+  "context_servers": {
+    "yejian-pdf": {
+      "command": {
+        "path": "node",
+        "args": ["/ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js"]
+      },
+      "settings": {}
+    }
+  }
+}

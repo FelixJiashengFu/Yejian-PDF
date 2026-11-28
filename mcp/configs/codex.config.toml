@@ -1,0 +1,3 @@
+[mcp_servers.yejian-pdf]
+command = "node"
+args = ["/ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js"]

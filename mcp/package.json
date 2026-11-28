@@ -1,0 +1,55 @@
+{
+  "name": "yejian-pdf-mcp",
+  "version": "1.1.0",
+  "description": "Universal Model Context Protocol (MCP) server for Yejian PDF (页间 PDF): local PDF.js parsing, 24 backgrounds, 15 paper-ink themes, thumbnail grid, reading memory, and Streamable HTTP + Legacy SSE + stdio compatibility across US & Chinese AI platforms.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "yejian-pdf-mcp": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "assets",
+    "configs",
+    "README.md",
+    "LICENSE",
+    "server.json"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "pdf",
+    "yejian-pdf",
+    "pdfjs",
+    "theme",
+    "streamable-http",
+    "sse",
+    "stdio"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "generate:sample": "node scripts/generate-sample-pdf.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/cli.js",
+    "start:http": "node dist/cli.js --transport http",
+    "prepublishOnly": "npm run generate:sample && npm run build && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.2.1",
+    "pdfjs-dist": "5.6.205",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "pdf-lib": "^1.17.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

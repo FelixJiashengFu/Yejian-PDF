@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "yejian-pdf-stdio": {
+      "name": "页间 PDF (Local stdio)",
+      "type": "stdio",
+      "command": "node",
+      "args": ["/ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js"]
+    },
+    "yejian-pdf-http": {
+      "name": "页间 PDF (Streamable HTTP)",
+      "type": "streamableHttp",
+      "url": "http://127.0.0.1:3333/mcp"
+    },
+    "yejian-pdf-sse": {
+      "name": "页间 PDF (Legacy SSE)",
+      "type": "sse",
+      "url": "http://127.0.0.1:3333/sse"
+    }
+  }
+}
