@@ -185,6 +185,8 @@ pub struct AppearanceState {
     pub language: crate::i18n::Lang,
     /// Show the script English subtitle under 页间 in the brand capsule.
     pub script_subtitle: bool,
+    /// Brand capsule folded down to the seal (click the seal to unfold).
+    pub brand_collapsed: bool,
 }
 
 impl Default for AppearanceState {
@@ -210,6 +212,7 @@ impl Default for AppearanceState {
             sharpen: 0.0,
             language: crate::i18n::Lang::Zh,
             script_subtitle: true,
+            brand_collapsed: false,
         }
     }
 }
@@ -254,10 +257,12 @@ impl AppearanceState {
     /// Reset the reading look. The interface language and the brand subtitle are interface
     /// preferences rather than part of the look, so they survive a reset.
     pub fn reset_to_defaults(&mut self) {
-        let (language, script_subtitle) = (self.language, self.script_subtitle);
+        let (language, script_subtitle, brand_collapsed) =
+            (self.language, self.script_subtitle, self.brand_collapsed);
         *self = Self::default();
         self.language = language;
         self.script_subtitle = script_subtitle;
+        self.brand_collapsed = brand_collapsed;
     }
 }
 
@@ -276,6 +281,8 @@ pub struct DocumentTab {
     pub page_sizes_pt: Vec<PageSizePt>,
     pub outline: Vec<OutlineNode>,
     pub annotations: DocumentAnnotations,
+    /// Handwriting tool state for this tab.
+    pub ink: crate::ink::InkState,
 
     pub current_page: u32,
     pub scroll_ratio: f64,
@@ -346,6 +353,7 @@ impl DocumentTab {
             page_sizes_pt,
             outline,
             annotations,
+            ink: crate::ink::InkState::default(),
             current_page: 1,
             scroll_ratio: 0.0,
             last_scroll_offset: egui::Vec2::ZERO,
@@ -425,6 +433,8 @@ pub struct FocusTimerState {
     pub accumulated_secs: f64,
     pub last_tick: Option<Instant>,
     pub completed_cycles: u32,
+    /// Saved window placement: [x, y, width, height] in points (height is informational).
+    pub saved_rect: Option<[f32; 4]>,
 }
 
 impl Default for FocusTimerState {
@@ -437,6 +447,7 @@ impl Default for FocusTimerState {
             accumulated_secs: 0.0,
             last_tick: Some(Instant::now()),
             completed_cycles: 0,
+            saved_rect: None,
         }
     }
 }

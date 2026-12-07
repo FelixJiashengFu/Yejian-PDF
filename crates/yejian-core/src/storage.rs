@@ -185,6 +185,12 @@ pub struct GlobalPreferences {
     /// Whether the brand capsule shows its script English subtitle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_subtitle: Option<bool>,
+    /// The brand capsule is folded down to just the seal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_collapsed: Option<bool>,
+    /// Position and size of the focus timer window: [x, y, width, height] in points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_rect: Option<[f32; 4]>,
 }
 
 fn default_background_id() -> String {
@@ -226,6 +232,8 @@ impl Default for GlobalPreferences {
             window_height: None,
             language: None,
             script_subtitle: None,
+            brand_collapsed: None,
+            timer_rect: None,
         }
     }
 }
@@ -252,6 +260,8 @@ pub struct GlobalPreferencesPatch {
     pub window_height: Option<f32>,
     pub language: Option<String>,
     pub script_subtitle: Option<bool>,
+    pub brand_collapsed: Option<bool>,
+    pub timer_rect: Option<[f32; 4]>,
 }
 
 /// Top-level JSON structure of `reading-memory.json` (`version: 1`).
@@ -490,6 +500,12 @@ impl ReadingMemoryStore {
         if let Some(v) = patch.script_subtitle {
             p.script_subtitle = Some(v);
         }
+        if let Some(v) = patch.brand_collapsed {
+            p.brand_collapsed = Some(v);
+        }
+        if let Some(v) = patch.timer_rect {
+            p.timer_rect = Some(v);
+        }
         p.updated_at = now_iso8601();
 
         let saved = p.clone();
@@ -586,6 +602,63 @@ pub struct HighlightEntry {
     pub updated_at: String,
 }
 
+/// Kind of handwriting stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InkTool {
+    /// Opaque pen line whose width follows pen pressure.
+    #[default]
+    Pen,
+    /// Wide translucent marker drawn under the text.
+    Highlighter,
+}
+
+/// One handwritten stroke (mouse, pen tablet, touch, Apple Pencil) on a page.
+///
+/// Points are `[x, y, pressure]`: x and y are normalized (0..1, top-left origin) in the
+/// page's unrotated frame, so strokes stay on the same words at any zoom or rotation;
+/// pressure is 0..1 (0.5 when the device reports none).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InkStroke {
+    pub id: String,
+    pub page: u32,
+    #[serde(default)]
+    pub tool: InkTool,
+    /// `#RRGGBB`.
+    pub color: String,
+    /// Nominal line width as a fraction of the page width.
+    pub width: f32,
+    pub points: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+impl InkStroke {
+    /// A new stroke with a fresh id; coordinates are rounded to keep saved files small.
+    pub fn new(
+        page: u32,
+        tool: InkTool,
+        color: impl Into<String>,
+        width: f32,
+        points: Vec<[f32; 3]>,
+    ) -> Self {
+        let round = |v: f32, k: f32| (v * k).round() / k;
+        Self {
+            id: Uuid::new_v4().to_string(),
+            page: page.max(1),
+            tool,
+            color: color.into(),
+            width,
+            points: points
+                .into_iter()
+                .map(|[x, y, p]| [round(x, 10_000.0), round(y, 10_000.0), round(p, 100.0)])
+                .collect(),
+            created_at: now_iso8601(),
+        }
+    }
+}
+
 /// Freeform page or margin reading note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -611,6 +684,9 @@ pub struct DocumentAnnotations {
     pub highlights: Vec<HighlightEntry>,
     #[serde(default)]
     pub notes: Vec<PageNoteEntry>,
+    /// Handwriting, in drawing order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ink: Vec<InkStroke>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -751,6 +827,38 @@ impl AnnotationStore {
         doc_ann.highlights.push(entry.clone());
         self.save_file(&state)?;
         Ok(entry)
+    }
+
+    /// Save a finished handwriting stroke.
+    pub fn add_ink(&self, doc_key: &str, stroke: InkStroke) -> Result<InkStroke> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        doc_ann.ink.push(stroke.clone());
+        self.save_file(&state)?;
+        Ok(stroke)
+    }
+
+    /// Delete handwriting strokes by id; returns how many were removed.
+    pub fn remove_ink(&self, doc_key: &str, ids: &[String]) -> Result<usize> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let Some(doc_ann) = state.documents.get_mut(doc_key) else {
+            return Ok(0);
+        };
+        let before = doc_ann.ink.len();
+        doc_ann.ink.retain(|s| !ids.contains(&s.id));
+        let removed = before - doc_ann.ink.len();
+        if removed > 0 {
+            self.save_file(&state)?;
+        }
+        Ok(removed)
     }
 
     pub fn update_highlight_note(

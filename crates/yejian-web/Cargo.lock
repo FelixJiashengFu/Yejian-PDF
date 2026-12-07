@@ -4259,7 +4259,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yejian-core"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "base64",
  "directories",
@@ -4284,7 +4284,7 @@ dependencies = [
 
 [[package]]
 name = "yejian-web"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "eframe",
  "egui",

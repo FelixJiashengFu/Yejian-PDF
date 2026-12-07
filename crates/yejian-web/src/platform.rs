@@ -123,3 +123,18 @@ pub fn read_dropped(file: egui::DroppedFileHandle, inbox: &Inbox, ctx: &egui::Co
         });
     }
 }
+
+/// Whether the contact touching the screen right now is a pen (Apple Pencil). Set by a
+/// pointer-event listener in index.html.
+#[cfg(target_arch = "wasm32")]
+pub fn pencil_down() -> bool {
+    web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(&w, &"__yejianPen".into()).ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pencil_down() -> bool {
+    false
+}

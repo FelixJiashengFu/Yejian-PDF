@@ -10,11 +10,17 @@ use crate::cli::LayoutMode;
 use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
 use crate::state::{DocumentTab, FocusTimerState, PointerTool, ZoomMode};
-use crate::style::{YejianPalette, floating_glass, kai, script};
+use crate::style::{YejianPalette, floating_glass, kai};
 
 #[derive(Debug, Clone)]
 pub enum ChromeAction {
     OpenFileDialog,
+    /// Fold the brand capsule down to the seal, or unfold it.
+    ToggleBrandCollapsed,
+    /// Enter or leave handwriting mode.
+    ToggleInk,
+    /// Events from the ink toolbar.
+    Ink(Vec<crate::ink::InkEvent>),
     SelectTab(usize),
     CloseTab(usize),
     ToggleSidebar,
@@ -53,6 +59,7 @@ pub fn show_top_bar(
     toolkit_open: bool,
     fullscreen: bool,
     script_subtitle: bool,
+    brand_collapsed: bool,
     palette: &YejianPalette,
 ) -> Vec<ChromeAction> {
     let mut actions = Vec::new();
@@ -61,46 +68,33 @@ pub fn show_top_bar(
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
 
-        // 1. Brand + document capsule.
+        // 1. Brand + document capsule. Clicking the seal or 页间 folds it down to the seal.
         glass_ui::capsule(ui, palette, true, |ui| {
             ui.set_height(32.0);
             ui.add_space(3.0);
-            let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+            let (seal_rect, seal_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
             draw_yejian_seal(ui.painter(), seal_rect);
+            let fold_tip = if brand_collapsed {
+                crate::i18n::tr("展开品牌条", "Show the brand bar")
+            } else {
+                crate::i18n::tr("收起品牌条", "Fold the brand bar")
+            };
+            let mut toggled = seal_resp.on_hover_text(fold_tip).clicked();
+            if brand_collapsed {
+                ui.add_space(3.0);
+                if toggled {
+                    actions.push(ChromeAction::ToggleBrandCollapsed);
+                }
+                return;
+            }
             ui.add_space(4.0);
-            // 页间 in Kaishu, followed by an optional script "PDF Reader" on the same baseline.
-            let title = ui
-                .painter()
-                .layout_no_wrap("页间".into(), kai(18.0), palette.text_primary);
-            let subtitle = script_subtitle.then(|| {
-                ui.painter()
-                    .layout_no_wrap("PDF Reader".into(), script(16.0), palette.text_muted)
-            });
-            let gap = 5.0;
-            let width = title.size().x + subtitle.as_ref().map_or(0.0, |s| gap + s.size().x);
-            let (word, _) = ui.allocate_exact_size(vec2(width.ceil(), 30.0), Sense::hover());
-            let baseline = word.center().y + 6.0;
-            let title_ascent = title.rows.first().map_or(title.size().y * 0.8, |r| {
-                r.row
-                    .glyphs
-                    .first()
-                    .map_or(title.size().y * 0.8, |g| g.pos.y)
-            });
-            let title_x = word.left();
-            ui.painter().galley(
-                pos2(title_x, baseline - title_ascent),
-                title.clone(),
-                palette.text_primary,
-            );
-            if let Some(sub) = subtitle {
-                let sub_ascent = sub.rows.first().map_or(sub.size().y * 0.8, |r| {
-                    r.row.glyphs.first().map_or(sub.size().y * 0.8, |g| g.pos.y)
-                });
-                ui.painter().galley(
-                    pos2(title_x + title.size().x + gap, baseline - sub_ascent),
-                    sub,
-                    palette.text_muted,
-                );
+            let word = crate::icons::brand_lockup(ui, palette, script_subtitle, 18.0);
+            if word.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            toggled |= word.on_hover_text(fold_tip).clicked();
+            if toggled {
+                actions.push(ChromeAction::ToggleBrandCollapsed);
             }
 
             if tabs.len() == 1
@@ -535,6 +529,22 @@ pub fn show_bottom_floating_pill(
                         }
                     }
 
+                    // Handwriting (mouse, pen, touch, Apple Pencil)
+                    if small_pill_icon(
+                        ui,
+                        IconKind::Pen,
+                        crate::i18n::tr(
+                            "手写批注 (P)：鼠标、手写笔或触控书写",
+                            "Handwriting (P): write with a mouse, pen or touch",
+                        ),
+                        tab.ink.active(),
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        actions.push(ChromeAction::ToggleInk);
+                    }
+
                     // Pointer tool toggle (Text Select vs Hand Pan)
                     let is_hand = tab.pointer_tool == PointerTool::HandPan;
                     if small_pill_icon(
@@ -615,179 +625,246 @@ pub fn paint_bottom_progress_bar(
     );
 }
 
-/// Floating Focus Timer / Pomodoro & Live Session Reading Stats Card (bottom-left of viewport).
+/// Base width of the focus timer card; resizing scales everything in it from here.
+const TIMER_BASE_W: f32 = 236.0;
+
+/// Floating focus timer and live reading stats. Drag the card to move it; drag the grip in
+/// its lower-right corner to resize it. Returns true when the user finished moving or
+/// resizing it, so the placement can be saved.
 pub fn show_focus_timer_hud(
     ctx: &egui::Context,
     timer: &mut FocusTimerState,
     tab: &DocumentTab,
     viewport_rect: Rect,
     palette: &YejianPalette,
-) {
+) -> bool {
     if !timer.visible {
-        return;
+        return false;
     }
 
-    let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("yejian_focus_timer_hud"))
-        .anchor(
-            Align2::LEFT_BOTTOM,
-            vec2(
-                viewport_rect.left() - screen.left() + 18.0,
-                viewport_rect.bottom() - screen.bottom() - 22.0,
-            ),
-        )
+    let width = timer
+        .saved_rect
+        .map_or(TIMER_BASE_W, |r| r[2])
+        .clamp(200.0, 560.0);
+    let k = width / TIMER_BASE_W;
+    let default_pos = timer.saved_rect.map_or(
+        pos2(
+            viewport_rect.left() + 18.0,
+            viewport_rect.bottom() - 22.0 - 200.0 * k,
+        ),
+        |r| pos2(r[0], r[1]),
+    );
+    let mut layout_done = false;
+    let area = egui::Area::new(egui::Id::unique("yejian_focus_timer_hud"))
+        .default_pos(default_pos)
+        .movable(true)
+        .constrain_to(ctx.content_rect())
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            floating_glass(ui, palette, 22.0, Margin::same(14), |ui| {
-                ui.set_width(236.0);
-                ui.horizontal(|ui| {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                    paint_icon(ui.painter(), ir, IconKind::Timer, palette.accent_warm);
-                    ui.label(
-                        RichText::new(if timer.pomodoro_mode {
-                            crate::i18n::tr("专注番茄钟", "Pomodoro")
-                        } else {
-                            crate::i18n::tr("自由阅读计时", "Reading stopwatch")
-                        })
-                        .size(12.5)
-                        .strong()
-                        .color(palette.text_primary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if glass_ui::close_button(ui, crate::i18n::tr("关闭", "Close"), palette)
-                            .clicked()
-                        {
-                            timer.visible = false;
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                let secs = timer.display_secs();
-                let mins = secs / 60;
-                let rem = secs % 60;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{mins:02}:{rem:02}"))
-                            .size(30.0)
-                            .monospace()
+            // Labels must not grab the drag, or the card cannot be moved by its text.
+            ui.style_mut().interaction.selectable_labels = false;
+            floating_glass(
+                ui,
+                palette,
+                22.0 * k,
+                Margin::same((14.0 * k) as i8),
+                |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0 * k), Sense::hover());
+                        paint_icon(ui.painter(), ir, IconKind::Timer, palette.accent_warm);
+                        ui.label(
+                            RichText::new(if timer.pomodoro_mode {
+                                crate::i18n::tr("专注番茄钟", "Pomodoro")
+                            } else {
+                                crate::i18n::tr("自由阅读计时", "Reading stopwatch")
+                            })
+                            .size(12.5 * k)
                             .strong()
                             .color(palette.text_primary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if glass_ui::chip(
-                            ui,
-                            None,
-                            if timer.running {
-                                crate::i18n::tr("暂停", "Pause")
-                            } else {
-                                crate::i18n::tr("开始", "Start")
-                            },
-                            !timer.running,
-                            palette,
-                            26.0,
-                        )
-                        .clicked()
-                        {
-                            timer.running = !timer.running;
-                            timer.last_tick = timer.running.then(std::time::Instant::now);
-                        }
-                        if glass_ui::chip(
-                            ui,
-                            None,
-                            crate::i18n::tr("重置", "Reset"),
-                            false,
-                            palette,
-                            26.0,
-                        )
-                        .clicked()
-                        {
-                            timer.accumulated_secs = 0.0;
-                            timer.last_tick = timer.running.then(std::time::Instant::now);
-                        }
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if glass_ui::close_button(ui, crate::i18n::tr("关闭", "Close"), palette)
+                                .clicked()
+                            {
+                                timer.visible = false;
+                            }
+                        });
                     });
-                });
 
-                ui.add_space(6.0);
-                let modes = [
-                    (crate::i18n::tr("25 分钟", "25 min"), true, 25 * 60),
-                    (crate::i18n::tr("45 分钟", "45 min"), true, 45 * 60),
-                    (crate::i18n::tr("正计时", "Stopwatch"), false, 0),
-                ];
-                let current = modes
-                    .iter()
-                    .position(|(_, mode, target)| {
-                        timer.pomodoro_mode == *mode
-                            && (!*mode || timer.pomodoro_target_secs == *target)
-                    })
-                    .unwrap_or(0);
-                let segs: Vec<glass_ui::Seg<'_>> = modes
-                    .iter()
-                    .map(|(l, _, _)| glass_ui::Seg::text(l))
-                    .collect();
-                if let Some(i) = glass_ui::segmented(
-                    ui,
-                    "yejian_timer_modes",
-                    &segs,
-                    current,
-                    palette,
-                    28.0,
-                    true,
-                ) {
-                    let (_, mode, target) = modes[i];
-                    timer.pomodoro_mode = mode;
-                    if mode {
-                        timer.pomodoro_target_secs = target;
+                    ui.add_space(6.0 * k);
+                    let secs = timer.display_secs();
+                    let mins = secs / 60;
+                    let rem = secs % 60;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{mins:02}:{rem:02}"))
+                                .size(30.0 * k)
+                                .monospace()
+                                .strong()
+                                .color(palette.text_primary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0 * k;
+                            if glass_ui::chip(
+                                ui,
+                                None,
+                                if timer.running {
+                                    crate::i18n::tr("暂停", "Pause")
+                                } else {
+                                    crate::i18n::tr("开始", "Start")
+                                },
+                                !timer.running,
+                                palette,
+                                26.0 * k,
+                            )
+                            .clicked()
+                            {
+                                timer.running = !timer.running;
+                                timer.last_tick = timer.running.then(std::time::Instant::now);
+                            }
+                            if glass_ui::chip(
+                                ui,
+                                None,
+                                crate::i18n::tr("重置", "Reset"),
+                                false,
+                                palette,
+                                26.0 * k,
+                            )
+                            .clicked()
+                            {
+                                timer.accumulated_secs = 0.0;
+                                timer.last_tick = timer.running.then(std::time::Instant::now);
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0 * k);
+                    let modes = [
+                        (crate::i18n::tr("25 分钟", "25 min"), true, 25 * 60),
+                        (crate::i18n::tr("45 分钟", "45 min"), true, 45 * 60),
+                        (crate::i18n::tr("正计时", "Stopwatch"), false, 0),
+                    ];
+                    let current = modes
+                        .iter()
+                        .position(|(_, mode, target)| {
+                            timer.pomodoro_mode == *mode
+                                && (!*mode || timer.pomodoro_target_secs == *target)
+                        })
+                        .unwrap_or(0);
+                    let segs: Vec<glass_ui::Seg<'_>> = modes
+                        .iter()
+                        .map(|(l, _, _)| glass_ui::Seg::text(l))
+                        .collect();
+                    if let Some(i) = glass_ui::segmented(
+                        ui,
+                        "yejian_timer_modes",
+                        &segs,
+                        current,
+                        palette,
+                        28.0 * k,
+                        true,
+                    ) {
+                        let (_, mode, target) = modes[i];
+                        timer.pomodoro_mode = mode;
+                        if mode {
+                            timer.pomodoro_target_secs = target;
+                        }
+                        timer.accumulated_secs = 0.0;
+                        timer.last_tick = timer.running.then(std::time::Instant::now);
                     }
-                    timer.accumulated_secs = 0.0;
-                    timer.last_tick = timer.running.then(std::time::Instant::now);
-                }
 
-                ui.add_space(8.0);
-                glass_ui::hdivider(ui, palette);
-                ui.add_space(6.0);
+                    ui.add_space(8.0 * k);
+                    glass_ui::hdivider(ui, palette);
+                    ui.add_space(6.0 * k);
 
-                // Live session stats & ETA
-                let elapsed = tab.session_start_instant.elapsed().as_secs();
-                let pages_visited = tab.session_visited_pages.len().max(1);
-                let remaining_pages = tab.page_count().saturating_sub(tab.current_page);
-                let pace_pph = if elapsed >= 15 {
-                    (pages_visited as f64) / (elapsed as f64 / 3600.0)
-                } else {
-                    0.0
-                };
-                let eta_str = if pace_pph > 0.5 && remaining_pages > 0 {
-                    let eta_mins = ((remaining_pages as f64 / pace_pph) * 60.0).ceil() as u64;
-                    crate::trf!("预计余 {eta_mins} 分钟", "About {eta_mins} min left")
-                } else if remaining_pages == 0 {
-                    crate::i18n::tr("已读至末页", "Reached the last page").to_string()
-                } else {
-                    crate::i18n::tr("正在估算节奏", "Estimating your pace").to_string()
-                };
+                    // Live session stats & ETA
+                    let elapsed = tab.session_start_instant.elapsed().as_secs();
+                    let pages_visited = tab.session_visited_pages.len().max(1);
+                    let remaining_pages = tab.page_count().saturating_sub(tab.current_page);
+                    let pace_pph = if elapsed >= 15 {
+                        (pages_visited as f64) / (elapsed as f64 / 3600.0)
+                    } else {
+                        0.0
+                    };
+                    let eta_str = if pace_pph > 0.5 && remaining_pages > 0 {
+                        let eta_mins = ((remaining_pages as f64 / pace_pph) * 60.0).ceil() as u64;
+                        crate::trf!("预计余 {eta_mins} 分钟", "About {eta_mins} min left")
+                    } else if remaining_pages == 0 {
+                        crate::i18n::tr("已读至末页", "Reached the last page").to_string()
+                    } else {
+                        crate::i18n::tr("正在估算节奏", "Estimating your pace").to_string()
+                    };
 
-                ui.label(
-                    RichText::new(crate::trf!(
-                        "本次已读 {} 页 · 用时 {}m{}s",
-                        "{} pages this session · {}m{}s",
-                        pages_visited,
-                        elapsed / 60,
-                        elapsed % 60
-                    ))
-                    .size(11.0)
-                    .color(palette.text_secondary),
-                );
-                ui.label(
-                    RichText::new(crate::trf!(
-                        "进度 {:.0}% · {eta_str}",
-                        "{:.0}% read · {eta_str}",
-                        (tab.current_page as f32 / tab.page_count().max(1) as f32) * 100.0
-                    ))
-                    .size(11.0)
-                    .color(palette.text_muted),
-                );
-            });
+                    ui.label(
+                        RichText::new(crate::trf!(
+                            "本次已读 {} 页 · 用时 {}m{}s",
+                            "{} pages this session · {}m{}s",
+                            pages_visited,
+                            elapsed / 60,
+                            elapsed % 60
+                        ))
+                        .size(11.0 * k)
+                        .color(palette.text_secondary),
+                    );
+                    ui.label(
+                        RichText::new(crate::trf!(
+                            "进度 {:.0}% · {eta_str}",
+                            "{:.0}% read · {eta_str}",
+                            (tab.current_page as f32 / tab.page_count().max(1) as f32) * 100.0
+                        ))
+                        .size(11.0 * k)
+                        .color(palette.text_muted),
+                    );
+
+                    // Resize grip in the lower-right corner.
+                    let card = ui.min_rect().expand(14.0 * k);
+                    let grip = Rect::from_min_size(
+                        card.right_bottom() - vec2(22.0, 22.0),
+                        vec2(20.0, 20.0),
+                    );
+                    let resp = ui.interact(grip, ui.scope_id().with("timer_resize"), Sense::drag());
+                    let col = if resp.hovered() || resp.dragged() {
+                        palette.text_secondary
+                    } else {
+                        palette.text_muted.gamma_multiply(0.6)
+                    };
+                    for d in [5.0, 9.0, 13.0] {
+                        ui.painter().line_segment(
+                            [
+                                grip.right_bottom() - vec2(d, 3.0),
+                                grip.right_bottom() - vec2(3.0, d),
+                            ],
+                            egui::Stroke::new(1.2, col),
+                        );
+                    }
+                    if resp.hovered() || resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                    }
+                    if resp.dragged() {
+                        let dx = resp.drag_delta().x;
+                        let w = (width + dx).clamp(200.0, 560.0);
+                        let r = timer.saved_rect.get_or_insert([
+                            default_pos.x,
+                            default_pos.y,
+                            width,
+                            0.0,
+                        ]);
+                        r[2] = w;
+                    }
+                    if resp.drag_stopped() {
+                        layout_done = true;
+                    }
+                },
+            );
         });
+    let rect = area.response.rect;
+    if area.response.drag_stopped() {
+        layout_done = true;
+    }
+    let w = timer.saved_rect.map_or(width, |r| r[2]);
+    timer.saved_rect = Some([rect.left(), rect.top(), w, rect.height()]);
+    layout_done
 }
 
 fn small_pill_icon(
@@ -813,5 +890,38 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
     } else {
         let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{head}…")
+    }
+}
+
+/// Floating ink toolbar above the bottom pill while handwriting is on.
+pub fn show_ink_toolbar(
+    ctx: &egui::Context,
+    tab: &mut DocumentTab,
+    viewport_rect: Rect,
+    palette: &YejianPalette,
+) -> Vec<ChromeAction> {
+    if !tab.ink.active() {
+        return Vec::new();
+    }
+    let screen = ctx.content_rect();
+    let mut events = Vec::new();
+    egui::Area::new(egui::Id::unique("yejian_ink_toolbar"))
+        .order(egui::Order::Foreground)
+        .anchor(
+            Align2::CENTER_BOTTOM,
+            vec2(
+                viewport_rect.center().x - screen.center().x,
+                viewport_rect.bottom() - screen.bottom() - 74.0,
+            ),
+        )
+        .show(ctx, |ui| {
+            floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
+                events = crate::ink::toolbar(ui, &mut tab.ink, palette);
+            });
+        });
+    if events.is_empty() {
+        Vec::new()
+    } else {
+        vec![ChromeAction::Ink(events)]
     }
 }
