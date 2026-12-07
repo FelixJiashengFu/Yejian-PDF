@@ -10,7 +10,7 @@
 
 Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.2.0/Yejian-PDF-2.2.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.2.0/Yejian-PDF-2.2.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.3.0/Yejian-PDF-2.3.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.3.0/Yejian-PDF-2.3.0-mac-arm64.zip)
 
 [**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -73,6 +73,7 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 - **高分屏阅读**。桌面端依据视口和屏幕像素密度渲染 PDF，单页尺寸超过 3,072 物理像素时改用 1,024 像素分块。支持 25%–500% 缩放、适宽和适页。
 - **24 种背景与 15 种纸墨**。背景可选本地图片并调整暗度和虚化。智能保图在纸墨换色时保留图像的色彩层次，查看要求颜色准确的图表时可切回「原色」。
 - **定位和整理**。支持文档标签、真实 PDF 目录、缩略图、全文及正则搜索、框选文字、书签、高亮、页内笔记和 Markdown 导出。
+- **手写批注**。按 P 或底部的笔形按钮，用鼠标、数位笔、触摸屏书写，可选钢笔与荧光笔、粗细、橡皮擦和撤销；笔迹按页保存，缩放和旋转后仍贴在原文上。iPad 上 Apple Pencil 一碰就能写，手指照常滚动。
 - **阅读与 PDF 工具**。可用标尺、番茄钟和本地阅读统计，工具箱支持提取、拆分、合并、旋转及高分辨率图片导出。
 
 ![全文搜索「希望」，命中项在《呐喊》自序中高亮](media/novel/search.png)
@@ -105,6 +106,7 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 
 - **打开文件**：从「文件」App、iCloud 云盘或其他 App 的存储里选 PDF，也可以在分屏时直接拖进来。文件只在设备上打开，不会上传。
 - **缩放**：双指捏合，以手指中心为锚点平滑缩放；外接键盘和触控板同样支持 ⌘ + 滚轮与捏合。
+- **Apple Pencil 手写**：笔尖一碰页面就能写，手指照常滚动；笔迹保存在浏览器本地。
 - **记住进度**：每本书读到哪一页保存在浏览器本地，下次打开自动续读。
 - **引擎**：浏览器里没有 PDFium，网页版用纯 Rust 的 Hayro 渲染。
 

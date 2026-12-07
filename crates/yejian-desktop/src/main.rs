@@ -9,6 +9,7 @@ mod cli;
 mod glass;
 mod glass_ui;
 mod icons;
+mod ink;
 mod panels;
 mod state;
 mod style;

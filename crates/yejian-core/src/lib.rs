@@ -47,9 +47,9 @@ pub use security::{
 pub use storage::{
     AnnotationStore, BookReadingStats, BookmarkEntry, DocumentAnnotations, DocumentMemory,
     DocumentMemoryPatch, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
-    NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore, ReadingSession,
-    ReadingStatsStore, ReadingStatsSummary, default_data_dir, export_annotations_to_markdown,
-    make_doc_key, now_iso8601,
+    InkStroke, InkTool, NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore,
+    ReadingSession, ReadingStatsStore, ReadingStatsSummary, default_data_dir,
+    export_annotations_to_markdown, make_doc_key, now_iso8601,
 };
 pub use theme::{
     EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,

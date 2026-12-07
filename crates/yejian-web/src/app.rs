@@ -10,14 +10,15 @@ use eframe::egui::{
 use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
-    BACKGROUNDS, PAPER_INKS, PdfEngine, Polarity, RenderPageRequest, ThemeRenderOptions,
-    YejianDocument, render_background, resolve_paper_ink,
+    BACKGROUNDS, InkStroke, PAPER_INKS, PageRotation, PdfEngine, Polarity, RenderPageRequest,
+    ThemeRenderOptions, YejianDocument, render_background, resolve_paper_ink,
 };
 
 use crate::glass::{self, Surface};
 use crate::glass_ui::{self, Seg};
 use crate::i18n::{Lang, tr};
 use crate::icons::{IconKind, draw_yejian_seal};
+use crate::ink::{InkEvent, InkMode, InkState};
 use crate::platform::{self, Inbox};
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, floating_glass,
@@ -43,6 +44,12 @@ struct Settings {
     ink: String,
     /// Last page read, per document key.
     last_pages: HashMap<String, u32>,
+    /// Handwriting, per document key.
+    strokes: HashMap<String, Vec<InkStroke>>,
+    /// Brand capsule folded down to the seal.
+    brand_collapsed: bool,
+    /// An Apple Pencil writes straight away, without turning on handwriting first.
+    pencil_writes: bool,
 }
 
 impl Default for Settings {
@@ -53,6 +60,9 @@ impl Default for Settings {
             background: "sea_salt".into(),
             ink: "original".into(),
             last_pages: HashMap::new(),
+            strokes: HashMap::new(),
+            brand_collapsed: false,
+            pencil_writes: true,
         }
     }
 }
@@ -85,6 +95,7 @@ pub struct DevArgs {
     pub appearance: bool,
     pub window: Option<[f32; 2]>,
     pub screenshot: Option<PathBuf>,
+    pub pen: bool,
 }
 
 impl DevArgs {
@@ -96,6 +107,7 @@ impl DevArgs {
             match a.as_str() {
                 "--sample" => out.sample = true,
                 "--appearance" => out.appearance = true,
+                "--pen" => out.pen = true,
                 "--page" => out.page = args.next().and_then(|v| v.parse().ok()),
                 "--lang" => out.lang = args.next().and_then(|v| Lang::parse(&v)),
                 "--bg" => out.background = args.next(),
@@ -162,6 +174,9 @@ pub struct WebReaderApp {
     dev: DevArgs,
     shot_requested: bool,
     frames: u64,
+    ink: InkState,
+    /// Two-finger pan to apply while handwriting (fingers do not scroll then).
+    pan: Vec2,
 }
 
 impl WebReaderApp {
@@ -202,7 +217,13 @@ impl WebReaderApp {
             dev,
             shot_requested: false,
             frames: 0,
+            ink: InkState::default(),
+            pan: Vec2::ZERO,
         };
+        let mut app = app;
+        if app.dev.pen {
+            app.ink.mode = InkMode::Draw;
+        }
         if app.dev.sample {
             platform::fetch_sample(&app.inbox, &cc.egui_ctx);
         } else if let Some(p) = app.dev.pdf.clone() {
@@ -228,7 +249,7 @@ impl WebReaderApp {
         Lang::parse(&self.settings.lang).unwrap_or_default()
     }
 
-    fn ink(&self) -> yejian_core::ResolvedPaperInk {
+    fn paper_ink(&self) -> yejian_core::ResolvedPaperInk {
         resolve_paper_ink(Some(&self.settings.ink), None, None)
             .or_else(|_| resolve_paper_ink(Some("original"), None, None))
             .expect("the original paper ink always resolves")
@@ -338,7 +359,7 @@ impl WebReaderApp {
 
     fn render_page_texture(&mut self, ctx: &egui::Context, page: u32, width_px: u32) {
         let Some(doc) = &self.doc else { return };
-        let ink = self.ink();
+        let ink = self.paper_ink();
         let theme = ThemeRenderOptions {
             paper_ink: ink.clone(),
             preserve_images: true,
@@ -367,6 +388,32 @@ impl WebReaderApp {
                 );
             }
             Err(e) => log::warn!("page {page}: {e}"),
+        }
+    }
+
+    /// Save, erase, undo or clear handwriting for the open document.
+    fn apply_ink(&mut self, doc_key: &str, events: Vec<InkEvent>) {
+        let strokes = self
+            .settings
+            .strokes
+            .entry(doc_key.to_string())
+            .or_default();
+        for ev in events {
+            match ev {
+                InkEvent::Finished(s) => strokes.push(s),
+                InkEvent::Erase(ids) => strokes.retain(|s| !ids.contains(&s.id)),
+                InkEvent::Undo => {
+                    strokes.pop();
+                }
+                InkEvent::ClearPage => {
+                    let page = self.current_page;
+                    strokes.retain(|s| s.page != page);
+                }
+                InkEvent::Close => {
+                    self.ink.mode = InkMode::Off;
+                    self.ink.live = None;
+                }
+            }
         }
     }
 
@@ -420,9 +467,39 @@ impl WebReaderApp {
             self.zoom_by(ui.ctx(), zoom_factor, a - view.min);
         }
 
+        // Handwriting: with the pen on, every contact writes and two fingers pan; with it off,
+        // an Apple Pencil still writes (if allowed) while fingers scroll as usual.
+        let doc_key = self
+            .doc
+            .as_ref()
+            .map(|d| d.doc.doc_key().to_string())
+            .unwrap_or_default();
+        let drawing = self.ink.active() || (self.settings.pencil_writes && platform::pencil_down());
+        if !self.ink.brush_chosen {
+            let p = self.paper_ink().paper.rgb.as_array();
+            let dark =
+                0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0;
+            self.ink.brush = if dark { 3 } else { 0 };
+        }
+        if self.ink.active()
+            && let Some(t) = ui.input(|i| i.multi_touch())
+        {
+            self.pan += t.translation_delta;
+        }
+
         let mut scroll = egui::ScrollArea::both()
             .id_salt("yejian-web-pages")
             .auto_shrink([false, false]);
+        if drawing {
+            scroll = scroll.scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Never,
+                ..Default::default()
+            });
+        }
+        if self.pan != Vec2::ZERO && self.jump_to.is_none() && self.zoom_anchor.is_none() {
+            scroll = scroll.scroll_offset((self.last_offset - self.pan).max(Vec2::ZERO));
+            self.pan = Vec2::ZERO;
+        }
         if let Some(page) = self.jump_to.take() {
             self.zoom_anchor = None;
             let (py, _) = rects[(page.max(1) - 1) as usize];
@@ -433,15 +510,25 @@ impl WebReaderApp {
         }
 
         let settled = ui.input(|i| i.time) - self.zoom_changed_at > 0.3;
-        let ink_id = self.ink().id;
-        let paper = self.ink().paper.rgb.as_array();
+        let ink_id = self.paper_ink().id;
+        let paper = self.paper_ink().paper.rgb.as_array();
         let paper = Color32::from_rgb(paper[0], paper[1], paper[2]);
         let mut wanted: Option<(u32, u32, f32)> = None; // (page, width_px, distance)
         let mut visible = (u32::MAX, 0u32);
         let mut center_page = self.current_page;
+        let mut ink_events: Vec<InkEvent> = Vec::new();
+        let no_strokes = Vec::new();
+        let strokes = self.settings.strokes.get(&doc_key).unwrap_or(&no_strokes);
+        let ink_state = &mut self.ink;
+        let pages = &self.pages;
 
         let out = scroll.show_viewport(ui, |ui, vis| {
-            let (resp, painter) = ui.allocate_painter(content, Sense::hover());
+            let sense = if drawing {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            };
+            let (resp, painter) = ui.allocate_painter(content, sense);
             let origin = resp.rect.min;
             let mid = (vis.min.y + vis.max.y) * 0.5;
             let mut best = f32::MAX;
@@ -473,7 +560,7 @@ impl WebReaderApp {
                 painter.rect_filled(rect, CornerRadius::same(2), paper);
 
                 let want_px = (size.x * ppp).round().min(MAX_TEXTURE_PX) as u32;
-                match self.pages.get(&page) {
+                match pages.get(&page) {
                     Some(t) => {
                         painter.image(
                             t.tex.id(),
@@ -504,8 +591,26 @@ impl WebReaderApp {
                         }
                     }
                 }
+
+                crate::ink::paint_page_strokes(&painter, strokes, page, PageRotation::Deg0, rect);
+                if drawing {
+                    let erase = ink_state.mode == InkMode::Erase;
+                    ink_events.extend(crate::ink::handle_page_input(
+                        ui,
+                        &resp,
+                        ink_state,
+                        page,
+                        rect,
+                        PageRotation::Deg0,
+                        strokes,
+                        erase,
+                    ));
+                }
             }
         });
+        if !doc_key.is_empty() && !ink_events.is_empty() {
+            self.apply_ink(&doc_key, ink_events);
+        }
         self.last_offset = out.state.clamped_offset();
         self.current_page = center_page;
 
@@ -534,10 +639,32 @@ impl WebReaderApp {
             glass_ui::capsule(ui, palette, true, |ui| {
                 ui.set_height(34.0);
                 ui.add_space(3.0);
-                let (seal, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                let (seal, seal_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 draw_yejian_seal(ui.painter(), seal);
+                let tip = if self.settings.brand_collapsed {
+                    tr("展开品牌条", "Show the brand bar")
+                } else {
+                    tr("收起品牌条", "Fold the brand bar")
+                };
+                let mut toggled = seal_resp.on_hover_text(tip).clicked();
+                if self.settings.brand_collapsed {
+                    ui.add_space(3.0);
+                    if toggled {
+                        self.settings.brand_collapsed = false;
+                    }
+                    return;
+                }
                 ui.add_space(5.0);
-                brand_word(ui, palette, self.settings.script_subtitle && !narrow, 18.0);
+                let word = crate::icons::brand_lockup(
+                    ui,
+                    palette,
+                    self.settings.script_subtitle && !narrow,
+                    18.0,
+                );
+                toggled |= word.on_hover_text(tip).clicked();
+                if toggled {
+                    self.settings.brand_collapsed = true;
+                }
                 if let Some(doc) = &self.doc {
                     ui.add_space(6.0);
                     glass_ui::vdivider(ui, palette, 18.0);
@@ -627,6 +754,22 @@ impl WebReaderApp {
                             self.jump_to = Some(self.current_page + 1);
                         }
                         glass_ui::vdivider(ui, palette, 18.0);
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::Pen,
+                            tr(
+                                "手写 (P)：手指、鼠标或 Apple Pencil 书写",
+                                "Handwriting (P): write with a finger, mouse or Apple Pencil",
+                            ),
+                            self.ink.active(),
+                            palette,
+                            34.0,
+                        )
+                        .clicked()
+                        {
+                            self.ink.toggle(false);
+                        }
+                        glass_ui::vdivider(ui, palette, 18.0);
                         let centre = ui.ctx().content_rect().size() * 0.5;
                         if b(ui, IconKind::Minus, tr("缩小", "Zoom out")) {
                             self.zoom_by(ui.ctx(), 1.0 / 1.2, centre);
@@ -668,7 +811,7 @@ impl WebReaderApp {
                         ui.horizontal(|ui| {
                             let w = brand_word_width(ui, self.settings.script_subtitle, 30.0);
                             ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
-                            brand_word(ui, palette, self.settings.script_subtitle, 30.0);
+                            crate::icons::brand_lockup(ui, palette, self.settings.script_subtitle, 30.0);
                         });
                         ui.add_space(8.0);
                         ui.label(
@@ -757,6 +900,8 @@ impl WebReaderApp {
                                     {
                                         self.drawer_open = false;
                                     }
+                                    ui.add_space(4.0);
+                                    crate::icons::github_star_button(ui, palette);
                                 },
                             );
                         });
@@ -875,6 +1020,26 @@ impl WebReaderApp {
         {
             changed = true;
         }
+        ui.add_space(6.0);
+        if glass_ui::switch_row(
+            ui,
+            &mut self.settings.pencil_writes,
+            RichText::new(tr(
+                "Apple Pencil 直接书写",
+                "Apple Pencil writes right away",
+            ))
+            .size(12.5)
+            .color(palette.text_secondary),
+            palette,
+        )
+        .on_hover_text(tr(
+            "开启后，笔尖一碰就能写，手指照常滚动翻页",
+            "The pencil writes as soon as it touches the page; fingers still scroll",
+        ))
+        .changed()
+        {
+            changed = true;
+        }
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
@@ -885,6 +1050,26 @@ impl WebReaderApp {
             .color(palette.text_muted),
         );
         changed
+    }
+
+    fn show_ink_toolbar(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
+        if !self.ink.active() || self.doc.is_none() {
+            return;
+        }
+        let mut events = Vec::new();
+        egui::Area::new(egui::Id::unique("yejian-web-ink"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -76.0))
+            .show(ctx, |ui| {
+                floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
+                    events = crate::ink::toolbar(ui, &mut self.ink, palette);
+                });
+            });
+        if !events.is_empty()
+            && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+        {
+            self.apply_ink(&key, events);
+        }
     }
 
     fn show_toast(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
@@ -987,6 +1172,7 @@ impl eframe::App for WebReaderApp {
                 self.show_top_bar(ui, &palette);
             });
         self.show_bottom_pill(&ctx, &palette);
+        self.show_ink_toolbar(&ctx, &palette);
         if self.drawer_open && self.show_drawer(&ctx, &palette) {
             self.pages.retain(|_, t| t.ink == self.settings.ink);
         }
@@ -1000,6 +1186,28 @@ impl eframe::App for WebReaderApp {
                 i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
             )
         });
+        // Handwriting keys: P toggles, Esc leaves, ⌘/Ctrl+Z undoes.
+        let (k_p, k_esc, k_undo, typing) = ctx.input(|i| {
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            (
+                !cmd && i.key_pressed(egui::Key::P),
+                i.key_pressed(egui::Key::Escape),
+                cmd && i.key_pressed(egui::Key::Z),
+                false,
+            )
+        });
+        let typing = typing || ctx.egui_wants_keyboard_input();
+        if self.doc.is_some() && !typing {
+            if k_p {
+                self.ink.toggle(false);
+            }
+            if k_esc && self.ink.active() {
+                self.ink.mode = InkMode::Off;
+            }
+            if k_undo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string()) {
+                self.apply_ink(&key, vec![InkEvent::Undo]);
+            }
+        }
         if prev && self.current_page > 1 {
             self.jump_to = Some(self.current_page - 1);
         }
@@ -1031,42 +1239,6 @@ impl eframe::App for WebReaderApp {
 }
 
 // ------------------------------------------------------------------ helpers
-
-/// 页间 in Kaishu with the optional script "PDF Reader" on the same baseline.
-fn brand_word(ui: &mut egui::Ui, palette: &YejianPalette, subtitle: bool, size: f32) {
-    let title = ui
-        .painter()
-        .layout_no_wrap("页间".into(), kai(size), palette.text_primary);
-    let sub = subtitle.then(|| {
-        ui.painter()
-            .layout_no_wrap("PDF Reader".into(), script(size * 0.9), palette.text_muted)
-    });
-    let gap = size * 0.3;
-    let width = title.size().x + sub.as_ref().map_or(0.0, |s| gap + s.size().x);
-    let (rect, _) = ui.allocate_exact_size(vec2(width.ceil(), size * 1.7), Sense::hover());
-    let baseline = rect.center().y + size * 0.34;
-    let ascent = |g: &std::sync::Arc<egui::Galley>| {
-        g.rows
-            .first()
-            .and_then(|r| r.row.glyphs.first().map(|gl| gl.pos.y))
-            .unwrap_or(g.size().y * 0.8)
-    };
-    let ta = ascent(&title);
-    let tw = title.size().x;
-    ui.painter().galley(
-        pos2(rect.left(), baseline - ta),
-        title,
-        palette.text_primary,
-    );
-    if let Some(s) = sub {
-        let sa = ascent(&s);
-        ui.painter().galley(
-            pos2(rect.left() + tw + gap, baseline - sa),
-            s,
-            palette.text_muted,
-        );
-    }
-}
 
 fn brand_word_width(ui: &egui::Ui, subtitle: bool, size: f32) -> f32 {
     let t = ui
