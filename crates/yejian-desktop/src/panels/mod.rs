@@ -1,6 +1,7 @@
 //! Modular desktop panels, drawers, modals, and floating HUD chrome.
 
 pub mod appearance;
+pub mod flight;
 pub mod hud;
 pub mod modals;
 pub mod search;

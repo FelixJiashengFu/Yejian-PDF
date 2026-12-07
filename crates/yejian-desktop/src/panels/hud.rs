@@ -31,6 +31,7 @@ pub enum ChromeAction {
     TogglePointerTool,
     ToggleFocusRuler,
     ToggleFocusTimer,
+    ToggleFocusFlight,
     ToggleToolkit,
     ToggleAppearance,
     ToggleFullscreen,
@@ -56,6 +57,8 @@ pub fn show_top_bar(
     search_open: bool,
     focus_ruler_open: bool,
     focus_timer_open: bool,
+    focus_flight_open: bool,
+    focus_flight_active: bool,
     toolkit_open: bool,
     fullscreen: bool,
     script_subtitle: bool,
@@ -219,6 +222,28 @@ pub fn show_top_bar(
                 .clicked()
                 {
                     actions.push(ChromeAction::ToggleToolkit);
+                }
+
+                if icon_button(
+                    ui,
+                    IconKind::Airplane,
+                    if focus_flight_active {
+                        crate::i18n::tr(
+                            "专注飞行中：查看实时航图与登机牌 (G)",
+                            "Focus Flight airborne: view route map & boarding pass (G)",
+                        )
+                    } else {
+                        crate::i18n::tr(
+                            "专注飞行：登机牌 / 航线地图 / 飞行护照 (G)",
+                            "Focus Flight: boarding pass / route map / passport (G)",
+                        )
+                    },
+                    focus_flight_open || focus_flight_active,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleFocusFlight);
                 }
 
                 if active_tab.is_some() {
@@ -629,18 +654,18 @@ pub fn paint_bottom_progress_bar(
 const TIMER_BASE_W: f32 = 236.0;
 
 /// Floating focus timer and live reading stats. Drag the card to move it; drag the grip in
-/// its lower-right corner to resize it. Returns true when the user finished moving or
-/// resizing it, so the placement can be saved.
+/// its lower-right corner to resize it. Returns `(layout_done, open_flight)`.
 pub fn show_focus_timer_hud(
     ctx: &egui::Context,
     timer: &mut FocusTimerState,
     tab: &DocumentTab,
     viewport_rect: Rect,
     palette: &YejianPalette,
-) -> bool {
+) -> (bool, bool) {
     if !timer.visible {
-        return false;
+        return (false, false);
     }
+    let mut open_flight = false;
 
     let width = timer
         .saved_rect
@@ -816,6 +841,19 @@ pub fn show_focus_timer_hud(
                         .size(11.0 * k)
                         .color(palette.text_muted),
                     );
+                    ui.add_space(6.0 * k);
+                    if glass_ui::chip(
+                        ui,
+                        Some(IconKind::Airplane),
+                        crate::i18n::tr("专注飞行模式 (G)", "Focus Flight (G)"),
+                        false,
+                        palette,
+                        24.0 * k,
+                    )
+                    .clicked()
+                    {
+                        open_flight = true;
+                    }
 
                     // Resize grip in the lower-right corner.
                     let card = ui.min_rect().expand(14.0 * k);
@@ -864,7 +902,7 @@ pub fn show_focus_timer_hud(
     }
     let w = timer.saved_rect.map_or(width, |r| r[2]);
     timer.saved_rect = Some([rect.left(), rect.top(), w, rect.height()]);
-    layout_done
+    (layout_done, open_flight)
 }
 
 fn small_pill_icon(

@@ -28,6 +28,7 @@ pub enum IconKind {
     RotateCw,
     FocusRuler,
     Timer,
+    Airplane,
     Toolkit,
     ChevronLeft,
     ChevronRight,
@@ -297,6 +298,20 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.line_segment([pt(6.2, 2.2), pt(9.8, 2.2)], stroke);
             painter.line_segment([pt(8.0, 8.6), pt(8.0, 5.6)], stroke);
             painter.line_segment([pt(8.0, 8.6), pt(10.6, 9.8)], thin);
+        }
+        IconKind::Airplane => {
+            // Sleek northeast-bound aircraft silhouette (clean strokes, zero emoji)
+            painter.line_segment([pt(2.6, 13.4), pt(13.6, 2.4)], stroke);
+            // Swept main wings
+            painter.add(egui::Shape::line(
+                vec![pt(3.0, 6.2), pt(9.8, 6.2), pt(9.8, 13.0)],
+                stroke,
+            ));
+            // Tail stabilizer
+            painter.add(egui::Shape::line(
+                vec![pt(2.2, 10.2), pt(5.4, 10.6), pt(5.8, 13.8)],
+                thin,
+            ));
         }
         IconKind::Toolkit => {
             // Layered pages / tool stack

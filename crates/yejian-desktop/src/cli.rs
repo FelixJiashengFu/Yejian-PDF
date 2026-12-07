@@ -15,6 +15,7 @@ pub enum InitialPanel {
     Bookmarks,
     Search,
     Toolkit,
+    Flight,
 }
 
 impl InitialPanel {
@@ -27,8 +28,9 @@ impl InitialPanel {
             "bookmarks" | "notes" | "annotations" => Ok(Self::Bookmarks),
             "search" | "find" => Ok(Self::Search),
             "toolkit" | "tools" => Ok(Self::Toolkit),
+            "flight" | "focus-flight" | "plane" => Ok(Self::Flight),
             other => Err(format!(
-                "Unknown --panel value {other:?}. Expected one of: none, appearance, thumbnails, toc, bookmarks, search, toolkit"
+                "Unknown --panel value {other:?}. Expected one of: none, appearance, thumbnails, toc, bookmarks, search, toolkit, flight"
             )),
         }
     }
@@ -80,6 +82,7 @@ pub struct CliArgs {
     pub search_query: Option<String>,
     pub ruler: bool,
     pub focus_timer: bool,
+    pub focus_flight: bool,
     pub window_size: Option<[f32; 2]>,
     pub qa_screenshot: Option<PathBuf>,
     pub language: Option<crate::i18n::Lang>,
@@ -145,6 +148,9 @@ impl CliArgs {
                 }
                 "--focus-timer" | "--stats" => {
                     out.focus_timer = true;
+                }
+                "--focus-flight" | "--flight" => {
+                    out.focus_flight = true;
                 }
                 "--page" => {
                     let v = take_value(&raw, &mut i, "--page")?;
@@ -285,10 +291,11 @@ OPTIONS:
     --dual                        Enable Dual-page Book Spread layout
     --cover-page                  Show page 1 solo as book cover in dual mode
     --layout <mode>               Layout: continuous | single | dual
-    --panel <panel>               Initial panel: none | appearance | thumbnails | toc | bookmarks | search | toolkit
+    --panel <panel>               Initial panel: none | appearance | thumbnails | toc | bookmarks | search | toolkit | flight
     --search <QUERY>              Run full-text search on open and highlight hits
     --ruler                       Enable Reading Focus Ruler
     --focus-timer                 Show Focus Timer & Session Stats HUD
+    --focus-flight                Start a Focus Flight preview HUD on launch
     --password <PASS>             Password for encrypted PDF
     --lang <zh|en>                Interface language (简体中文 or English)
     --pen                         Start in handwriting mode
@@ -488,5 +495,13 @@ mod tests {
         assert!(CliArgs::parse_from(["--window", "bad"]).is_err());
         assert!(CliArgs::parse_from(["--panel", "invalid_panel"]).is_err());
         assert!(CliArgs::parse_from(["--preserve-images", "maybe"]).is_err());
+    }
+
+    #[test]
+    fn parses_focus_flight_flags() {
+        let cli = CliArgs::parse_from(["--sample", "--panel", "flight", "--focus-flight"])
+            .expect("should parse focus flight flags");
+        assert_eq!(cli.panel, InitialPanel::Flight);
+        assert!(cli.focus_flight);
     }
 }

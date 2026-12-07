@@ -193,6 +193,16 @@ pub const KEYBOARD_SHORTCUTS: &[KeyboardShortcutInfo] = &[
         action_zh: "顺时针旋转页面 90°",
         action_en: "Rotate page 90° clockwise",
     },
+    KeyboardShortcutInfo {
+        shortcut: "P",
+        action_zh: "切换手写批注模式",
+        action_en: "Toggle handwriting annotations",
+    },
+    KeyboardShortcutInfo {
+        shortcut: "G",
+        action_zh: "打开或关闭专注飞行（登机牌 / 航线 / 护照）",
+        action_en: "Toggle Focus Flight (boarding pass / route / passport)",
+    },
 ];
 
 /// Feature scope and historical compatibility notes.
