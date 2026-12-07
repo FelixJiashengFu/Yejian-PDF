@@ -1,6 +1,9 @@
 # 页间 PDF 2.0 · 安装与构建
 
-2.0 的桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。本地交付的 Apple Silicon 试用包包含「页间 PDF.app」、MCP 命令行和 PDFium。解压后可从 Finder 双击应用，或直接运行包内程序。当前构建使用临时签名，未经 Apple 公证。
+2.0 的桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。两个 ZIP 都包含 PDFium 与 MCP 命令行。 [v2.0.0 发布与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.0.0)
+
+- **Windows x64**。完整解压 ZIP 后双击 `yejian-pdf.exe`。请把 `pdfium.dll` 与 EXE 留在同一目录。Windows 可执行文件未签名。 [下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-win-x64.zip)
+- **macOS Apple Silicon**。解压 ZIP 后，从 Finder 打开「页间 PDF.app」。独立的 MCP 程序位于同级 `MCP/`。应用使用临时签名，未经 Apple 公证。 [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-mac-arm64.zip)
 
 ## 从源码构建
 

@@ -65,6 +65,13 @@ if [[ ! -s "${ARCHIVE}" ]]; then
   echo "[yejian] Downloaded archive is empty: ${ARCHIVE}" >&2
   exit 1
 fi
+if [[ -n "${YEJIAN_PDFIUM_ARCHIVE_SHA256:-}" ]]; then
+  if command -v shasum >/dev/null 2>&1; then
+    printf '%s  %s\n' "${YEJIAN_PDFIUM_ARCHIVE_SHA256}" "${ARCHIVE}" | shasum -a 256 -c -
+  else
+    printf '%s  %s\n' "${YEJIAN_PDFIUM_ARCHIVE_SHA256}" "${ARCHIVE}" | sha256sum -c -
+  fi
+fi
 
 echo "[yejian] Extracting ${ASSET}..."
 mkdir -p "${TMP_DIR}/extract"

@@ -6,6 +6,8 @@
 
 ![页间 PDF 2.0 的 macOS 双页阅读、章节目录与护眼纸墨](media/v2-rust-dual-sidebar.png)
 
+[下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-win-x64.zip) · [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-mac-arm64.zip)
+
 [安装与构建](docs/INSTALL.zh-CN.md) · [阅读功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md)
 
 ## 2.0 的阅读体验

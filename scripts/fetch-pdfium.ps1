@@ -42,6 +42,12 @@ try {
     Write-Host "[yejian] Downloading PDFium $PdfiumTag ($Target) from $Url"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $Url -OutFile $ArchivePath -UseBasicParsing
+    if ($env:YEJIAN_PDFIUM_ARCHIVE_SHA256) {
+        $actual = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash
+        if ($actual -ine $env:YEJIAN_PDFIUM_ARCHIVE_SHA256) {
+            throw "SHA-256 mismatch for $Asset"
+        }
+    }
 
     Write-Host "[yejian] Extracting $Asset..."
     tar -xzf $ArchivePath -C $ExtractDir
