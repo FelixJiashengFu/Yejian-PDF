@@ -1,0 +1,791 @@
+//! Dual-protocol Axum HTTP server providing 100% parity with v1.1.0:
+//! - Streamable HTTP (`POST | GET | DELETE /mcp`) with `auto | stateful | stateless`
+//!   session management (`Mcp-Session-Id`) and automatic `Accept` header normalization
+//! - Legacy SSE (`GET /sse` + `POST /messages?sessionId=<id>`)
+//! - Unauthenticated Discovery & Health (`GET /health`, `GET /.well-known/mcp.json`)
+//! - Full CORS headers (`OPTIONS *` -> `204 No Content`)
+//! - Constant-time API key authentication (`Authorization: Bearer`, `X-API-Key`, `?api_key=`)
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, ORIGIN, VARY};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use futures::Stream;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::{RwLock, mpsc, oneshot};
+use url::{Host, Url};
+use uuid::Uuid;
+use yejian_core::{YEJIAN_RUST_VERSION, timing_safe_equal_strings};
+
+use crate::config::HttpSessionMode;
+use crate::protocol::{
+    McpServer, SUPPORTED_PROTOCOL_VERSIONS, contains_initialize_request, jsonrpc_error,
+};
+
+/// Maximum HTTP request body size (60 MiB — matches v1.1.0 parity).
+pub const MAX_HTTP_BODY_BYTES: usize = 60 * 1024 * 1024;
+
+/// Idle session timeout before reaping (30 minutes).
+const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
+
+struct StreamableSession {
+    last_active: Instant,
+    push_tx: Option<mpsc::Sender<Event>>,
+}
+
+struct LegacySseSession {
+    last_active: Instant,
+    tx: mpsc::Sender<Event>,
+}
+
+/// Shared state mounted on the Axum router.
+pub struct HttpAppState {
+    pub mcp: Arc<McpServer>,
+    streamable_sessions: RwLock<HashMap<String, StreamableSession>>,
+    sse_sessions: RwLock<HashMap<String, LegacySseSession>>,
+}
+
+impl HttpAppState {
+    pub fn new(mcp: Arc<McpServer>) -> Arc<Self> {
+        Arc::new(Self {
+            mcp,
+            streamable_sessions: RwLock::new(HashMap::new()),
+            sse_sessions: RwLock::new(HashMap::new()),
+        })
+    }
+
+    pub async fn reap_idle_sessions(&self) {
+        let now = Instant::now();
+        {
+            let mut map = self.streamable_sessions.write().await;
+            map.retain(|_, s| now.duration_since(s.last_active) <= SESSION_IDLE_TTL);
+        }
+        {
+            let mut map = self.sse_sessions.write().await;
+            map.retain(|_, s| now.duration_since(s.last_active) <= SESSION_IDLE_TTL);
+        }
+    }
+}
+
+/// Drop-aware SSE stream wrapper that automatically unregisters closed Legacy SSE sessions.
+struct ManagedSseStream {
+    rx: mpsc::Receiver<Event>,
+    cleanup: Option<(Arc<HttpAppState>, String)>,
+}
+
+impl Stream for ManagedSseStream {
+    type Item = std::result::Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match Pin::new(&mut self.rx).poll_recv(cx) {
+            Poll::Ready(Some(ev)) => Poll::Ready(Some(Ok(ev))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for ManagedSseStream {
+    fn drop(&mut self) {
+        if let Some((state, sid)) = self.cleanup.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                state.sse_sessions.write().await.remove(&sid);
+            });
+        }
+    }
+}
+
+/// Running HTTP server handle with actual bound address and graceful shutdown trigger.
+pub struct RunningHttpServer {
+    pub addr: SocketAddr,
+    pub url: String,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    reaper_handle: tokio::task::JoinHandle<()>,
+    server_handle: tokio::task::JoinHandle<()>,
+}
+
+impl RunningHttpServer {
+    /// Gracefully shut down the Axum HTTP server and idle session reaper.
+    pub async fn shutdown(mut self) {
+        self.reaper_handle.abort();
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.server_handle.await;
+    }
+}
+
+/// Build the complete Axum router (reusable directly in unit/integration tests).
+pub fn build_router(state: Arc<HttpAppState>) -> Router {
+    Router::new()
+        .route("/health", get(handle_health))
+        .route("/.well-known/mcp.json", get(handle_discovery))
+        .route(
+            "/mcp",
+            post(handle_mcp_post)
+                .get(handle_mcp_get)
+                .delete(handle_mcp_delete),
+        )
+        .route("/sse", get(handle_legacy_sse))
+        .route("/messages", post(handle_legacy_messages))
+        .fallback(handle_not_found)
+        .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            cors_middleware,
+        ))
+        .with_state(state)
+}
+
+/// Bind TCP listener and start serving dual-protocol Streamable HTTP + Legacy SSE.
+pub async fn start_http_server(mcp: Arc<McpServer>) -> Result<RunningHttpServer> {
+    let host = mcp
+        .config
+        .host
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let listener = TcpListener::bind((host, mcp.config.port)).await?;
+    let addr = listener.local_addr()?;
+    let url = if mcp.config.host == "0.0.0.0" {
+        format!("http://127.0.0.1:{}", addr.port())
+    } else {
+        format!("http://{addr}")
+    };
+
+    let state = HttpAppState::new(mcp);
+    let router = build_router(Arc::clone(&state));
+
+    let reaper_state = Arc::clone(&state);
+    let reaper_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            reaper_state.reap_idle_sessions().await;
+        }
+    });
+
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    Ok(RunningHttpServer {
+        addr,
+        url,
+        shutdown_tx: Some(shutdown_tx),
+        reaper_handle,
+        server_handle,
+    })
+}
+
+fn browser_origin_allowed(origin: &str, allowed: &[String]) -> bool {
+    if allowed.iter().any(|value| value == origin) {
+        return true;
+    }
+    let Ok(url) = Url::parse(origin) else {
+        return false;
+    };
+    url.origin().ascii_serialization() == origin
+        && matches!(url.scheme(), "http" | "https")
+        && match url.host() {
+            Some(Host::Domain("localhost")) => true,
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        }
+}
+
+async fn cors_middleware(
+    State(state): State<Arc<HttpAppState>>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let origin = req.headers().get(ORIGIN).cloned();
+    if let Some(origin) = &origin
+        && !origin
+            .to_str()
+            .ok()
+            .is_some_and(|value| browser_origin_allowed(value, &state.mcp.config.allowed_origins))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let unsupported_version = req.uri().path() == "/mcp"
+        && req
+            .headers()
+            .get("mcp-protocol-version")
+            .is_some_and(|header| {
+                !header
+                    .to_str()
+                    .ok()
+                    .is_some_and(|version| SUPPORTED_PROTOCOL_VERSIONS.contains(&version))
+            });
+    let mut resp = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else if unsupported_version {
+        json_response(
+            StatusCode::BAD_REQUEST,
+            jsonrpc_error(Value::Null, -32600, "Unsupported MCP-Protocol-Version"),
+            None,
+        )
+    } else {
+        next.run(req).await
+    };
+    apply_cors_headers(resp.headers_mut(), origin);
+    resp
+}
+
+fn apply_cors_headers(headers: &mut HeaderMap, origin: Option<HeaderValue>) {
+    headers.append(VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = origin {
+        headers.insert(
+            HeaderName::from_static("access-control-allow-origin"),
+            origin,
+        );
+    }
+    headers.insert(
+        HeaderName::from_static("access-control-allow-methods"),
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    headers.insert(
+        HeaderName::from_static("access-control-allow-headers"),
+        HeaderValue::from_static(
+            "Content-Type, Authorization, X-API-Key, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
+        ),
+    );
+    headers.insert(
+        HeaderName::from_static("access-control-expose-headers"),
+        HeaderValue::from_static("Mcp-Session-Id, MCP-Protocol-Version"),
+    );
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AuthQuery {
+    api_key: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+}
+
+fn extract_api_key(headers: &HeaderMap, query_key: Option<&str>) -> Option<String> {
+    if let Some(auth_val) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        let trimmed = auth_val.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed.strip_prefix("bearer "))
+            .or_else(|| {
+                if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+                    Some(&trimmed[7..])
+                } else {
+                    None
+                }
+            })
+        {
+            let token = rest.trim();
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+    }
+
+    if let Some(x_key) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+        let token = x_key.trim();
+        if !token.is_empty() {
+            return Some(token.to_string());
+        }
+    }
+
+    if let Some(q_key) = query_key {
+        let token = q_key.trim();
+        if !token.is_empty() {
+            return Some(token.to_string());
+        }
+    }
+
+    None
+}
+
+fn check_auth(
+    state: &HttpAppState,
+    headers: &HeaderMap,
+    query_key: Option<&str>,
+) -> Option<Response> {
+    let expected = state.mcp.config.api_key.as_deref()?;
+    let provided = extract_api_key(headers, query_key);
+    let authorized = provided
+        .as_deref()
+        .is_some_and(|p| timing_safe_equal_strings(p, expected));
+
+    if authorized {
+        None
+    } else {
+        Some(json_response(
+            StatusCode::UNAUTHORIZED,
+            jsonrpc_error(
+                Value::Null,
+                -32001,
+                "Unauthorized: valid Bearer token, X-API-Key, or ?api_key= is required",
+            ),
+            None,
+        ))
+    }
+}
+
+fn json_response(status: StatusCode, body: Value, session_id: Option<&str>) -> Response {
+    let payload = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+    let mut resp = (status, payload).into_response();
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    if let Some(sid) = session_id
+        && let Ok(hv) = HeaderValue::from_str(sid)
+    {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("mcp-session-id"), hv);
+    }
+    resp
+}
+
+fn client_wants_sse_only(headers: &HeaderMap, json_response_only: bool) -> bool {
+    if json_response_only {
+        return false;
+    }
+    let accept = headers
+        .get(ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    accept.contains("text/event-stream") && !accept.contains("application/json")
+}
+
+// =============================================================================
+// GET /health & GET /.well-known/mcp.json (Unauthenticated)
+// =============================================================================
+
+async fn handle_health(State(state): State<Arc<HttpAppState>>) -> Response {
+    let streamable_count = state.streamable_sessions.read().await.len();
+    let sse_count = state.sse_sessions.read().await.len();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "status": "ok",
+            "name": "yejian-pdf-mcp",
+            "version": YEJIAN_RUST_VERSION,
+            "backend": state.mcp.backend_name(),
+            "httpMode": state.mcp.config.http_mode.as_str(),
+            "transports": ["streamable-http", "sse"],
+            "endpoints": {
+                "mcp": "/mcp",
+                "sse": "/sse",
+                "messages": "/messages",
+                "discovery": "/.well-known/mcp.json"
+            },
+            "counts": {
+                "tools": state.mcp.tool_count(),
+                "resources": state.mcp.resource_count(),
+                "prompts": state.mcp.prompt_count()
+            },
+            "authRequired": state.mcp.config.api_key.is_some(),
+            "activeSessions": {
+                "streamable": streamable_count,
+                "sse": sse_count
+            }
+        }),
+        None,
+    )
+}
+
+async fn handle_discovery(State(state): State<Arc<HttpAppState>>) -> Response {
+    json_response(
+        StatusCode::OK,
+        json!({
+            "name": "yejian-pdf-mcp",
+            "displayName": "Yejian PDF (页间 PDF) Native Rust MCP Server",
+            "version": YEJIAN_RUST_VERSION,
+            "backend": state.mcp.backend_name(),
+            "description": "Single-binary Rust MCP server for Yejian PDF: HiDPI PDFium/Hayro rendering, 24 backgrounds, 15 paper-ink themes with Smart Image Preservation, TOC outline, regex search, bookmarks/notes, PDF toolkit, reading stats, and embedded HiDPI interactive reader UI.",
+            "transports": {
+                "streamableHttp": "/mcp",
+                "sse": "/sse",
+                "messages": "/messages"
+            },
+            "auth": if state.mcp.config.api_key.is_some() {
+                json!({ "type": "bearer_or_api_key" })
+            } else {
+                json!({ "type": "none" })
+            }
+        }),
+        None,
+    )
+}
+
+// =============================================================================
+// Streamable HTTP: POST | GET | DELETE /mcp
+// =============================================================================
+
+async fn handle_mcp_post(
+    State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    body: Bytes,
+) -> Response {
+    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
+        return unauth;
+    }
+
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                jsonrpc_error(Value::Null, -32700, "Parse error: Invalid JSON"),
+                None,
+            );
+        }
+    };
+
+    let incoming_sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let effective_sid = if let Some(sid) = incoming_sid {
+        let mut map = state.streamable_sessions.write().await;
+        match map.get_mut(&sid) {
+            Some(sess) => {
+                sess.last_active = Instant::now();
+                Some(sid)
+            }
+            None => {
+                return json_response(
+                    StatusCode::NOT_FOUND,
+                    jsonrpc_error(Value::Null, -32001, "Session not found"),
+                    None,
+                );
+            }
+        }
+    } else {
+        let is_init = contains_initialize_request(&parsed);
+        let mode = state.mcp.config.http_mode;
+
+        if is_init && mode != HttpSessionMode::Stateless {
+            let new_sid = Uuid::new_v4().to_string();
+            state.streamable_sessions.write().await.insert(
+                new_sid.clone(),
+                StreamableSession {
+                    last_active: Instant::now(),
+                    push_tx: None,
+                },
+            );
+            Some(new_sid)
+        } else if !is_init && mode == HttpSessionMode::Stateful {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                jsonrpc_error(
+                    Value::Null,
+                    -32000,
+                    "Bad Request: Mcp-Session-Id is required in stateful mode",
+                ),
+                None,
+            );
+        } else {
+            // Auto non-init or stateless mode: execute one-shot cleanly
+            None
+        }
+    };
+
+    let maybe_resp = state.mcp.handle_jsonrpc_value(parsed).await;
+
+    match maybe_resp {
+        None => {
+            let mut resp = StatusCode::ACCEPTED.into_response();
+            if let Some(ref sid) = effective_sid
+                && let Ok(hv) = HeaderValue::from_str(sid)
+            {
+                resp.headers_mut()
+                    .insert(HeaderName::from_static("mcp-session-id"), hv);
+            }
+            resp
+        }
+        Some(resp_val) => {
+            if client_wants_sse_only(&headers, state.mcp.config.json_response_only) {
+                let data = serde_json::to_string(&resp_val).unwrap_or_else(|_| "{}".to_string());
+                let (tx, rx) = mpsc::channel::<Event>(2);
+                let _ = tx.try_send(Event::default().event("message").data(data));
+                drop(tx);
+                let stream = ManagedSseStream { rx, cleanup: None };
+                let mut resp = Sse::new(stream).into_response();
+                if let Some(ref sid) = effective_sid
+                    && let Ok(hv) = HeaderValue::from_str(sid)
+                {
+                    resp.headers_mut()
+                        .insert(HeaderName::from_static("mcp-session-id"), hv);
+                }
+                resp
+            } else {
+                json_response(StatusCode::OK, resp_val, effective_sid.as_deref())
+            }
+        }
+    }
+}
+
+async fn handle_mcp_get(
+    State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
+        return unauth;
+    }
+    if state.mcp.config.http_mode == HttpSessionMode::Stateless {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let Some(sid) = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            jsonrpc_error(Value::Null, -32000, "Mcp-Session-Id header is required"),
+            None,
+        );
+    };
+
+    let (tx, rx) = mpsc::channel::<Event>(32);
+    {
+        let mut map = state.streamable_sessions.write().await;
+        match map.get_mut(sid) {
+            Some(sess) => {
+                sess.last_active = Instant::now();
+                sess.push_tx = Some(tx);
+            }
+            None => {
+                return json_response(
+                    StatusCode::NOT_FOUND,
+                    jsonrpc_error(Value::Null, -32001, "Session not found"),
+                    None,
+                );
+            }
+        }
+    }
+
+    let stream = ManagedSseStream { rx, cleanup: None };
+    let mut resp = Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(sid) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("mcp-session-id"), hv);
+    }
+    resp
+}
+
+async fn handle_mcp_delete(
+    State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
+        return unauth;
+    }
+    if state.mcp.config.http_mode == HttpSessionMode::Stateless {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let Some(sid) = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            jsonrpc_error(Value::Null, -32000, "Mcp-Session-Id header is required"),
+            None,
+        );
+    };
+
+    let removed = state
+        .streamable_sessions
+        .write()
+        .await
+        .remove(sid)
+        .is_some();
+    if !removed {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            jsonrpc_error(Value::Null, -32001, "Session not found"),
+            None,
+        );
+    }
+
+    json_response(
+        StatusCode::OK,
+        json!({ "deleted": true, "sessionId": sid }),
+        None,
+    )
+}
+
+// =============================================================================
+// Legacy SSE Transport: GET /sse & POST /messages?sessionId=<id>
+// =============================================================================
+
+async fn handle_legacy_sse(
+    State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+) -> Response {
+    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
+        return unauth;
+    }
+
+    let session_id = Uuid::new_v4().to_string();
+    let (tx, rx) = mpsc::channel::<Event>(64);
+
+    // Build RFC-safe messages callback endpoint forwarding ?api_key= if query-param auth was used
+    let mut endpoint_url = format!("/messages?sessionId={session_id}");
+    if let Some(ref key) = query.api_key {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("api_key", trimmed)
+                .finish();
+            endpoint_url.push('&');
+            endpoint_url.push_str(&encoded);
+        }
+    }
+
+    let _ = tx.try_send(Event::default().event("endpoint").data(endpoint_url));
+
+    state.sse_sessions.write().await.insert(
+        session_id.clone(),
+        LegacySseSession {
+            last_active: Instant::now(),
+            tx,
+        },
+    );
+
+    let stream = ManagedSseStream {
+        rx,
+        cleanup: Some((Arc::clone(&state), session_id)),
+    };
+
+    Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("keep-alive"),
+        )
+        .into_response()
+}
+
+async fn handle_legacy_messages(
+    State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    Query(query): Query<AuthQuery>,
+    body: Bytes,
+) -> Response {
+    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
+        return unauth;
+    }
+
+    let Some(sid) = query
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Missing sessionId query parameter" }),
+            None,
+        );
+    };
+
+    let tx = {
+        let mut map = state.sse_sessions.write().await;
+        match map.get_mut(sid) {
+            Some(sess) => {
+                sess.last_active = Instant::now();
+                sess.tx.clone()
+            }
+            None => {
+                return json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": format!("SSE session not found: {sid}") }),
+                    None,
+                );
+            }
+        }
+    };
+
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                jsonrpc_error(Value::Null, -32700, "Parse error: Invalid JSON"),
+                None,
+            );
+        }
+    };
+
+    if let Some(resp_val) = state.mcp.handle_jsonrpc_value(parsed).await {
+        let data = serde_json::to_string(&resp_val).unwrap_or_else(|_| "{}".to_string());
+        if tx
+            .send(Event::default().event("message").data(data))
+            .await
+            .is_err()
+        {
+            state.sse_sessions.write().await.remove(sid);
+            return json_response(
+                StatusCode::GONE,
+                json!({ "error": "SSE stream closed" }),
+                None,
+            );
+        }
+    }
+
+    (StatusCode::ACCEPTED, "Accepted").into_response()
+}
+
+async fn handle_not_found() -> Response {
+    json_response(
+        StatusCode::NOT_FOUND,
+        json!({
+            "error": "Not Found",
+            "endpoints": ["/mcp", "/sse", "/messages", "/health", "/.well-known/mcp.json"]
+        }),
+        None,
+    )
+}

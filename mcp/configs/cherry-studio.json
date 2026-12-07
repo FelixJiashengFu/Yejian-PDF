@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "yejian-pdf-stdio": {
-      "name": "页间 PDF (Local stdio)",
+      "name": "页间 PDF (Native Rust stdio)",
       "type": "stdio",
-      "command": "node",
-      "args": ["/ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js"]
+      "command": "/ABS/PATH/TO/yejian-pdf-mcp",
+      "args": []
     },
     "yejian-pdf-http": {
       "name": "页间 PDF (Streamable HTTP)",

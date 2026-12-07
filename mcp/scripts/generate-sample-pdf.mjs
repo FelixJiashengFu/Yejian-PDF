@@ -1,20 +1,27 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import {
+  PDFDocument, PDFName, PDFString, StandardFonts, concatTransformationMatrix,
+  drawObject, popGraphicsState, pushGraphicsState, rgb,
+} from 'pdf-lib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const outPath = path.resolve(__dirname, '..', 'assets', 'sample-yejian.pdf');
+const outPath = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.resolve(__dirname, '..', 'assets', 'sample-yejian.pdf');
 
 async function generate() {
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle('Yejian PDF 1.1.0 - Pure Reading Sample');
+  pdfDoc.setTitle('Yejian PDF 2.0 - Pure Reading Sample');
   pdfDoc.setAuthor('Yejian PDF');
   pdfDoc.setSubject('Reading Backgrounds, Paper-Ink Themes, Local PDF Parsing');
-  pdfDoc.setKeywords(['Yejian PDF', 'MCP', 'PDF.js', 'Paper Ink', 'Reading']);
+  pdfDoc.setKeywords(['Yejian PDF', 'MCP', 'PDFium', 'Paper Ink', 'Reading']);
   pdfDoc.setCreator('Yejian PDF MCP Sample Generator');
   pdfDoc.setProducer('pdf-lib');
+  pdfDoc.setCreationDate(new Date('2026-12-06T00:00:00Z'));
+  pdfDoc.setModificationDate(new Date('2026-12-06T00:00:00Z'));
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -24,7 +31,7 @@ async function generate() {
   const p1 = pdfDoc.addPage([595, 842]);
   p1.drawRectangle({ x: 0, y: 0, width: 595, height: 842, color: rgb(0.99, 0.99, 0.98) });
 
-  p1.drawText('YEJIAN PDF 1.1.0', {
+  p1.drawText('YEJIAN PDF 2.0', {
     x: 56,
     y: 772,
     size: 11,
@@ -38,7 +45,7 @@ async function generate() {
     font: fontBold,
     color: rgb(0.11, 0.12, 0.14),
   });
-  p1.drawText('Built-in Sample Document for Yejian PDF Universal MCP Server', {
+  p1.drawText('Built-in sample for the native reader and MCP service', {
     x: 56,
     y: 708,
     size: 12,
@@ -95,8 +102,8 @@ async function generate() {
   const inkLines = [
     'Original, Night, Pure Black, Ink Gray, Night Color, Eye Care, Parchment, Grayscale,',
     'Forest, Ocean Night, Rose, Black Gold, Celadon, Amber, Night Purple.',
-    'Note: Duotone themes map overall luminance to paper & ink colors (including images).',
-    'Select Original for color-accurate inspection, or Night Color for colorized dark viewing.',
+    'Smart Image Preservation keeps detected raster images in color under other themes.',
+    'Select Original when you need to inspect exact chart or photograph colors.',
   ];
   y = 422;
   for (const item of inkLines) {
@@ -124,7 +131,7 @@ async function generate() {
     p1.drawText(swatch.label, { x: sx + 8, y: 230, size: 10, font: fontBold, color: rgb(0.15, 0.17, 0.2) });
   });
 
-  p1.drawText('Page 1 of 3  |  Yejian PDF 1.1.0 Sample', {
+  p1.drawText('Page 1 of 3  |  Yejian PDF 2.0 Sample', {
     x: 56,
     y: 44,
     size: 9.5,
@@ -136,7 +143,7 @@ async function generate() {
   const p2 = pdfDoc.addPage([595, 842]);
   p2.drawRectangle({ x: 0, y: 0, width: 595, height: 842, color: rgb(0.99, 0.99, 0.98) });
 
-  p2.drawText('Local PDF.js Parsing, Navigation & Reading Memory', {
+  p2.drawText('Local PDF Parsing, Navigation & Reading Memory', {
     x: 56,
     y: 756,
     size: 18,
@@ -146,14 +153,14 @@ async function generate() {
 
   const p2Paragraphs = [
     '1. Local Parsing Without Cloud Uploads',
-    'Yejian PDF bundles the PDF.js engine, CMap character maps, and standard fonts locally.',
+    'Yejian PDF uses PDFium when available, with Hayro as a local rendering fallback.',
     'Documents are read and parsed directly on your device with no account login required.',
-    'Password-protected PDFs prompt for the document password without bypassing encryption.',
+    'Use PDFium to open password-protected documents with the correct password.',
     '',
     '2. Smooth Continuous Scrolling, Zoom & Thumbnails',
-    'Pages scroll continuously with 50% to 250% zoom, Fit Width (0), and +/- 10% steps.',
-    'On-demand viewport rendering draws visible pages and releases far-away canvases.',
-    'Press T to toggle the page thumbnail directory for fast visual navigation.',
+    'The desktop reader supports 25% to 500% zoom, Fit Width (0), and facing pages.',
+    'Visible pages and high-zoom tiles are rendered at the screen pixel density.',
+    'Press T for thumbnails and the outline, or Ctrl/Cmd+F to search.',
     '',
     '3. Local Reading Position & Appearance Memory',
     'Yejian PDF remembers page number, relative in-page offset, background, paper-ink theme,',
@@ -204,7 +211,7 @@ async function generate() {
     y -= 26;
   }
 
-  p2.drawText('Page 2 of 3  |  Yejian PDF 1.1.0 Sample', {
+  p2.drawText('Page 2 of 3  |  Yejian PDF 2.0 Sample', {
     x: 56,
     y: 44,
     size: 9.5,
@@ -224,7 +231,7 @@ async function generate() {
     color: rgb(0.11, 0.12, 0.14),
   });
   p3.drawText(
-    'Use "original" when exact chart colors matter, or "night_color" for colorized dark reading.',
+    'Compare this vector chart with the embedded raster color strip below it.',
     { x: 56, y: 730, size: 11, font: fontRegular, color: rgb(0.25, 0.27, 0.3) }
   );
 
@@ -265,7 +272,7 @@ async function generate() {
     });
   });
 
-  p3.drawText('Release Platforms: Windows x64 (.exe) & macOS Universal (.dmg)', {
+  p3.drawText('Embedded raster color strip', {
     x: 56,
     y: 310,
     size: 12.5,
@@ -273,17 +280,66 @@ async function generate() {
     color: rgb(0.11, 0.12, 0.14),
   });
   p3.drawText(
-    'GitHub: https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v1.1.0',
-    { x: 56, y: 286, size: 10, font: fontMono, color: rgb(0.18, 0.32, 0.55) }
+    'Enable Smart Image Preservation and switch to Night to compare the two.',
+    { x: 56, y: 289, size: 10, font: fontRegular, color: rgb(0.25, 0.27, 0.3) }
   );
 
-  p3.drawText('Page 3 of 3  |  Yejian PDF 1.1.0 Sample', {
+  const ctx = pdfDoc.context;
+  const rasterWidth = 120;
+  const rasterHeight = 16;
+  const pixels = new Uint8Array(rasterWidth * rasterHeight * 3);
+  for (let y = 0; y < rasterHeight; y++) {
+    for (let x = 0; x < rasterWidth; x++) {
+      const { red, green, blue } = swatches[Math.floor(x / 30)].color;
+      pixels.set([red, green, blue].map(channel => Math.round(255 * channel)), (y * rasterWidth + x) * 3);
+    }
+  }
+  const image = ctx.register(ctx.flateStream(pixels, {
+    Type: 'XObject', Subtype: 'Image', Width: rasterWidth, Height: rasterHeight,
+    ColorSpace: 'DeviceRGB', BitsPerComponent: 8,
+  }));
+  const imageName = p3.node.newXObject('ColorStrip', image);
+  p3.pushOperators(
+    pushGraphicsState(),
+    concatTransformationMatrix(450, 0, 0, 32, 72, 230),
+    drawObject(imageName),
+    popGraphicsState(),
+  );
+
+  p3.drawText('Page 3 of 3  |  Yejian PDF 2.0 Sample', {
     x: 56,
     y: 44,
     size: 9.5,
     font: fontMono,
     color: rgb(0.45, 0.45, 0.45),
   });
+
+  const sections = [
+    { title: 'Reading and appearance', page: p1 },
+    { title: 'Navigation and shortcuts', page: p2 },
+    { title: 'Chart and image colors', page: p3 },
+  ];
+  const outlineRoot = ctx.nextRef();
+  const outlines = sections.map(() => ctx.nextRef());
+  const destination = (page) => [page.ref, PDFName.of('Fit')];
+  sections.forEach(({ title, page }, i) => {
+    const item = ctx.obj({ Title: PDFString.of(title), Parent: outlineRoot, Dest: destination(page) });
+    if (i > 0) item.set(PDFName.of('Prev'), outlines[i - 1]);
+    if (i + 1 < outlines.length) item.set(PDFName.of('Next'), outlines[i + 1]);
+    ctx.assign(outlines[i], item);
+  });
+  ctx.assign(outlineRoot, ctx.obj({
+    Type: 'Outlines', First: outlines[0], Last: outlines[2], Count: outlines.length,
+  }));
+  pdfDoc.catalog.set(PDFName.of('Outlines'), outlineRoot);
+
+  p1.drawText('Go to the color chart on page 3', {
+    x: 56, y: 165, size: 11, font: fontBold, color: rgb(0.18, 0.32, 0.55),
+  });
+  p1.node.addAnnot(ctx.register(ctx.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [56, 162, 250, 178],
+    Border: [0, 0, 0], Dest: destination(p3),
+  })));
 
   await fs.mkdir(path.dirname(outPath), { recursive: true });
   const bytes = await pdfDoc.save();

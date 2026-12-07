@@ -1,8 +1,8 @@
 {
   "name": "yejian-pdf",
   "displayName": "Yejian PDF · 页间 PDF",
-  "description": "Pure, quiet PDF reader with 24 reading backgrounds, 15 paper-ink themes, local PDF.js parsing, thumbnails, and reading memory in Antigravity's sidebar and side pane.",
-  "version": "1.1.0",
+  "description": "Single-binary Rust HiDPI PDF reader & MCP toolkit with 24 backgrounds, 15 paper-ink themes, Smart Image Preservation, TOC outline, regex search, bookmarks/highlights/notes, PDF split/merge/extract, and reading memory in Antigravity's sidebar and side pane.",
+  "version": "2.0.0",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Jiasheng Fu",
@@ -10,9 +10,16 @@
   },
   "homepage": "https://github.com/FelixJiashengFu/Yejian-PDF",
   "repository": "https://github.com/FelixJiashengFu/Yejian-PDF",
+  "mcpServers": {
+    "yejian-pdf": {
+      "command": "yejian-pdf-mcp",
+      "args": ["--transport", "stdio"]
+    }
+  },
   "suggestedPrompts": [
-    "打开页间 PDF 阅读器，体验内置阅读示例",
-    "用页间 PDF 的星空背景和羊皮纸纸墨打开我的 PDF",
+    "打开页间 PDF 阅读器，体验高清内置阅读示例",
+    "用页间 PDF 的星空背景、羊皮纸纸墨和智能保图模式打开我的 PDF",
+    "提取这份 PDF 的目录大纲并帮我把第 1-5 页单独拆分出来",
     "查看页间 PDF 的 24 种阅读背景和 15 种纸墨推荐搭配"
   ]
 }

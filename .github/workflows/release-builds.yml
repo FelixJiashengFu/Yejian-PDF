@@ -1,0 +1,103 @@
+name: Release builds
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win-x64
+            runner: windows-2025
+            pdfium_sha256: 7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f
+            release_lto: "false"
+            release_codegen_units: 16
+          - platform: mac-arm64
+            runner: macos-15
+            pdfium_sha256: c300f2e27aa33b08d68ca0170491a0d99197eea932f63b817d57745d0ab22ca0
+            release_lto: thin
+            release_codegen_units: 1
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.0
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.release_lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.release_codegen_units }}
+      YEJIAN_PDFIUM_ARCHIVE_SHA256: ${{ matrix.pdfium_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+
+      - name: Fetch and verify Windows PDFium
+        if: runner.os == 'Windows'
+        run: .\scripts\fetch-pdfium.ps1 -Target win-x64
+
+      - name: Fetch and verify macOS PDFium
+        if: runner.os == 'macOS'
+        run: ./scripts/fetch-pdfium.sh mac-arm64
+
+      - name: Test release build
+        run: cargo test --workspace --locked --release
+
+      - name: Build release executables
+        run: cargo build --workspace --locked --release
+
+      - name: Package and smoke test Windows executables
+        if: runner.os == 'Windows'
+        run: python scripts/package_release.py win-x64
+
+      - name: Package and smoke test macOS executables
+        if: runner.os == 'macOS'
+        run: python3 scripts/package_release.py mac-arm64
+
+      - name: Windows desktop screenshot on the hosted VM
+        id: windows_gui
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          $archive = Get-Item target/release-packages/*-win-x64.zip
+          $extracted = Join-Path $env:RUNNER_TEMP 'yejian-win-smoke'
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $extracted
+          $app = Get-Item "$extracted/*/yejian-pdf.exe"
+          $output = Join-Path $env:RUNNER_TEMP 'yejian-win-smoke.png'
+          $env:YEJIAN_DATA_DIR = Join-Path $env:RUNNER_TEMP 'yejian-win-state'
+          $launchArgs = @('--sample', '--window', '1200x760', '--panel', 'toc', '--qa-screenshot', ('"' + $output + '"'))
+          $proc = Start-Process -FilePath $app.FullName -WorkingDirectory $app.DirectoryName -ArgumentList $launchArgs -PassThru -NoNewWindow
+          if (!$proc.WaitForExit(60000)) {
+            $proc.Kill()
+            throw 'The desktop application did not finish the screenshot smoke test'
+          }
+          if ($proc.ExitCode -ne 0 -or !(Test-Path -LiteralPath $output)) {
+            throw "Desktop screenshot unavailable on the hosted VM (exit $($proc.ExitCode))"
+          }
+
+      - name: Upload Windows desktop screenshot
+        if: runner.os == 'Windows' && steps.windows_gui.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-desktop-smoke
+          path: ${{ runner.temp }}/yejian-win-smoke.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload release ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yejian-${{ matrix.platform }}
+          path: target/release-packages/*.zip
+          if-no-files-found: error
+          retention-days: 7

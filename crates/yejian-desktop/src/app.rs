@@ -1,0 +1,1952 @@
+//! Main multi-tab native desktop application (`YejianDesktopApp`) implementing `eframe::App`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Color32, ColorImage, CornerRadius, Margin, Stroke, TextureHandle, TextureOptions,
+};
+use image::RgbaImage;
+use yejian_core::{
+    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, DocumentMemory,
+    DocumentMemoryPatch, GlobalPreferencesPatch, HighlightColor, NewReadingSession, NormRect,
+    PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions, YejianError,
+    export_annotations_to_markdown, now_iso8601, resolve_background, resolve_paper_ink,
+    suggest_ui_polarity_for_image,
+};
+
+use crate::cache::{
+    BASE_BACKDROP_MAX_PX, BackgroundCacheKey, CachedTexture, LruCache, PageCacheKey, ThumbCacheKey,
+    TileCacheKey, compute_physical_page_size, theme_signature,
+};
+use crate::cli::{
+    CliArgs, InitialPanel, LayoutMode, resolve_cli_background, resolve_cli_paper_ink,
+};
+use crate::panels::{
+    appearance::{AppearanceAction, show_appearance_drawer},
+    hud::{
+        ChromeAction, paint_bottom_progress_bar, show_bottom_floating_pill, show_focus_timer_hud,
+        show_top_bar,
+    },
+    modals::{PasswordModalAction, show_password_modal, show_toast_overlay},
+    search::{SearchAction, show_floating_search_bar},
+    sidebar::{SidebarAction, show_sidebar_drawer},
+    toolkit::{ToolkitUiAction, show_toolkit_modal},
+    welcome::{WelcomeAction, show_welcome_shelf},
+};
+use crate::state::{
+    AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusTimerState,
+    OutlineExpandedSet, PasswordModalState, PointerTool, SidebarTab, SwatchTextureMap, ToastNotice,
+    ToolkitModalState, ZoomMode,
+};
+use crate::style::{
+    YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
+    resolve_ui_is_dark,
+};
+use crate::viewport::{
+    ViewportAction, ViewportResources, compute_logical_page_width, show_pdf_viewport,
+};
+use crate::worker::{BackgroundRenderSpec, RenderWorkerPool, ToolkitOutcome, WorkerEvent};
+
+/// Embedded Yejian PDF built-in sample document (always works offline).
+pub const SAMPLE_PDF_BYTES: &[u8] = include_bytes!("../../../mcp/assets/sample-yejian.pdf");
+
+/// Automated Retina QA screenshot state machine.
+struct QaScreenshotState {
+    output_path: PathBuf,
+    started_at: Instant,
+    settled_frames: u32,
+    requested: bool,
+    saved: Arc<AtomicBool>,
+    backend_name: &'static str,
+}
+
+/// Top-level native Rust Desktop PDF Reader application.
+pub struct YejianDesktopApp {
+    engine: PdfEngine,
+    memory_store: ReadingMemoryStore,
+    annotation_store: AnnotationStore,
+    stats_store: ReadingStatsStore,
+
+    tabs: Vec<DocumentTab>,
+    active_tab: usize,
+    next_doc_id: u64,
+    next_search_req_id: u64,
+    next_toolkit_req_id: u64,
+
+    appearance: AppearanceState,
+    appearance_open: bool,
+    appearance_tab: AppearanceTab,
+    bg_filter: BgGroupFilter,
+
+    sidebar_open: bool,
+    sidebar_tab: SidebarTab,
+    outline_expanded: OutlineExpandedSet,
+
+    focus_ruler_enabled: bool,
+    focus_ruler_y: f32,
+    focus_timer: FocusTimerState,
+    fullscreen: bool,
+
+    page_jump_editing: bool,
+    page_jump_buf: String,
+
+    password_modal: Option<PasswordModalState>,
+    toolkit_modal: ToolkitModalState,
+    toast: Option<ToastNotice>,
+
+    // Cached welcome shelf data
+    recent_books: Vec<BookReadingStats>,
+    recent_memories: Vec<DocumentMemory>,
+
+    // GPU texture caches & background worker pool
+    page_cache: LruCache<PageCacheKey, CachedTexture>,
+    tile_cache: LruCache<TileCacheKey, CachedTexture>,
+    thumb_cache: LruCache<ThumbCacheKey, CachedTexture>,
+    bg_cache_key: Option<BackgroundCacheKey>,
+    bg_texture: Option<TextureHandle>,
+    bg_swatches: SwatchTextureMap,
+    swatches_queued: bool,
+
+    worker: RenderWorkerPool,
+    max_texture_dim: u32,
+    last_palette_dark: Option<bool>,
+    frame_count: u64,
+    qa_mode: bool,
+    qa_state: Option<QaScreenshotState>,
+}
+
+impl YejianDesktopApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, cli: CliArgs) -> Self {
+        configure_fonts_and_base_style(&cc.egui_ctx);
+
+        let max_texture_dim = cc
+            .wgpu_render_state
+            .as_ref()
+            .map(|rs| rs.device.limits().max_texture_dimension_2d)
+            .unwrap_or(8192);
+
+        let engine = PdfEngine::auto();
+        let backend_name = engine.backend_name();
+        tracing::info!(
+            "Yejian Desktop initialized: backend={backend_name}, max_texture_dimension_2d={max_texture_dim}, ppp={:.2}",
+            cc.egui_ctx.pixels_per_point()
+        );
+
+        let memory_store = ReadingMemoryStore::default_store();
+        let annotation_store = AnnotationStore::default_store();
+        let stats_store = ReadingStatsStore::default_store();
+        let qa_mode = cli.qa_screenshot.is_some();
+
+        // Load global saved appearance preferences (skipped if QA mode wants clean defaults first)
+        let mut appearance = AppearanceState::default();
+        if !qa_mode {
+            let prefs = memory_store.get_preferences();
+            if let Ok(bg_opt) = resolve_background(Some(&prefs.background)) {
+                appearance.background_id = bg_opt.map(|b| b.id.to_string());
+            }
+            if let Ok(ink) = resolve_paper_ink(
+                Some(&prefs.paper_ink),
+                prefs.custom_paper_color.as_deref(),
+                prefs.custom_ink_color.as_deref(),
+            ) {
+                appearance.paper_ink = ink;
+            }
+            if let Some(cp) = prefs.custom_paper_color {
+                appearance.custom_paper_hex = cp;
+            }
+            if let Some(ci) = prefs.custom_ink_color {
+                appearance.custom_ink_hex = ci;
+            }
+            appearance.dim_percent = prefs.dim_percent.clamp(0.0, 60.0);
+            appearance.blur_px = prefs.blur_px.clamp(0.0, 16.0);
+            if let Some(tone) = prefs.ui_tone {
+                appearance.ui_tone = tone;
+            }
+            if let Some(pi) = prefs.preserve_images {
+                appearance.preserve_images = pi;
+            }
+            if let Some(c) = prefs.contrast {
+                appearance.contrast = c.clamp(0.7, 1.5);
+            }
+            if let Some(g) = prefs.gamma {
+                appearance.gamma = g.clamp(0.7, 1.4);
+            }
+            if let Some(s) = prefs.sharpen {
+                appearance.sharpen = s.clamp(0.0, 1.0);
+            }
+            if let Some(img_path_str) = prefs.custom_background_image_path {
+                let p = PathBuf::from(img_path_str);
+                if p.is_file()
+                    && let Ok(img) = image::open(&p)
+                {
+                    let rgba = img.to_rgba8();
+                    appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
+                    appearance.custom_bg_image = Some(Arc::new(rgba));
+                    appearance.custom_bg_path = Some(p);
+                    appearance.custom_bg_rev = 1;
+                }
+            }
+        }
+
+        // Apply explicit CLI appearance overrides
+        if let Some(bg_arg) = cli.background.as_deref() {
+            match resolve_cli_background(bg_arg) {
+                Ok(bg_opt) => {
+                    appearance.custom_bg_image = None;
+                    appearance.custom_bg_path = None;
+                    appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                }
+                Err(err) => {
+                    eprintln!("[yejian-pdf] warning: {err}");
+                }
+            }
+        }
+        if cli.paper_ink.is_some()
+            || cli.custom_paper_color.is_some()
+            || cli.custom_ink_color.is_some()
+        {
+            if let Some(cp) = &cli.custom_paper_color {
+                appearance.custom_paper_hex = cp.clone();
+            }
+            if let Some(ci) = &cli.custom_ink_color {
+                appearance.custom_ink_hex = ci.clone();
+            }
+            let ink_in = cli.paper_ink.as_deref().unwrap_or("custom");
+            match resolve_cli_paper_ink(
+                ink_in,
+                cli.custom_paper_color.as_deref(),
+                cli.custom_ink_color.as_deref(),
+            ) {
+                Ok(resolved) => appearance.paper_ink = resolved,
+                Err(err) => eprintln!("[yejian-pdf] warning: {err}"),
+            }
+        }
+        if let Some(pi) = cli.preserve_images {
+            appearance.preserve_images = pi;
+        }
+        if let Some(ad) = cli.adaptive_diagram {
+            appearance.smart_diagram_adaptive = ad;
+        }
+        if let Some(c) = cli.contrast {
+            appearance.contrast = c.clamp(0.7, 1.5);
+        }
+        if let Some(g) = cli.gamma {
+            appearance.gamma = g.clamp(0.7, 1.4);
+        }
+        if let Some(s) = cli.sharpen {
+            appearance.sharpen = s.clamp(0.0, 1.0);
+        }
+
+        let recent_books = stats_store.recent_books(8);
+        let recent_memories = memory_store.list_documents();
+        let worker = RenderWorkerPool::new(cc.egui_ctx.clone());
+
+        let qa_state = cli
+            .qa_screenshot
+            .clone()
+            .map(|output_path| QaScreenshotState {
+                output_path,
+                started_at: Instant::now(),
+                settled_frames: 0,
+                requested: false,
+                saved: Arc::new(AtomicBool::new(false)),
+                backend_name,
+            });
+
+        let mut app = Self {
+            engine,
+            memory_store,
+            annotation_store,
+            stats_store,
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_doc_id: 1,
+            next_search_req_id: 1,
+            next_toolkit_req_id: 1,
+            appearance,
+            appearance_open: false,
+            appearance_tab: AppearanceTab::PaperInks,
+            bg_filter: BgGroupFilter::All,
+            sidebar_open: false,
+            sidebar_tab: SidebarTab::Thumbnails,
+            outline_expanded: OutlineExpandedSet::new(),
+            focus_ruler_enabled: cli.ruler,
+            focus_ruler_y: 420.0,
+            focus_timer: FocusTimerState {
+                visible: cli.focus_timer,
+                ..Default::default()
+            },
+            fullscreen: false,
+            page_jump_editing: false,
+            page_jump_buf: String::new(),
+            password_modal: None,
+            toolkit_modal: ToolkitModalState::default(),
+            toast: None,
+            recent_books,
+            recent_memories,
+            page_cache: LruCache::new(36),
+            tile_cache: LruCache::new(96),
+            thumb_cache: LruCache::new(120),
+            bg_cache_key: None,
+            bg_texture: None,
+            bg_swatches: HashMap::new(),
+            swatches_queued: false,
+            worker,
+            max_texture_dim,
+            last_palette_dark: None,
+            frame_count: 0,
+            qa_mode,
+            qa_state,
+        };
+
+        if app.engine.backend_kind() == BackendKind::HayroFallback && !app.qa_mode {
+            app.push_toast(
+                "未检测到 libpdfium，已自动切换至纯 Rust Hayro 渲染引擎",
+                false,
+            );
+        }
+
+        // Open initial document from CLI (or built-in sample if --sample or --qa-screenshot without path)
+        if let Some(pdf_path) = cli.pdf_path.clone() {
+            app.open_pdf_path(&pdf_path, cli.password.as_deref(), true);
+        } else if cli.use_sample || qa_mode {
+            app.open_sample_pdf();
+        }
+
+        // Apply initial CLI tab state overrides (page, zoom, layout, search)
+        if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+            if let Some(layout) = cli.layout {
+                tab.layout = layout;
+            }
+            if let Some(cp) = cli.cover_page {
+                tab.cover_page = cp;
+            }
+            if let Some(zoom) = cli.zoom_pct {
+                tab.zoom_mode = ZoomMode::Custom(zoom.clamp(25.0, 500.0));
+                tab.effective_zoom_pct = zoom.clamp(25.0, 500.0);
+            }
+            if let Some(page) = cli.page {
+                tab.jump_to_page(page);
+            }
+        }
+
+        // Open requested CLI panel
+        match cli.panel {
+            InitialPanel::None => {}
+            InitialPanel::Appearance => {
+                app.appearance_open = true;
+                app.appearance_tab = AppearanceTab::PaperInks;
+            }
+            InitialPanel::Thumbnails => {
+                app.sidebar_open = true;
+                app.sidebar_tab = SidebarTab::Thumbnails;
+            }
+            InitialPanel::Toc => {
+                app.sidebar_open = true;
+                app.sidebar_tab = SidebarTab::Outline;
+            }
+            InitialPanel::Bookmarks => {
+                app.sidebar_open = true;
+                app.sidebar_tab = SidebarTab::Bookmarks;
+            }
+            InitialPanel::Search => {
+                if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+                    tab.search.open = true;
+                    tab.search.focus_requested = !qa_mode;
+                }
+            }
+            InitialPanel::Toolkit => {
+                app.toolkit_modal.open = true;
+            }
+        }
+
+        // Trigger initial search query if supplied via CLI
+        if let Some(q) = cli.search_query
+            && !q.trim().is_empty()
+        {
+            if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+                tab.search.open = true;
+                tab.search.query = q;
+                tab.search.show_snippets = false;
+            }
+            app.trigger_search_for_active_tab();
+        }
+
+        app
+    }
+
+    fn current_palette(&self) -> YejianPalette {
+        let is_dark = resolve_ui_is_dark(
+            self.appearance.ui_tone,
+            self.appearance.effective_bg_polarity(),
+        );
+        YejianPalette::for_polarity(is_dark)
+    }
+
+    fn push_toast(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastNotice {
+            message: msg.into(),
+            is_error,
+            created_at: Instant::now(),
+        });
+    }
+
+    fn refresh_welcome_shelf(&mut self) {
+        self.recent_books = self.stats_store.recent_books(8);
+        self.recent_memories = self.memory_store.list_documents();
+    }
+
+    fn open_file_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("打开 PDF 文档")
+            .add_filter("PDF 文档", &["pdf"])
+            .pick_file()
+        {
+            self.open_pdf_path(&path, None, false);
+        }
+    }
+
+    fn open_sample_pdf(&mut self) {
+        match self
+            .engine
+            .open_bytes(SAMPLE_PDF_BYTES.to_vec(), "sample-yejian.pdf", None)
+        {
+            Ok(doc) => {
+                let doc_key = doc.doc_key().to_string();
+                let ann = self.annotation_store.get_document_annotations(&doc_key);
+                let id = self.next_doc_id;
+                self.next_doc_id += 1;
+                let tab = DocumentTab::new(id, doc, None, ann);
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+            }
+            Err(e) => {
+                self.push_toast(format!("打开内置示例文档失败：{e}"), true);
+            }
+        }
+    }
+
+    fn open_pdf_path(&mut self, path: &Path, password: Option<&str>, skip_memory_restore: bool) {
+        if let Some(existing_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.file_path.as_deref() == Some(path))
+        {
+            self.active_tab = existing_idx;
+            return;
+        }
+
+        match self.engine.open_file(path, password) {
+            Ok(doc) => {
+                self.password_modal = None;
+                let doc_key = doc.doc_key().to_string();
+                let ann = self.annotation_store.get_document_annotations(&doc_key);
+                let id = self.next_doc_id;
+                self.next_doc_id += 1;
+                let mut tab = DocumentTab::new(id, doc, Some(path.to_path_buf()), ann);
+
+                if !skip_memory_restore
+                    && !self.qa_mode
+                    && let Some(mem) = self.memory_store.get_document(&doc_key)
+                {
+                    if mem.last_page >= 1 && mem.last_page <= tab.page_count() {
+                        tab.jump_to_page(mem.last_page);
+                        tab.scroll_ratio = mem.scroll_ratio.unwrap_or(0.0).clamp(0.0, 1.0);
+                        tab.pending_scroll_to_page = Some((mem.last_page, tab.scroll_ratio as f32));
+                    }
+                    if let Some(z) = mem.zoom {
+                        let zf = (z as f32).clamp(25.0, 500.0);
+                        tab.zoom_mode = ZoomMode::Custom(zf);
+                        tab.effective_zoom_pct = zf;
+                    }
+                    if let Some(rot) = mem.rotation {
+                        tab.rotation = rot;
+                    }
+                    if let Some(bg_id) = &mem.background
+                        && let Ok(bg_opt) = resolve_background(Some(bg_id))
+                    {
+                        self.appearance.custom_bg_image = None;
+                        self.appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                        self.invalidate_background();
+                    }
+                    if let Some(ink_id) = &mem.paper_ink
+                        && let Ok(resolved) = resolve_paper_ink(
+                            Some(ink_id),
+                            mem.custom_paper_color.as_deref(),
+                            mem.custom_ink_color.as_deref(),
+                        )
+                    {
+                        self.appearance.paper_ink = resolved;
+                        self.invalidate_renders();
+                    }
+                    if let Some(pi) = mem.preserve_images {
+                        self.appearance.preserve_images = pi;
+                    }
+                }
+
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+                self.persist_active_tab_memory();
+            }
+            Err(YejianError::PasswordRequired) => {
+                self.password_modal = Some(PasswordModalState {
+                    path: path.to_path_buf(),
+                    password_input: String::new(),
+                    error_message: None,
+                    focus_requested: true,
+                });
+            }
+            Err(YejianError::InvalidPassword) => {
+                self.password_modal = Some(PasswordModalState {
+                    path: path.to_path_buf(),
+                    password_input: String::new(),
+                    error_message: Some("密码不正确，请重新输入。".to_string()),
+                    focus_requested: true,
+                });
+            }
+            Err(e) => {
+                self.push_toast(format!("无法打开 PDF：{e}"), true);
+            }
+        }
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.record_tab_session_and_memory(idx);
+        let removed = self.tabs.remove(idx);
+        let removed_id = removed.id;
+        self.page_cache.retain(|k, _| k.doc_id != removed_id);
+        self.tile_cache.retain(|k, _| k.doc_id != removed_id);
+        self.thumb_cache.retain(|k, _| k.doc_id != removed_id);
+        if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.refresh_welcome_shelf();
+    }
+
+    fn record_tab_session_and_memory(&mut self, idx: usize) {
+        if self.qa_mode {
+            return;
+        }
+        let Some(tab) = self.tabs.get(idx) else {
+            return;
+        };
+        let patch = DocumentMemoryPatch {
+            file_name: Some(tab.doc.file_name().to_string()),
+            file_size_bytes: Some(tab.doc.file_size_bytes()),
+            last_page: Some(tab.current_page),
+            total_pages: Some(tab.page_count()),
+            scroll_ratio: Some(tab.scroll_ratio),
+            zoom: Some(tab.effective_zoom_pct.round() as u32),
+            background: Some(
+                self.appearance
+                    .background_id
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string()),
+            ),
+            paper_ink: Some(self.appearance.paper_ink.id.clone()),
+            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+            note: None,
+            file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
+            rotation: Some(tab.rotation),
+            preserve_images: Some(self.appearance.preserve_images),
+            contrast: Some(self.appearance.contrast),
+            gamma: Some(self.appearance.gamma),
+            sharpen: Some(self.appearance.sharpen),
+        };
+        let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
+
+        let duration_secs = tab.session_start_instant.elapsed().as_secs();
+        if duration_secs >= 3 || tab.session_visited_pages.len() > 1 {
+            let _ = self.stats_store.record_session(NewReadingSession {
+                doc_key: tab.doc.doc_key().to_string(),
+                file_name: tab.doc.file_name().to_string(),
+                file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
+                total_pages: tab.page_count(),
+                started_at: tab.session_started_at.clone(),
+                ended_at: now_iso8601(),
+                duration_secs: duration_secs.max(1),
+                start_page: tab.session_start_page,
+                end_page: tab.current_page,
+                visited_pages: tab.session_visited_pages.iter().copied().collect(),
+            });
+        }
+    }
+
+    fn persist_active_tab_memory(&mut self) {
+        if self.qa_mode {
+            return;
+        }
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            let patch = DocumentMemoryPatch {
+                file_name: Some(tab.doc.file_name().to_string()),
+                file_size_bytes: Some(tab.doc.file_size_bytes()),
+                last_page: Some(tab.current_page),
+                total_pages: Some(tab.page_count()),
+                scroll_ratio: Some(tab.scroll_ratio),
+                zoom: Some(tab.effective_zoom_pct.round() as u32),
+                background: Some(
+                    self.appearance
+                        .background_id
+                        .clone()
+                        .unwrap_or_else(|| "none".to_string()),
+                ),
+                paper_ink: Some(self.appearance.paper_ink.id.clone()),
+                custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
+                custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+                note: None,
+                file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
+                rotation: Some(tab.rotation),
+                preserve_images: Some(self.appearance.preserve_images),
+                contrast: Some(self.appearance.contrast),
+                gamma: Some(self.appearance.gamma),
+                sharpen: Some(self.appearance.sharpen),
+            };
+            let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
+        }
+    }
+
+    fn persist_global_preferences(&self) {
+        if self.qa_mode {
+            return;
+        }
+        let patch = GlobalPreferencesPatch {
+            background: Some(
+                self.appearance
+                    .background_id
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string()),
+            ),
+            paper_ink: Some(self.appearance.paper_ink.id.clone()),
+            zoom: self
+                .tabs
+                .get(self.active_tab)
+                .map(|t| t.effective_zoom_pct.round() as u32),
+            dim_percent: Some(self.appearance.dim_percent),
+            blur_px: Some(self.appearance.blur_px),
+            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+            preserve_images: Some(self.appearance.preserve_images),
+            contrast: Some(self.appearance.contrast),
+            gamma: Some(self.appearance.gamma),
+            sharpen: Some(self.appearance.sharpen),
+            custom_background_image_path: Some(
+                self.appearance
+                    .custom_bg_path
+                    .as_ref()
+                    .map(|p| p.display().to_string()),
+            ),
+            ui_tone: Some(self.appearance.ui_tone),
+            dual_page_mode: self
+                .tabs
+                .get(self.active_tab)
+                .map(|t| t.layout == LayoutMode::DualSpread),
+            focus_ruler: Some(self.focus_ruler_enabled),
+            window_width: None,
+            window_height: None,
+        };
+        let _ = self.memory_store.save_preferences(patch);
+    }
+
+    fn invalidate_renders(&mut self) {
+        self.worker.bump_render_generation();
+        self.tile_cache.clear();
+        self.thumb_cache.clear();
+    }
+
+    fn invalidate_background(&mut self) {
+        self.worker.bump_bg_generation();
+        self.bg_cache_key = None;
+    }
+
+    fn ensure_background_texture(&mut self, viewport_size: egui::Vec2, ppp: f32) {
+        if self.appearance.custom_bg_image.is_none() && self.appearance.background_id.is_none() {
+            self.bg_texture = None;
+            self.bg_cache_key = None;
+            return;
+        }
+        let raw_w = (viewport_size.x * ppp).round().clamp(320.0, 2400.0) as u32;
+        let raw_h = (viewport_size.y * ppp).round().clamp(240.0, 1600.0) as u32;
+        let w = raw_w.div_ceil(32) * 32;
+        let h = raw_h.div_ceil(32) * 32;
+
+        let desired = BackgroundCacheKey {
+            preset_id: if self.appearance.custom_bg_image.is_some() {
+                None
+            } else {
+                self.appearance.background_id.clone()
+            },
+            custom_image_rev: self.appearance.custom_bg_rev,
+            width: w,
+            height: h,
+            dim_q: (self.appearance.dim_percent * 10.0).round() as u16,
+            blur_q: (self.appearance.blur_px * 10.0).round() as u16,
+        };
+
+        if self.bg_cache_key.as_ref() == Some(&desired) && self.bg_texture.is_some() {
+            return;
+        }
+
+        let spec = if let Some(img) = &self.appearance.custom_bg_image {
+            BackgroundRenderSpec::CustomImage(Arc::clone(img))
+        } else if let Some(preset) = self.appearance.active_preset() {
+            BackgroundRenderSpec::Preset(preset)
+        } else {
+            return;
+        };
+
+        self.worker.submit_background(
+            desired,
+            spec,
+            self.appearance.dim_percent,
+            self.appearance.blur_px,
+        );
+    }
+
+    fn ensure_bg_swatches_queued(&mut self) {
+        if self.swatches_queued {
+            return;
+        }
+        self.swatches_queued = true;
+        for preset in BACKGROUNDS {
+            self.worker.submit_bg_swatch(preset.id, 168, 104);
+        }
+    }
+
+    fn trigger_search_for_active_tab(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let query = tab.search.query.trim().to_string();
+        if query.is_empty() {
+            tab.search.result = None;
+            tab.search.flat_hits.clear();
+            tab.search.error = None;
+            tab.search.last_executed_query.clear();
+            return;
+        }
+        let req_id = self.next_search_req_id;
+        self.next_search_req_id += 1;
+        tab.search.request_id = req_id;
+        tab.search.last_executed_query = query.clone();
+        tab.search.error = None;
+
+        let mut opts = if tab.search.regex {
+            SearchOptions::regex_query(query)
+        } else {
+            SearchOptions::literal(query)
+        };
+        opts.case_sensitive = tab.search.case_sensitive;
+        opts.max_matches = 100;
+        opts.include_rects = true;
+
+        self.worker
+            .submit_search(tab.id, tab.doc.clone(), opts, req_id);
+    }
+
+    fn toggle_bookmark_current_page(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let page = tab.current_page;
+        let doc_key = tab.doc.doc_key().to_string();
+        if let Some(existing) = tab
+            .annotations
+            .bookmarks
+            .iter()
+            .find(|b| b.page == page)
+            .cloned()
+        {
+            if let Ok(true) = self
+                .annotation_store
+                .remove_bookmark(&doc_key, &existing.id)
+            {
+                tab.annotations.bookmarks.retain(|b| b.id != existing.id);
+                self.push_toast(format!("已取消第 {page} 页书签"), false);
+            }
+        } else {
+            let title = format!("第 {page} 页");
+            if let Ok(entry) = self.annotation_store.add_bookmark(&doc_key, page, title) {
+                tab.annotations.bookmarks.push(entry);
+                tab.annotations.bookmarks.sort_by_key(|b| b.page);
+                self.push_toast(format!("已收藏第 {page} 页书签"), false);
+            }
+        }
+    }
+
+    fn export_active_notes_markdown(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let md = export_annotations_to_markdown(&tab.annotations, tab.doc.file_name());
+        let stem = Path::new(tab.doc.file_name())
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "notes".to_string());
+        if let Some(save_path) = rfd::FileDialog::new()
+            .set_title("导出 Markdown 阅读笔记")
+            .add_filter("Markdown", &["md"])
+            .set_file_name(format!("{stem}-笔记.md"))
+            .save_file()
+        {
+            match std::fs::write(&save_path, md.as_bytes()) {
+                Ok(()) => self.push_toast(format!("已导出笔记至 {}", save_path.display()), false),
+                Err(e) => self.push_toast(format!("导出失败：{e}"), true),
+            }
+        }
+    }
+
+    fn load_custom_background_image(&mut self, path: &Path) {
+        match image::open(path) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                self.appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
+                self.appearance.custom_bg_image = Some(Arc::new(rgba));
+                self.appearance.custom_bg_path = Some(path.to_path_buf());
+                self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
+                self.invalidate_background();
+                self.persist_global_preferences();
+                self.push_toast("已应用自定义背景图片", false);
+            }
+            Err(e) => {
+                self.push_toast(format!("无法加载背景图片：{e}"), true);
+            }
+        }
+    }
+
+    fn drain_worker_events(&mut self, ctx: &egui::Context) {
+        let tiled_now = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.tiled_mode_active);
+
+        for ev in self.worker.drain_events() {
+            match ev {
+                WorkerEvent::FullPageReady {
+                    key,
+                    image,
+                    is_visible,
+                } => {
+                    let is_backdrop =
+                        !is_visible && tiled_now && key.phys_width <= BASE_BACKDROP_MAX_PX;
+                    let opts = if is_backdrop {
+                        TextureOptions::LINEAR
+                    } else {
+                        TextureOptions::NEAREST
+                    };
+                    let tex = upload_rgba_texture(
+                        ctx,
+                        format!(
+                            "page_{}_{}_{}_{}",
+                            key.doc_id, key.page, key.phys_width, key.theme_sig
+                        ),
+                        &image,
+                        opts,
+                    );
+                    self.page_cache.insert(
+                        key,
+                        CachedTexture {
+                            handle: tex,
+                            phys_w: image.width(),
+                            phys_h: image.height(),
+                        },
+                    );
+                }
+                WorkerEvent::FullPageFailed { error, .. } => {
+                    if error != "cancelled" {
+                        tracing::warn!("page render failed: {error}");
+                    }
+                }
+                WorkerEvent::TileReady { key, image } => {
+                    let tex = upload_rgba_texture(
+                        ctx,
+                        format!(
+                            "tile_{}_{}_{}_{}_{}_{}",
+                            key.doc_id,
+                            key.page,
+                            key.scale_milli,
+                            key.tile_x,
+                            key.tile_y,
+                            key.theme_sig
+                        ),
+                        &image,
+                        TextureOptions::NEAREST,
+                    );
+                    self.tile_cache.insert(
+                        key,
+                        CachedTexture {
+                            handle: tex,
+                            phys_w: image.width(),
+                            phys_h: image.height(),
+                        },
+                    );
+                }
+                WorkerEvent::TileFailed { error, .. } => {
+                    if error != "cancelled" {
+                        tracing::warn!("tile render failed: {error}");
+                    }
+                }
+                WorkerEvent::ThumbnailReady { key, image } => {
+                    let tex = upload_rgba_texture(
+                        ctx,
+                        format!("thumb_{}_{}_{}", key.doc_id, key.page, key.theme_sig),
+                        &image,
+                        TextureOptions::LINEAR,
+                    );
+                    self.thumb_cache.insert(
+                        key,
+                        CachedTexture {
+                            handle: tex,
+                            phys_w: image.width(),
+                            phys_h: image.height(),
+                        },
+                    );
+                }
+                WorkerEvent::ThumbnailFailed { .. } => {}
+                WorkerEvent::BackgroundReady { key, image } => {
+                    let tex = upload_rgba_texture(
+                        ctx,
+                        format!(
+                            "bg_{:?}_{}_{}x{}_{}_{}",
+                            key.preset_id,
+                            key.custom_image_rev,
+                            key.width,
+                            key.height,
+                            key.dim_q,
+                            key.blur_q
+                        ),
+                        &image,
+                        TextureOptions::LINEAR,
+                    );
+                    self.bg_cache_key = Some(key);
+                    self.bg_texture = Some(tex);
+                }
+                WorkerEvent::BgSwatchReady { preset_id, image } => {
+                    let tex = upload_rgba_texture(
+                        ctx,
+                        format!("bg_swatch_{preset_id}"),
+                        &image,
+                        TextureOptions::LINEAR,
+                    );
+                    self.bg_swatches.insert(preset_id, tex);
+                }
+                WorkerEvent::SearchDone {
+                    doc_id,
+                    request_id,
+                    result,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id)
+                        && tab.search.request_id == request_id
+                    {
+                        match result {
+                            Ok(res) => {
+                                tab.search.result = Some(res);
+                                tab.search.error = None;
+                                tab.search.active_hit_idx = 0;
+                                tab.search.rebuild_flat_hits();
+                                if let Some(first) = tab.search.active_hit().cloned() {
+                                    tab.jump_to_page(first.page);
+                                }
+                            }
+                            Err(err) => {
+                                tab.search.error = Some(err);
+                                tab.search.result = None;
+                                tab.search.flat_hits.clear();
+                            }
+                        }
+                    }
+                }
+                WorkerEvent::PageTextAndLinksReady {
+                    doc_id,
+                    page,
+                    text,
+                    links,
+                } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id) {
+                        if let Some(t) = text {
+                            tab.page_text_cache.insert(page, t);
+                        }
+                        tab.page_links_cache.insert(page, links);
+                    }
+                }
+                WorkerEvent::ToolkitDone {
+                    request_id,
+                    outcome,
+                } => {
+                    if request_id == self.toolkit_modal.last_request_id {
+                        if let ToolkitOutcome::Inspected(ref info) = outcome {
+                            self.toolkit_modal.inspected_info = Some((**info).clone());
+                        }
+                        let toast_msg = match &outcome {
+                            ToolkitOutcome::SingleOutput { title, .. } => {
+                                Some((title.clone(), false))
+                            }
+                            ToolkitOutcome::MultiOutput { title, .. } => {
+                                Some((title.clone(), false))
+                            }
+                            ToolkitOutcome::ExportedImages { count, .. } => {
+                                Some((format!("已导出 {count} 张高清页面图片"), false))
+                            }
+                            ToolkitOutcome::Inspected(_) => {
+                                Some(("文档体检已完成".to_string(), false))
+                            }
+                            ToolkitOutcome::Error(e) => Some((e.clone(), true)),
+                        };
+                        self.toolkit_modal.last_outcome = Some(outcome);
+                        if let Some((msg, is_err)) = toast_msg {
+                            self.push_toast(msg, is_err);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
+        let wants_kb = ctx.egui_wants_keyboard_input();
+
+        let (cmd_o, cmd_f, cmd_d, cmd_k, cmd_w, esc) = ctx.input(|i| {
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            (
+                cmd && i.key_pressed(egui::Key::O),
+                cmd && i.key_pressed(egui::Key::F),
+                cmd && i.key_pressed(egui::Key::D),
+                cmd && i.key_pressed(egui::Key::K),
+                cmd && i.key_pressed(egui::Key::W),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+
+        if cmd_o {
+            self.open_file_dialog();
+            return;
+        }
+        if cmd_k {
+            self.toolkit_modal.open = !self.toolkit_modal.open;
+            return;
+        }
+        if cmd_f && let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.search.open = true;
+            tab.search.focus_requested = true;
+            return;
+        }
+        if cmd_d && !self.tabs.is_empty() {
+            self.toggle_bookmark_current_page();
+            return;
+        }
+        if cmd_w && !self.tabs.is_empty() {
+            let idx = self.active_tab;
+            self.close_tab(idx);
+            return;
+        }
+
+        if esc {
+            if self.password_modal.is_some() {
+                self.password_modal = None;
+            } else if self.toolkit_modal.open {
+                self.toolkit_modal.open = false;
+            } else if self.page_jump_editing {
+                self.page_jump_editing = false;
+            } else if self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|t| t.search.open)
+            {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.search.open = false;
+                }
+            } else if self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|t| t.selection.is_some())
+            {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.selection = None;
+                }
+            } else if self.fullscreen {
+                self.fullscreen = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            } else if self.appearance_open {
+                self.appearance_open = false;
+            } else if self.sidebar_open {
+                self.sidebar_open = false;
+            }
+            return;
+        }
+
+        if wants_kb || self.password_modal.is_some() || self.toolkit_modal.open {
+            return;
+        }
+
+        let input_keys = ctx.input(|i| {
+            let no_cmd = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
+            (
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::B),
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::T),
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::D),
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::F),
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::R),
+                no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
+                no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
+                no_cmd
+                    && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
+                no_cmd && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
+                no_cmd && i.key_pressed(egui::Key::Minus),
+                no_cmd && i.key_pressed(egui::Key::Num0),
+                no_cmd && i.key_pressed(egui::Key::ArrowUp),
+                no_cmd && i.key_pressed(egui::Key::ArrowDown),
+            )
+        });
+
+        let (
+            k_b,
+            k_t,
+            k_d,
+            k_f,
+            k_r,
+            k_shift_r,
+            k_prev,
+            k_next,
+            k_plus,
+            k_minus,
+            k_zero,
+            k_up,
+            k_down,
+        ) = input_keys;
+
+        if k_b {
+            self.appearance_open = !self.appearance_open;
+        }
+        if k_t && !self.tabs.is_empty() {
+            self.sidebar_open = !self.sidebar_open;
+        }
+        if k_d && let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.layout = if tab.layout == LayoutMode::DualSpread {
+                LayoutMode::Continuous
+            } else {
+                LayoutMode::DualSpread
+            };
+        }
+        if k_f {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if k_r {
+            self.focus_ruler_enabled = !self.focus_ruler_enabled;
+        }
+        if k_shift_r && let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.rotation = tab.rotation.rotate_cw();
+            self.invalidate_renders();
+        }
+        if k_prev && let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.step_page(-1);
+        }
+        if k_next && let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.step_page(1);
+        }
+        if k_plus {
+            self.adjust_active_zoom(15.0);
+        }
+        if k_minus {
+            self.adjust_active_zoom(-15.0);
+        }
+        if k_zero && let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.zoom_mode = ZoomMode::FitWidth;
+        }
+        if self.focus_ruler_enabled {
+            if k_up {
+                self.focus_ruler_y -= 24.0;
+            }
+            if k_down {
+                self.focus_ruler_y += 24.0;
+            }
+        }
+    }
+
+    fn adjust_active_zoom(&mut self, delta_pct: f32) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let base = match tab.zoom_mode {
+                ZoomMode::Custom(pct) => pct,
+                ZoomMode::FitWidth | ZoomMode::FitPage => tab.effective_zoom_pct,
+            };
+            let next = (base + delta_pct).clamp(25.0, 500.0);
+            tab.zoom_mode = ZoomMode::Custom(next);
+            tab.effective_zoom_pct = next;
+        }
+    }
+
+    fn apply_chrome_actions(&mut self, ctx: &egui::Context, actions: Vec<ChromeAction>) {
+        for act in actions {
+            match act {
+                ChromeAction::OpenFileDialog => self.open_file_dialog(),
+                ChromeAction::SelectTab(i) => {
+                    if i < self.tabs.len() {
+                        self.active_tab = i;
+                    }
+                }
+                ChromeAction::CloseTab(i) => self.close_tab(i),
+                ChromeAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+                ChromeAction::ToggleSearch => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.search.open = !tab.search.open;
+                        if tab.search.open {
+                            tab.search.focus_requested = true;
+                        }
+                    }
+                }
+                ChromeAction::ToggleDualSpread => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.layout = if tab.layout == LayoutMode::DualSpread {
+                            LayoutMode::Continuous
+                        } else {
+                            LayoutMode::DualSpread
+                        };
+                    }
+                }
+                ChromeAction::ToggleCoverPage => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.cover_page = !tab.cover_page;
+                    }
+                }
+                ChromeAction::SetLayout(layout) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.layout = layout;
+                        tab.jump_to_page(tab.current_page);
+                    }
+                }
+                ChromeAction::TogglePointerTool => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.pointer_tool = match tab.pointer_tool {
+                            PointerTool::SelectText => PointerTool::HandPan,
+                            PointerTool::HandPan => PointerTool::SelectText,
+                        };
+                    }
+                }
+                ChromeAction::ToggleFocusRuler => {
+                    self.focus_ruler_enabled = !self.focus_ruler_enabled;
+                }
+                ChromeAction::ToggleFocusTimer => {
+                    self.focus_timer.visible = !self.focus_timer.visible;
+                }
+                ChromeAction::ToggleToolkit => {
+                    self.toolkit_modal.open = !self.toolkit_modal.open;
+                }
+                ChromeAction::ToggleAppearance => {
+                    self.appearance_open = !self.appearance_open;
+                }
+                ChromeAction::ToggleFullscreen => {
+                    self.fullscreen = !self.fullscreen;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                }
+                ChromeAction::PrevPage => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.step_page(-1);
+                    }
+                }
+                ChromeAction::NextPage => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.step_page(1);
+                    }
+                }
+                ChromeAction::JumpToPage(p) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.jump_to_page(p);
+                    }
+                }
+                ChromeAction::ZoomIn => self.adjust_active_zoom(15.0),
+                ChromeAction::ZoomOut => self.adjust_active_zoom(-15.0),
+                ChromeAction::SetZoomMode(mode) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.zoom_mode = mode;
+                        if let ZoomMode::Custom(p) = mode {
+                            tab.effective_zoom_pct = p;
+                        }
+                    }
+                }
+                ChromeAction::RotateCw => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.rotation = tab.rotation.rotate_cw();
+                        self.invalidate_renders();
+                    }
+                }
+                ChromeAction::ToggleBookmark => self.toggle_bookmark_current_page(),
+            }
+        }
+    }
+
+    fn apply_appearance_actions(&mut self, actions: Vec<AppearanceAction>) {
+        for act in actions {
+            match act {
+                AppearanceAction::Close => self.appearance_open = false,
+                AppearanceAction::BackgroundChanged => {
+                    self.invalidate_background();
+                    self.persist_global_preferences();
+                }
+                AppearanceAction::ThemeChanged => {
+                    self.invalidate_renders();
+                    self.persist_global_preferences();
+                    self.persist_active_tab_memory();
+                }
+                AppearanceAction::PickCustomBgImage => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("选择本地背景图片")
+                        .add_filter("图片文件", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                    {
+                        self.load_custom_background_image(&path);
+                    }
+                }
+                AppearanceAction::ClearCustomBgImage => {
+                    self.appearance.custom_bg_image = None;
+                    self.appearance.custom_bg_path = None;
+                    self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
+                    if self.appearance.background_id.is_none() {
+                        self.appearance.background_id = Some(BACKGROUNDS[0].id.to_string());
+                    }
+                    self.invalidate_background();
+                    self.persist_global_preferences();
+                }
+                AppearanceAction::ResetAll => {
+                    self.appearance.reset_to_defaults();
+                    self.invalidate_background();
+                    self.invalidate_renders();
+                    self.persist_global_preferences();
+                    self.push_toast("已恢复默认阅读外观", false);
+                }
+                AppearanceAction::ApplyRecommendedPair { bg_id, ink_id } => {
+                    self.appearance.custom_bg_image = None;
+                    self.appearance.custom_bg_path = None;
+                    self.appearance.background_id = Some(bg_id);
+                    if let Ok(resolved) = resolve_paper_ink(Some(&ink_id), None, None) {
+                        self.appearance.paper_ink = resolved;
+                    }
+                    self.invalidate_background();
+                    self.invalidate_renders();
+                    self.persist_global_preferences();
+                }
+            }
+        }
+    }
+
+    fn apply_sidebar_actions(&mut self, actions: Vec<SidebarAction>) {
+        for act in actions {
+            match act {
+                SidebarAction::Close => self.sidebar_open = false,
+                SidebarAction::JumpToPage(p) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.jump_to_page(p);
+                    }
+                }
+                SidebarAction::ToggleBookmarkCurrentPage => self.toggle_bookmark_current_page(),
+                SidebarAction::RemoveBookmark(id) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        if self.annotation_store.remove_bookmark(&key, &id).is_ok() {
+                            tab.annotations.bookmarks.retain(|b| b.id != id);
+                        }
+                    }
+                }
+                SidebarAction::AddPageNote { page, content } => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        if let Ok(entry) = self.annotation_store.add_note(&key, page, content, None)
+                        {
+                            tab.annotations.notes.push(entry);
+                            self.push_toast(format!("已保存第 {page} 页笔记"), false);
+                        }
+                    }
+                }
+                SidebarAction::UpdatePageNote { note_id, content } => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        if let Ok(Some(updated)) =
+                            self.annotation_store.update_note(&key, &note_id, content)
+                            && let Some(item) =
+                                tab.annotations.notes.iter_mut().find(|n| n.id == note_id)
+                        {
+                            *item = updated;
+                        }
+                    }
+                }
+                SidebarAction::RemovePageNote(note_id) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        if self.annotation_store.remove_note(&key, &note_id).is_ok() {
+                            tab.annotations.notes.retain(|n| n.id != note_id);
+                        }
+                    }
+                }
+                SidebarAction::UpdateHighlightNote { highlight_id, note } => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        if let Ok(Some(updated)) =
+                            self.annotation_store
+                                .update_highlight_note(&key, &highlight_id, note)
+                            && let Some(item) = tab
+                                .annotations
+                                .highlights
+                                .iter_mut()
+                                .find(|h| h.id == highlight_id)
+                        {
+                            *item = updated;
+                        }
+                    }
+                }
+                SidebarAction::RemoveHighlight(hl_id) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        if self.annotation_store.remove_highlight(&key, &hl_id).is_ok() {
+                            tab.annotations.highlights.retain(|h| h.id != hl_id);
+                        }
+                    }
+                }
+                SidebarAction::ExportMarkdownNotes => self.export_active_notes_markdown(),
+            }
+        }
+    }
+
+    fn apply_viewport_actions(&mut self, ctx: &egui::Context, actions: Vec<ViewportAction>) {
+        for act in actions {
+            match act {
+                ViewportAction::JumpToPage(p) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.jump_to_page(p);
+                    }
+                }
+                ViewportAction::OpenUrl(url) => {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+                ViewportAction::CopyText(txt) => {
+                    ctx.copy_text(txt);
+                    self.push_toast("已复制选中文本", false);
+                }
+                ViewportAction::AddHighlight {
+                    page,
+                    color,
+                    quote,
+                    rects,
+                } => {
+                    self.add_highlight_to_active_tab(page, color, quote, rects);
+                }
+                ViewportAction::StartNoteForQuote { page, quote } => {
+                    self.sidebar_open = true;
+                    self.sidebar_tab = SidebarTab::Bookmarks;
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.current_page = page;
+                        tab.new_note_draft = format!("「{quote}」\n");
+                    }
+                }
+                ViewportAction::ZoomDelta(d) => self.adjust_active_zoom(d),
+            }
+        }
+    }
+
+    fn add_highlight_to_active_tab(
+        &mut self,
+        page: u32,
+        color: HighlightColor,
+        quote: String,
+        rects: Vec<NormRect>,
+    ) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let key = tab.doc.doc_key().to_string();
+            if let Ok(entry) = self
+                .annotation_store
+                .add_highlight(&key, page, color, quote, None, rects)
+            {
+                tab.annotations.highlights.push(entry);
+                self.push_toast(format!("已添加{}高亮", color.label_zh()), false);
+            }
+        }
+    }
+
+    fn apply_search_actions(&mut self, actions: Vec<SearchAction>) {
+        for act in actions {
+            match act {
+                SearchAction::RunSearch => self.trigger_search_for_active_tab(),
+                SearchAction::NextHit => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                        && !tab.search.flat_hits.is_empty()
+                    {
+                        tab.search.active_hit_idx =
+                            (tab.search.active_hit_idx + 1) % tab.search.flat_hits.len();
+                        if let Some(h) = tab.search.active_hit().cloned() {
+                            tab.jump_to_page(h.page);
+                        }
+                    }
+                }
+                SearchAction::PrevHit => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                        && !tab.search.flat_hits.is_empty()
+                    {
+                        let len = tab.search.flat_hits.len();
+                        tab.search.active_hit_idx = (tab.search.active_hit_idx + len - 1) % len;
+                        if let Some(h) = tab.search.active_hit().cloned() {
+                            tab.jump_to_page(h.page);
+                        }
+                    }
+                }
+                SearchAction::JumpToHit(idx) => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                        && idx < tab.search.flat_hits.len()
+                    {
+                        tab.search.active_hit_idx = idx;
+                        if let Some(h) = tab.search.active_hit().cloned() {
+                            tab.jump_to_page(h.page);
+                        }
+                    }
+                }
+                SearchAction::Close => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.search.open = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Check whether all visible pages/tiles/background textures are ready, and drive `--qa-screenshot`.
+    fn drive_qa_screenshot(&mut self, ctx: &egui::Context, viewport_size: egui::Vec2, ppp: f32) {
+        let Some(ref mut qa) = self.qa_state else {
+            return;
+        };
+
+        if qa.saved.load(Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if qa.requested {
+            ctx.request_repaint();
+            return;
+        }
+
+        let timed_out = qa.started_at.elapsed() >= Duration::from_secs(25);
+        let require_swatches =
+            self.appearance_open && self.appearance_tab == AppearanceTab::Backgrounds;
+        let require_thumbs = self.sidebar_open && self.sidebar_tab == SidebarTab::Thumbnails;
+
+        let bg_needed =
+            self.appearance.custom_bg_image.is_some() || self.appearance.background_id.is_some();
+        let bg_ready = !bg_needed || self.bg_texture.is_some();
+
+        let theme_sig = theme_signature(&self.appearance.theme_render_options());
+        let page_ready = if let Some(tab) = self.tabs.get(self.active_tab) {
+            let pt = tab.page_size_pt(tab.current_page);
+            let (lw, _) = compute_logical_page_width(
+                pt,
+                tab.rotation,
+                tab.zoom_mode,
+                tab.layout,
+                viewport_size,
+            );
+            let metrics = compute_physical_page_size(pt, tab.rotation, lw, ppp);
+            if metrics.needs_tiling {
+                !self.tile_cache.is_empty()
+            } else {
+                let key = PageCacheKey {
+                    doc_id: tab.id,
+                    page: tab.current_page,
+                    phys_width: metrics.phys_w,
+                    rotation: tab.rotation,
+                    theme_sig,
+                };
+                self.page_cache.contains(&key)
+            }
+        } else {
+            true
+        };
+
+        let swatches_ready = !require_swatches || self.bg_swatches.len() >= BACKGROUNDS.len();
+        let worker_idle = !self
+            .worker
+            .has_pending_visual_work(require_swatches, require_thumbs);
+
+        if (self.frame_count >= 6 && bg_ready && page_ready && swatches_ready && worker_idle)
+            || timed_out
+        {
+            qa.settled_frames += 1;
+        } else {
+            qa.settled_frames = 0;
+        }
+
+        if qa.settled_frames >= 3 || timed_out {
+            qa.requested = true;
+            let save_path = qa.output_path.clone();
+            let saved_flag = Arc::clone(&qa.saved);
+            let ctx_clone = ctx.clone();
+            let backend = qa.backend_name;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |img: Arc<ColorImage>| {
+                    let [w, h] = img.resolution();
+                    let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(parent) = save_path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    match RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                        Some(buf) => match buf.save(&save_path) {
+                            Ok(()) => {
+                                eprintln!(
+                                    "[yejian-qa] saved Retina screenshot {}x{} px (pixels_per_point={:.2}, backend={}) -> {}",
+                                    w,
+                                    h,
+                                    ppp,
+                                    backend,
+                                    save_path.display()
+                                );
+                            }
+                            Err(e) => {
+                                eprintln!("[yejian-qa] ERROR saving screenshot: {e}");
+                            }
+                        },
+                        None => {
+                            eprintln!("[yejian-qa] ERROR constructing RGBA buffer {}x{}", w, h);
+                        }
+                    }
+                    saved_flag.store(true, Ordering::SeqCst);
+                    ctx_clone.request_repaint();
+                }),
+            ));
+        } else {
+            ctx.request_repaint();
+        }
+    }
+}
+
+impl eframe::App for YejianDesktopApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.frame_count += 1;
+        let ppp = ctx.pixels_per_point();
+
+        self.drain_worker_events(&ctx);
+
+        if self.focus_timer.visible {
+            self.focus_timer.tick();
+            if self.focus_timer.running && !self.qa_mode {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        if let Some(t) = &self.toast
+            && t.created_at.elapsed() >= Duration::from_secs(4)
+        {
+            self.toast = None;
+        }
+
+        let palette = self.current_palette();
+        if self.last_palette_dark != Some(palette.is_dark) {
+            apply_palette_to_context(&ctx, &palette);
+            self.last_palette_dark = Some(palette.is_dark);
+        }
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            let p = f.path();
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                self.open_pdf_path(p, None, false);
+            }
+        }
+
+        self.handle_keyboard_shortcuts(&ctx);
+
+        if self.appearance_open && self.appearance_tab == AppearanceTab::Backgrounds {
+            self.ensure_bg_swatches_queued();
+        }
+
+        let pointer_near_top = ctx.pointer_hover_pos().is_some_and(|p| p.y <= 46.0);
+        let show_top = !self.fullscreen || pointer_near_top;
+        let top_bar_h = if show_top { 46.0 } else { 0.0 };
+
+        if show_top {
+            let top_frame = egui::Frame::new()
+                .fill(palette.chrome_bg)
+                .inner_margin(Margin::symmetric(14, 4))
+                .stroke(Stroke::new(1.0, palette.divider));
+            let search_open = self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|t| t.search.open);
+            let mut chrome_actions = Vec::new();
+            egui::Panel::top("yejian_top_bar")
+                .frame(top_frame)
+                .show(ui, |ui| {
+                    chrome_actions = show_top_bar(
+                        ui,
+                        &self.tabs,
+                        self.active_tab,
+                        self.sidebar_open,
+                        self.appearance_open,
+                        search_open,
+                        self.focus_ruler_enabled,
+                        self.focus_timer.visible,
+                        self.toolkit_modal.open,
+                        self.fullscreen,
+                        &palette,
+                    );
+                });
+            self.apply_chrome_actions(&ctx, chrome_actions);
+        }
+
+        if self.sidebar_open && !self.tabs.is_empty() {
+            let left_frame = egui::Frame::new()
+                .fill(palette.panel_bg)
+                .inner_margin(Margin::symmetric(10, 6))
+                .stroke(Stroke::new(1.0, palette.divider));
+            let theme_opts = self.appearance.theme_render_options();
+            let mut sidebar_actions = Vec::new();
+            egui::Panel::left("yejian_left_sidebar")
+                .frame(left_frame)
+                .default_size(258.0)
+                .min_size(220.0)
+                .max_size(340.0)
+                .show(ui, |ui| {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        sidebar_actions = show_sidebar_drawer(
+                            ui,
+                            tab,
+                            &mut self.sidebar_tab,
+                            &mut self.thumb_cache,
+                            &mut self.worker,
+                            &theme_opts,
+                            &mut self.outline_expanded,
+                            &palette,
+                        );
+                    }
+                });
+            self.apply_sidebar_actions(sidebar_actions);
+        }
+
+        let mut right_panel_width = 0.0f32;
+        if self.appearance_open {
+            let right_frame = egui::Frame::new()
+                .fill(palette.panel_bg)
+                .inner_margin(Margin::symmetric(14, 8))
+                .stroke(Stroke::new(1.0, palette.divider));
+            let backend_name = self.engine.backend_name();
+            let (tiled_active, phys_px) = self
+                .tabs
+                .get(self.active_tab)
+                .map(|t| (t.tiled_mode_active, t.last_page_phys_px))
+                .unwrap_or((false, [0, 0]));
+            let mut app_actions = Vec::new();
+            let resp = egui::Panel::right("yejian_appearance_drawer")
+                .frame(right_frame)
+                .default_size(316.0)
+                .min_size(288.0)
+                .max_size(370.0)
+                .show(ui, |ui| {
+                    app_actions = show_appearance_drawer(
+                        ui,
+                        &mut self.appearance,
+                        &mut self.appearance_tab,
+                        &mut self.bg_filter,
+                        &self.bg_swatches,
+                        &palette,
+                        backend_name,
+                        ppp,
+                        tiled_active,
+                        phys_px,
+                    );
+                });
+            right_panel_width = resp.response.rect.width();
+            self.apply_appearance_actions(app_actions);
+        }
+
+        let bg_fallback = self
+            .appearance
+            .active_preset()
+            .map(|p| hex_to_color32(p.base_color))
+            .unwrap_or(if palette.is_dark {
+                Color32::from_rgb(18, 21, 27)
+            } else {
+                Color32::from_rgb(243, 239, 230)
+            });
+
+        let mut central_viewport_rect = ctx.content_rect();
+        let central_frame = egui::Frame::new()
+            .fill(bg_fallback)
+            .inner_margin(Margin::ZERO);
+        let mut vp_actions = Vec::new();
+        let mut welcome_actions = Vec::new();
+
+        egui::CentralPanel::default()
+            .frame(central_frame)
+            .show(ui, |ui| {
+                central_viewport_rect = ui.available_rect_before_wrap();
+                self.ensure_background_texture(central_viewport_rect.size(), ppp);
+
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let theme_opts = self.appearance.theme_render_options();
+                    let mut res = ViewportResources {
+                        palette: &palette,
+                        theme_opts: &theme_opts,
+                        bg_texture: self.bg_texture.as_ref(),
+                        bg_fallback_color: bg_fallback,
+                        page_cache: &mut self.page_cache,
+                        tile_cache: &mut self.tile_cache,
+                        worker: &mut self.worker,
+                        focus_ruler_enabled: self.focus_ruler_enabled,
+                        focus_ruler_y: &mut self.focus_ruler_y,
+                        max_texture_dim: self.max_texture_dim,
+                    };
+                    vp_actions = show_pdf_viewport(ui, tab, &mut res);
+                } else {
+                    welcome_actions = show_welcome_shelf(
+                        ui,
+                        &self.recent_books,
+                        &self.recent_memories,
+                        self.bg_texture.as_ref(),
+                        bg_fallback,
+                        &palette,
+                        self.engine.backend_name(),
+                    );
+                }
+            });
+
+        self.apply_viewport_actions(&ctx, vp_actions);
+        for wa in welcome_actions {
+            match wa {
+                WelcomeAction::OpenFileDialog => self.open_file_dialog(),
+                WelcomeAction::OpenSample => self.open_sample_pdf(),
+                WelcomeAction::OpenRecentPath(p) => self.open_pdf_path(&p, None, false),
+            }
+        }
+
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            paint_bottom_progress_bar(
+                &ctx,
+                central_viewport_rect,
+                tab.current_page,
+                tab.page_count(),
+                &palette,
+            );
+            let pill_actions = show_bottom_floating_pill(
+                &ctx,
+                tab,
+                central_viewport_rect,
+                &mut self.page_jump_editing,
+                &mut self.page_jump_buf,
+                &palette,
+            );
+            show_focus_timer_hud(
+                &ctx,
+                &mut self.focus_timer,
+                tab,
+                central_viewport_rect,
+                &palette,
+            );
+            self.apply_chrome_actions(&ctx, pill_actions);
+        }
+
+        let search_busy = self.worker.is_search_busy();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let search_actions = show_floating_search_bar(
+                &ctx,
+                &mut tab.search,
+                search_busy,
+                right_panel_width,
+                top_bar_h,
+                &palette,
+            );
+            self.apply_search_actions(search_actions);
+        }
+
+        let toolkit_busy = self.worker.is_toolkit_busy();
+        let toolkit_actions = show_toolkit_modal(
+            &ctx,
+            &mut self.toolkit_modal,
+            self.tabs.get(self.active_tab),
+            &self.appearance,
+            toolkit_busy,
+            &palette,
+        );
+        for ta in toolkit_actions {
+            match ta {
+                ToolkitUiAction::Close => {}
+                ToolkitUiAction::Submit(req) => {
+                    let req_id = self.next_toolkit_req_id;
+                    self.next_toolkit_req_id += 1;
+                    self.toolkit_modal.last_request_id = req_id;
+                    self.toolkit_modal.last_outcome = None;
+                    self.worker.submit_toolkit(req_id, req);
+                }
+            }
+        }
+
+        if let Some(mut modal) = self.password_modal.take() {
+            let act = show_password_modal(&ctx, &mut modal, &palette);
+            match act {
+                Some(PasswordModalAction::Submit { path, password }) => {
+                    self.open_pdf_path(&path, Some(&password), false);
+                }
+                Some(PasswordModalAction::Cancel) => {
+                    self.password_modal = None;
+                }
+                None => {
+                    self.password_modal = Some(modal);
+                }
+            }
+        }
+
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let screen = ctx.content_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("yejian_drop_overlay"),
+            ));
+            painter.rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_premultiplied(14, 16, 22, 165),
+            );
+            painter.text(
+                screen.center(),
+                egui::Align2::CENTER_CENTER,
+                "松开鼠标以打开 PDF 文档",
+                egui::FontId::proportional(20.0),
+                Color32::WHITE,
+            );
+        }
+
+        if let Some(toast) = &self.toast {
+            show_toast_overlay(&ctx, toast, right_panel_width, &palette);
+        }
+
+        self.drive_qa_screenshot(&ctx, central_viewport_rect.size(), ppp);
+    }
+
+    fn on_exit(&mut self) {
+        if self.qa_mode {
+            return;
+        }
+        let tab_count = self.tabs.len();
+        for idx in 0..tab_count {
+            self.record_tab_session_and_memory(idx);
+        }
+        self.persist_global_preferences();
+    }
+}
+
+fn upload_rgba_texture(
+    ctx: &egui::Context,
+    name: String,
+    img: &RgbaImage,
+    options: TextureOptions,
+) -> TextureHandle {
+    let size = [img.width() as usize, img.height() as usize];
+    let color_image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    ctx.load_texture(name, color_image, options)
+}

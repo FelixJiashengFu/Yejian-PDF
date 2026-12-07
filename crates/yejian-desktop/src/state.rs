@@ -1,0 +1,516 @@
+//! Shared desktop application state structs for multi-tab PDF reading, appearance,
+//! search, annotations, focus timer, and PDF toolkit.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use eframe::egui::TextureHandle;
+use image::RgbaImage;
+use yejian_core::{
+    BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations, HighlightColor, ImageOutputFormat, NormRect,
+    OutlineNode, PageLink, PageRotation, PageSizePt, PageTextData, Polarity, ResolvedPaperInk,
+    SearchPdfResult, ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
+};
+
+use crate::cli::LayoutMode;
+use crate::worker::ToolkitOutcome;
+
+/// Zoom sizing policy for the active document tab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ZoomMode {
+    FitWidth,
+    FitPage,
+    Custom(f32),
+}
+
+impl Default for ZoomMode {
+    fn default() -> Self {
+        Self::Custom(100.0)
+    }
+}
+
+/// Active tab inside the collapsible left sidebar drawer (`T`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SidebarTab {
+    #[default]
+    Thumbnails,
+    Outline,
+    Bookmarks,
+}
+
+/// Active tab inside the right appearance drawer (`B`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AppearanceTab {
+    Backgrounds,
+    #[default]
+    PaperInks,
+    Clarity,
+}
+
+/// Active tab inside the PDF Toolbox modal (`Ctrl/Cmd+K`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolkitTab {
+    #[default]
+    ExtractSplit,
+    Merge,
+    Rotate,
+    ExportImages,
+    Inspect,
+}
+
+/// Pointer interaction mode on the PDF page canvas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PointerTool {
+    #[default]
+    SelectText,
+    HandPan,
+}
+
+/// Active background filter inside the Appearance drawer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BgGroupFilter {
+    #[default]
+    All,
+    Solid,
+    Gradient,
+    Texture,
+    Atmosphere,
+}
+
+/// Flattened search hit reference for next/prev stepping across pages.
+#[derive(Debug, Clone)]
+pub struct SearchHitCursor {
+    pub page: u32,
+    pub match_index_on_page: usize,
+    pub snippet: String,
+}
+
+/// Per-tab full-text search state.
+#[derive(Debug, Clone, Default)]
+pub struct SearchState {
+    pub open: bool,
+    pub focus_requested: bool,
+    pub query: String,
+    pub last_executed_query: String,
+    pub case_sensitive: bool,
+    pub regex: bool,
+    pub request_id: u64,
+    pub result: Option<SearchPdfResult>,
+    pub error: Option<String>,
+    pub flat_hits: Vec<SearchHitCursor>,
+    pub active_hit_idx: usize,
+    pub show_snippets: bool,
+}
+
+impl SearchState {
+    pub fn rebuild_flat_hits(&mut self) {
+        self.flat_hits.clear();
+        if let Some(res) = &self.result {
+            for pm in &res.matches {
+                if pm.highlights.is_empty() {
+                    let count = pm.count.max(1);
+                    for idx in 0..count {
+                        let snippet = pm
+                            .snippets
+                            .get(idx)
+                            .or_else(|| pm.snippets.first())
+                            .cloned()
+                            .unwrap_or_default();
+                        self.flat_hits.push(SearchHitCursor {
+                            page: pm.page,
+                            match_index_on_page: idx,
+                            snippet,
+                        });
+                    }
+                } else {
+                    for (idx, _h) in pm.highlights.iter().enumerate() {
+                        let snippet = pm
+                            .snippets
+                            .get(idx)
+                            .or_else(|| pm.snippets.first())
+                            .cloned()
+                            .unwrap_or_default();
+                        self.flat_hits.push(SearchHitCursor {
+                            page: pm.page,
+                            match_index_on_page: idx,
+                            snippet,
+                        });
+                    }
+                }
+            }
+        }
+        if self.active_hit_idx >= self.flat_hits.len() {
+            self.active_hit_idx = 0;
+        }
+    }
+
+    pub fn active_hit(&self) -> Option<&SearchHitCursor> {
+        self.flat_hits.get(self.active_hit_idx)
+    }
+}
+
+/// Active on-page text selection (for copy / multi-color highlight / note).
+#[derive(Debug, Clone)]
+pub struct TextSelection {
+    pub page: u32,
+    pub start_char: usize,
+    pub end_char: usize,
+    pub quote: String,
+    pub rects: Vec<NormRect>,
+    pub dragging: bool,
+}
+
+/// Reading appearance & clarity configuration (shared & persisted).
+#[derive(Debug, Clone)]
+pub struct AppearanceState {
+    pub background_id: Option<String>,
+    pub custom_bg_path: Option<PathBuf>,
+    pub custom_bg_image: Option<Arc<RgbaImage>>,
+    pub custom_bg_polarity: Polarity,
+    pub custom_bg_rev: u64,
+    pub dim_percent: f32,
+    pub blur_px: f32,
+    pub ui_tone: UiTone,
+    pub paper_ink: ResolvedPaperInk,
+    pub custom_paper_hex: String,
+    pub custom_ink_hex: String,
+    pub preserve_images: bool,
+    pub smart_diagram_adaptive: bool,
+    pub contrast: f32,
+    pub gamma: f32,
+    pub sharpen: f32,
+}
+
+impl Default for AppearanceState {
+    fn default() -> Self {
+        let paper_ink = resolve_paper_ink(Some("original"), None, None)
+            .expect("original paper ink preset must resolve");
+        Self {
+            background_id: Some(BACKGROUNDS[0].id.to_string()),
+            custom_bg_path: None,
+            custom_bg_image: None,
+            custom_bg_polarity: Polarity::Light,
+            custom_bg_rev: 0,
+            dim_percent: 0.0,
+            blur_px: 0.0,
+            ui_tone: UiTone::Auto,
+            paper_ink,
+            custom_paper_hex: "#FAF3E0".to_string(),
+            custom_ink_hex: "#2B2118".to_string(),
+            preserve_images: true,
+            smart_diagram_adaptive: false,
+            contrast: 1.0,
+            gamma: 1.0,
+            sharpen: 0.0,
+        }
+    }
+}
+
+impl AppearanceState {
+    pub fn theme_render_options(&self) -> ThemeRenderOptions {
+        ThemeRenderOptions {
+            paper_ink: self.paper_ink.clone(),
+            preserve_images: self.preserve_images,
+            smart_diagram_adaptive: self.smart_diagram_adaptive,
+            contrast: self.contrast,
+            gamma: self.gamma,
+            sharpen: self.sharpen,
+        }
+        .clamped()
+    }
+
+    pub fn active_preset(&self) -> Option<&'static yejian_core::BackgroundPreset> {
+        let id = self.background_id.as_deref()?;
+        BACKGROUNDS.iter().find(|b| b.id == id)
+    }
+
+    pub fn effective_bg_polarity(&self) -> Polarity {
+        if self.custom_bg_image.is_some() {
+            return self.custom_bg_polarity;
+        }
+        self.active_preset()
+            .map(|p| p.polarity)
+            .unwrap_or(Polarity::Light)
+    }
+
+    pub fn background_display_name(&self) -> String {
+        if self.custom_bg_image.is_some() {
+            "自定义图片".to_string()
+        } else if let Some(preset) = self.active_preset() {
+            preset.name_zh.to_string()
+        } else {
+            "无背景".to_string()
+        }
+    }
+
+    pub fn reset_to_defaults(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// One open PDF document tab.
+pub struct DocumentTab {
+    pub id: u64,
+    pub doc: YejianDocument,
+    pub file_path: Option<PathBuf>,
+    pub page_sizes_pt: Vec<PageSizePt>,
+    pub outline: Vec<OutlineNode>,
+    pub annotations: DocumentAnnotations,
+
+    pub current_page: u32,
+    pub scroll_ratio: f64,
+    pub zoom_mode: ZoomMode,
+    pub effective_zoom_pct: f32,
+    pub rotation: PageRotation,
+    pub layout: LayoutMode,
+    pub cover_page: bool,
+    pub pointer_tool: PointerTool,
+
+    /// Programmatic scroll to a page and relative vertical position on the next frame.
+    pub pending_scroll_to_page: Option<(u32, f32)>,
+    /// True when the active zoom currently exceeds the tiling threshold (>3072px).
+    pub tiled_mode_active: bool,
+    /// Last rendered physical page pixel size for HUD clarity readout.
+    pub last_page_phys_px: [u32; 2],
+
+    /// Cached extracted page text & hyperlinks (loaded asynchronously on demand).
+    pub page_text_cache: HashMap<u32, PageTextData>,
+    pub page_links_cache: HashMap<u32, Vec<PageLink>>,
+
+    pub search: SearchState,
+    pub selection: Option<TextSelection>,
+
+    /// Session reading telemetry for this tab (recorded to ReadingStatsStore).
+    pub session_started_at: String,
+    pub session_start_instant: Instant,
+    pub session_start_page: u32,
+    pub session_visited_pages: BTreeSet<u32>,
+
+    /// Inline editing states for the Bookmarks & Notes sidebar.
+    pub new_note_draft: String,
+    pub editing_note_id: Option<String>,
+    pub editing_note_draft: String,
+    pub editing_highlight_id: Option<String>,
+    pub editing_highlight_note_draft: String,
+    pub selected_highlight_color: HighlightColor,
+}
+
+impl DocumentTab {
+    pub fn new(
+        id: u64,
+        doc: YejianDocument,
+        file_path: Option<PathBuf>,
+        annotations: DocumentAnnotations,
+    ) -> Self {
+        let total = doc.page_count().max(1);
+        let mut page_sizes_pt = Vec::with_capacity(total as usize);
+        for p in 1..=total {
+            let sz = doc.page_size_pt(p).unwrap_or(PageSizePt {
+                width: 595.0,
+                height: 842.0,
+            });
+            page_sizes_pt.push(sz);
+        }
+        let outline = doc.outline().unwrap_or_default();
+        let mut visited = BTreeSet::new();
+        visited.insert(1);
+
+        Self {
+            id,
+            doc,
+            file_path,
+            page_sizes_pt,
+            outline,
+            annotations,
+            current_page: 1,
+            scroll_ratio: 0.0,
+            zoom_mode: ZoomMode::Custom(100.0),
+            effective_zoom_pct: 100.0,
+            rotation: PageRotation::Deg0,
+            layout: LayoutMode::Continuous,
+            cover_page: true,
+            pointer_tool: PointerTool::SelectText,
+            pending_scroll_to_page: Some((1, 0.0)),
+            tiled_mode_active: false,
+            last_page_phys_px: [0, 0],
+            page_text_cache: HashMap::new(),
+            page_links_cache: HashMap::new(),
+            search: SearchState::default(),
+            selection: None,
+            session_started_at: now_iso8601(),
+            session_start_instant: Instant::now(),
+            session_start_page: 1,
+            session_visited_pages: visited,
+            new_note_draft: String::new(),
+            editing_note_id: None,
+            editing_note_draft: String::new(),
+            editing_highlight_id: None,
+            editing_highlight_note_draft: String::new(),
+            selected_highlight_color: HighlightColor::Yellow,
+        }
+    }
+
+    pub fn page_count(&self) -> u32 {
+        self.doc.page_count().max(1)
+    }
+
+    pub fn page_size_pt(&self, page: u32) -> PageSizePt {
+        let idx = page.saturating_sub(1) as usize;
+        self.page_sizes_pt.get(idx).copied().unwrap_or(PageSizePt {
+            width: 595.0,
+            height: 842.0,
+        })
+    }
+
+    pub fn jump_to_page(&mut self, page: u32) {
+        let clamped = page.clamp(1, self.page_count());
+        self.current_page = clamped;
+        self.scroll_ratio = 0.0;
+        self.session_visited_pages.insert(clamped);
+        self.pending_scroll_to_page = Some((clamped, 0.0));
+    }
+
+    pub fn step_page(&mut self, delta: i32) {
+        let step = if self.layout == LayoutMode::DualSpread {
+            if delta > 0 { 2 } else { -2 }
+        } else {
+            delta
+        };
+        let target = (self.current_page as i32 + step).clamp(1, self.page_count() as i32) as u32;
+        self.jump_to_page(target);
+    }
+
+    pub fn is_page_bookmarked(&self, page: u32) -> bool {
+        self.annotations.bookmarks.iter().any(|b| b.page == page)
+    }
+
+    pub fn title(&self) -> String {
+        self.doc.file_name().to_string()
+    }
+}
+
+/// Focus Timer / Pomodoro + Session reading stats HUD state.
+#[derive(Debug, Clone)]
+pub struct FocusTimerState {
+    pub visible: bool,
+    pub pomodoro_mode: bool,
+    pub pomodoro_target_secs: u64,
+    pub running: bool,
+    pub accumulated_secs: f64,
+    pub last_tick: Option<Instant>,
+    pub completed_cycles: u32,
+}
+
+impl Default for FocusTimerState {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            pomodoro_mode: true,
+            pomodoro_target_secs: 25 * 60,
+            running: true,
+            accumulated_secs: 0.0,
+            last_tick: Some(Instant::now()),
+            completed_cycles: 0,
+        }
+    }
+}
+
+impl FocusTimerState {
+    pub fn tick(&mut self) {
+        if !self.running {
+            self.last_tick = None;
+            return;
+        }
+        let now = Instant::now();
+        if let Some(prev) = self.last_tick {
+            self.accumulated_secs += now.duration_since(prev).as_secs_f64();
+        }
+        self.last_tick = Some(now);
+        if self.pomodoro_mode && self.accumulated_secs >= self.pomodoro_target_secs as f64 {
+            self.accumulated_secs = 0.0;
+            self.completed_cycles = self.completed_cycles.saturating_add(1);
+            self.running = false;
+            self.last_tick = None;
+        }
+    }
+
+    pub fn display_secs(&self) -> u64 {
+        if self.pomodoro_mode {
+            self.pomodoro_target_secs
+                .saturating_sub(self.accumulated_secs.floor() as u64)
+        } else {
+            self.accumulated_secs.floor() as u64
+        }
+    }
+}
+
+/// Password prompt modal state for encrypted PDFs.
+#[derive(Debug, Clone)]
+pub struct PasswordModalState {
+    pub path: PathBuf,
+    pub password_input: String,
+    pub error_message: Option<String>,
+    pub focus_requested: bool,
+}
+
+/// PDF Toolbox modal state (`Ctrl/Cmd+K`).
+#[derive(Debug, Clone)]
+pub struct ToolkitModalState {
+    pub open: bool,
+    pub tab: ToolkitTab,
+    pub extract_range: String,
+    pub split_mode_idx: usize, // 0 = SinglePages, 1 = EveryN, 2 = Ranges
+    pub split_every_n: u32,
+    pub split_ranges_text: String,
+    pub merge_files: Vec<PathBuf>,
+    pub merge_add_bookmarks: bool,
+    pub rotate_range: String,
+    pub rotate_degrees: i32,
+    pub export_range: String,
+    pub export_dpi: u32,
+    pub export_format: ImageOutputFormat,
+    pub export_include_scene: bool,
+    pub last_request_id: u64,
+    pub last_outcome: Option<ToolkitOutcome>,
+    pub inspected_info: Option<DetailedPdfInfo>,
+}
+
+impl Default for ToolkitModalState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: ToolkitTab::ExtractSplit,
+            extract_range: "1-2".to_string(),
+            split_mode_idx: 1,
+            split_every_n: 2,
+            split_ranges_text: "1-2; 3-4".to_string(),
+            merge_files: Vec::new(),
+            merge_add_bookmarks: true,
+            rotate_range: String::new(),
+            rotate_degrees: 90,
+            export_range: "1".to_string(),
+            export_dpi: 216,
+            export_format: ImageOutputFormat::Png,
+            export_include_scene: true,
+            last_request_id: 0,
+            last_outcome: None,
+            inspected_info: None,
+        }
+    }
+}
+
+/// Non-blocking transient toast notification.
+#[derive(Debug, Clone)]
+pub struct ToastNotice {
+    pub message: String,
+    pub is_error: bool,
+    pub created_at: Instant,
+}
+
+/// Cached background swatch texture map (`preset_id -> TextureHandle`).
+pub type SwatchTextureMap = HashMap<&'static str, TextureHandle>;
+
+/// Cached expanded TOC outline paths (`(doc_id, node_path)`).
+pub type OutlineExpandedSet = HashSet<(u64, String)>;

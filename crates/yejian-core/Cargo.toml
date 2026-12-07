@@ -1,0 +1,30 @@
+[package]
+name = "yejian-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core PDF rendering, perceptual theme processing, search, toolkit, storage, and security engine for Yejian PDF (页间 PDF)"
+
+[dependencies]
+pdfium-render.workspace = true
+hayro.workspace = true
+lopdf.workspace = true
+image.workspace = true
+fast_image_resize.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rayon.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+url.workspace = true
+directories.workspace = true
+jiff.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

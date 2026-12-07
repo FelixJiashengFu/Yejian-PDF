@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "yejian-pdf": {
+      "command": "/ABS/PATH/TO/yejian-pdf-mcp",
+      "args": ["--transport", "stdio"]
+    }
+  }
+}

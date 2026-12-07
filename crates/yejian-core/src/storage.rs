@@ -1,0 +1,1149 @@
+//! Local persistent storage with 100% v1.1.0 compatibility and atomic writes:
+//! 1. `reading-memory.json` (`version: 1`, keyed by `fileName::fileSizeBytes`)
+//! 2. `annotations.json` (Bookmarks, multi-color Highlights with rects, Page/Margin Notes + Markdown export)
+//! 3. `reading-stats.json` (Reading sessions, per-book stats, pace, recent books list)
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::backend::{NormRect, PageRotation};
+use crate::error::Result;
+use crate::presets::UiTone;
+use crate::security::atomic_write_file;
+
+/// Serialize updates across the desktop reader and MCP processes. The lock
+/// stays on a sidecar file because saving atomically replaces the JSON file.
+fn lock_store(file_path: &Path) -> Result<File> {
+    let lock_path = file_path.with_extension("lock");
+    if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Build canonical v1.1.0-compatible document identity key (`"${fileName}::${fileSizeBytes}"`).
+pub fn make_doc_key(file_name: &str, file_size_bytes: u64) -> String {
+    format!("{file_name}::{file_size_bytes}")
+}
+
+/// Current UTC timestamp formatted as RFC 3339 / ISO-8601.
+pub fn now_iso8601() -> String {
+    Timestamp::now().to_string()
+}
+
+/// Platform default Yejian data directory matching v1.1.0 paths:
+/// - macOS: `~/Library/Application Support/Yejian-PDF-MCP`
+/// - Windows: `%LOCALAPPDATA%\Yejian-PDF-MCP`
+/// - Linux: `$XDG_DATA_HOME/yejian-pdf-mcp` (fallback `~/.local/share/yejian-pdf-mcp`)
+pub fn default_data_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("YEJIAN_DATA_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Some(base) = directories::BaseDirs::new() {
+        #[cfg(target_os = "macos")]
+        {
+            return base.data_dir().join("Yejian-PDF-MCP");
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return base.data_local_dir().join("Yejian-PDF-MCP");
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            return base.data_local_dir().join("yejian-pdf-mcp");
+        }
+    }
+    PathBuf::from(".yejian-pdf-data")
+}
+
+// ============================================================================
+// 1. Reading Memory Store (`reading-memory.json`, v1.1.0 100% compatible)
+// ============================================================================
+
+/// Per-document reading memory (strictly compatible with v1.1.0 `reading-memory.json`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentMemory {
+    pub doc_key: String,
+    pub file_name: String,
+    pub file_size_bytes: u64,
+    pub last_page: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_pages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_ink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_paper_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_ink_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub updated_at: String,
+
+    // Clean v2.0 optional extensions (ignored by v1.1.0, deserialized with #[serde(default)])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<PageRotation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamma: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen: Option<f32>,
+}
+
+/// Partial update patch for [`ReadingMemoryStore::save_document`].
+#[derive(Debug, Clone, Default)]
+pub struct DocumentMemoryPatch {
+    pub file_name: Option<String>,
+    pub file_size_bytes: Option<u64>,
+    pub last_page: Option<u32>,
+    pub total_pages: Option<u32>,
+    pub scroll_ratio: Option<f64>,
+    pub zoom: Option<u32>,
+    pub background: Option<String>,
+    pub paper_ink: Option<String>,
+    pub custom_paper_color: Option<String>,
+    pub custom_ink_color: Option<String>,
+    pub note: Option<String>,
+    pub file_path: Option<String>,
+    pub rotation: Option<PageRotation>,
+    pub preserve_images: Option<bool>,
+    pub contrast: Option<f32>,
+    pub gamma: Option<f32>,
+    pub sharpen: Option<f32>,
+}
+
+/// Global user appearance & viewer preferences (100% v1.1.0 compatible).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalPreferences {
+    #[serde(default = "default_background_id")]
+    pub background: String,
+    #[serde(default = "default_paper_ink_id")]
+    pub paper_ink: String,
+    #[serde(default = "default_zoom")]
+    pub zoom: u32,
+    #[serde(default)]
+    pub dim_percent: f32,
+    #[serde(default)]
+    pub blur_px: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_paper_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_ink_color: Option<String>,
+    #[serde(default = "epoch_iso8601")]
+    pub updated_at: String,
+
+    // Clean v2.0 optional extensions
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gamma: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_background_image_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_tone: Option<UiTone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_page_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_ruler: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_height: Option<f32>,
+}
+
+fn default_background_id() -> String {
+    "rice_paper".to_string()
+}
+
+fn default_paper_ink_id() -> String {
+    "original".to_string()
+}
+
+const fn default_zoom() -> u32 {
+    100
+}
+
+fn epoch_iso8601() -> String {
+    "1970-01-01T00:00:00.000Z".to_string()
+}
+
+impl Default for GlobalPreferences {
+    fn default() -> Self {
+        Self {
+            background: default_background_id(),
+            paper_ink: default_paper_ink_id(),
+            zoom: default_zoom(),
+            dim_percent: 0.0,
+            blur_px: 0.0,
+            custom_paper_color: None,
+            custom_ink_color: None,
+            updated_at: epoch_iso8601(),
+            preserve_images: None,
+            contrast: None,
+            gamma: None,
+            sharpen: None,
+            custom_background_image_path: None,
+            ui_tone: None,
+            dual_page_mode: None,
+            focus_ruler: None,
+            window_width: None,
+            window_height: None,
+        }
+    }
+}
+
+/// Partial update patch for [`ReadingMemoryStore::save_preferences`].
+#[derive(Debug, Clone, Default)]
+pub struct GlobalPreferencesPatch {
+    pub background: Option<String>,
+    pub paper_ink: Option<String>,
+    pub zoom: Option<u32>,
+    pub dim_percent: Option<f32>,
+    pub blur_px: Option<f32>,
+    pub custom_paper_color: Option<String>,
+    pub custom_ink_color: Option<String>,
+    pub preserve_images: Option<bool>,
+    pub contrast: Option<f32>,
+    pub gamma: Option<f32>,
+    pub sharpen: Option<f32>,
+    pub custom_background_image_path: Option<Option<String>>,
+    pub ui_tone: Option<UiTone>,
+    pub dual_page_mode: Option<bool>,
+    pub focus_ruler: Option<bool>,
+    pub window_width: Option<f32>,
+    pub window_height: Option<f32>,
+}
+
+/// Top-level JSON structure of `reading-memory.json` (`version: 1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingMemoryState {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub preferences: GlobalPreferences,
+    #[serde(default)]
+    pub documents: BTreeMap<String, DocumentMemory>,
+}
+
+const fn default_version() -> u32 {
+    1
+}
+
+impl Default for ReadingMemoryState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            preferences: GlobalPreferences::default(),
+            documents: BTreeMap::new(),
+        }
+    }
+}
+
+/// Atomic file-backed reading memory store (`<data_dir>/reading-memory.json`).
+#[derive(Debug, Clone)]
+pub struct ReadingMemoryStore {
+    file_path: PathBuf,
+}
+
+impl ReadingMemoryStore {
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            file_path: data_dir.as_ref().join("reading-memory.json"),
+        }
+    }
+
+    pub fn default_store() -> Self {
+        Self::new(default_data_dir())
+    }
+
+    pub fn storage_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    pub fn load_state(&self) -> ReadingMemoryState {
+        let Ok(raw) = fs::read_to_string(&self.file_path) else {
+            return ReadingMemoryState::default();
+        };
+        let mut parsed: ReadingMemoryState = serde_json::from_str(&raw).unwrap_or_default();
+        parsed.version = 1;
+        parsed
+    }
+
+    fn save_state(&self, state: &ReadingMemoryState) -> Result<()> {
+        let mut json = serde_json::to_string_pretty(state)?;
+        json.push('\n');
+        atomic_write_file(&self.file_path, json.as_bytes())
+    }
+
+    pub fn get_document(&self, doc_key: &str) -> Option<DocumentMemory> {
+        self.load_state().documents.remove(doc_key)
+    }
+
+    pub fn save_document(
+        &self,
+        doc_key: &str,
+        patch: DocumentMemoryPatch,
+    ) -> Result<DocumentMemory> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_state();
+        let existing = state.documents.get(doc_key).cloned();
+
+        let (parsed_name, parsed_size) = match doc_key.rsplit_once("::") {
+            Some((n, sz)) => (n.to_string(), sz.parse::<u64>().unwrap_or(0)),
+            None => (doc_key.to_string(), 0),
+        };
+
+        let file_name = patch
+            .file_name
+            .or_else(|| existing.as_ref().map(|e| e.file_name.clone()))
+            .unwrap_or(parsed_name);
+        let file_size_bytes = patch
+            .file_size_bytes
+            .or_else(|| existing.as_ref().map(|e| e.file_size_bytes))
+            .unwrap_or(parsed_size);
+
+        let updated = DocumentMemory {
+            doc_key: doc_key.to_string(),
+            file_name,
+            file_size_bytes,
+            last_page: patch
+                .last_page
+                .or_else(|| existing.as_ref().map(|e| e.last_page))
+                .unwrap_or(1)
+                .max(1),
+            total_pages: patch
+                .total_pages
+                .or_else(|| existing.as_ref().and_then(|e| e.total_pages)),
+            scroll_ratio: patch
+                .scroll_ratio
+                .map(|r| r.clamp(0.0, 1.0))
+                .or_else(|| existing.as_ref().and_then(|e| e.scroll_ratio)),
+            zoom: patch
+                .zoom
+                .map(|z| z.clamp(25, 500))
+                .or_else(|| existing.as_ref().and_then(|e| e.zoom)),
+            background: patch
+                .background
+                .or_else(|| existing.as_ref().and_then(|e| e.background.clone())),
+            paper_ink: patch
+                .paper_ink
+                .or_else(|| existing.as_ref().and_then(|e| e.paper_ink.clone())),
+            custom_paper_color: patch
+                .custom_paper_color
+                .or_else(|| existing.as_ref().and_then(|e| e.custom_paper_color.clone())),
+            custom_ink_color: patch
+                .custom_ink_color
+                .or_else(|| existing.as_ref().and_then(|e| e.custom_ink_color.clone())),
+            note: patch
+                .note
+                .or_else(|| existing.as_ref().and_then(|e| e.note.clone())),
+            updated_at: now_iso8601(),
+            file_path: patch
+                .file_path
+                .or_else(|| existing.as_ref().and_then(|e| e.file_path.clone())),
+            rotation: patch
+                .rotation
+                .or_else(|| existing.as_ref().and_then(|e| e.rotation)),
+            preserve_images: patch
+                .preserve_images
+                .or_else(|| existing.as_ref().and_then(|e| e.preserve_images)),
+            contrast: patch
+                .contrast
+                .map(|v| v.clamp(0.7, 1.5))
+                .or_else(|| existing.as_ref().and_then(|e| e.contrast)),
+            gamma: patch
+                .gamma
+                .map(|v| v.clamp(0.7, 1.4))
+                .or_else(|| existing.as_ref().and_then(|e| e.gamma)),
+            sharpen: patch
+                .sharpen
+                .map(|v| v.clamp(0.0, 1.0))
+                .or_else(|| existing.as_ref().and_then(|e| e.sharpen)),
+        };
+
+        state.documents.insert(doc_key.to_string(), updated.clone());
+        self.save_state(&state)?;
+        Ok(updated)
+    }
+
+    /// List all stored documents sorted by `updated_at` descending (most recent first).
+    pub fn list_documents(&self) -> Vec<DocumentMemory> {
+        let mut docs: Vec<DocumentMemory> = self.load_state().documents.into_values().collect();
+        docs.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        docs
+    }
+
+    pub fn delete_document(&self, doc_key: &str) -> Result<bool> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_state();
+        if state.documents.remove(doc_key).is_none() {
+            return Ok(false);
+        }
+        self.save_state(&state)?;
+        Ok(true)
+    }
+
+    pub fn get_preferences(&self) -> GlobalPreferences {
+        self.load_state().preferences
+    }
+
+    pub fn save_preferences(&self, patch: GlobalPreferencesPatch) -> Result<GlobalPreferences> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_state();
+        let p = &mut state.preferences;
+
+        if let Some(v) = patch.background {
+            p.background = v;
+        }
+        if let Some(v) = patch.paper_ink {
+            p.paper_ink = v;
+        }
+        if let Some(v) = patch.zoom {
+            p.zoom = v.clamp(25, 500);
+        }
+        if let Some(v) = patch.dim_percent {
+            p.dim_percent = v.clamp(0.0, 60.0);
+        }
+        if let Some(v) = patch.blur_px {
+            p.blur_px = v.clamp(0.0, 16.0);
+        }
+        if let Some(v) = patch.custom_paper_color {
+            p.custom_paper_color = Some(v);
+        }
+        if let Some(v) = patch.custom_ink_color {
+            p.custom_ink_color = Some(v);
+        }
+        if let Some(v) = patch.preserve_images {
+            p.preserve_images = Some(v);
+        }
+        if let Some(v) = patch.contrast {
+            p.contrast = Some(v.clamp(0.7, 1.5));
+        }
+        if let Some(v) = patch.gamma {
+            p.gamma = Some(v.clamp(0.7, 1.4));
+        }
+        if let Some(v) = patch.sharpen {
+            p.sharpen = Some(v.clamp(0.0, 1.0));
+        }
+        if let Some(v) = patch.custom_background_image_path {
+            p.custom_background_image_path = v;
+        }
+        if let Some(v) = patch.ui_tone {
+            p.ui_tone = Some(v);
+        }
+        if let Some(v) = patch.dual_page_mode {
+            p.dual_page_mode = Some(v);
+        }
+        if let Some(v) = patch.focus_ruler {
+            p.focus_ruler = Some(v);
+        }
+        if let Some(v) = patch.window_width {
+            p.window_width = Some(v);
+        }
+        if let Some(v) = patch.window_height {
+            p.window_height = Some(v);
+        }
+        p.updated_at = now_iso8601();
+
+        let saved = p.clone();
+        self.save_state(&state)?;
+        Ok(saved)
+    }
+}
+
+// ============================================================================
+// 2. Bookmarks, Multi-Color Highlights, Page/Margin Notes (`annotations.json`)
+// ============================================================================
+
+/// Six curated highlight palette colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightColor {
+    #[default]
+    Yellow,
+    Green,
+    Blue,
+    Pink,
+    Purple,
+    Orange,
+}
+
+impl HighlightColor {
+    pub const ALL: &[Self] = &[
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Pink,
+        Self::Purple,
+        Self::Orange,
+    ];
+
+    pub const fn hex(self) -> &'static str {
+        match self {
+            Self::Yellow => "#F7D94C",
+            Self::Green => "#6BD39B",
+            Self::Blue => "#6BB6FF",
+            Self::Pink => "#F78FB3",
+            Self::Purple => "#B794F4",
+            Self::Orange => "#F6AD55",
+        }
+    }
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Yellow => "暖黄",
+            Self::Green => "青绿",
+            Self::Blue => "晴蓝",
+            Self::Pink => "樱粉",
+            Self::Purple => "丁香紫",
+            Self::Orange => "琥珀橙",
+        }
+    }
+}
+
+/// User bookmark pinned to a 1-based page number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkEntry {
+    pub id: String,
+    pub doc_key: String,
+    pub page: u32,
+    pub title: String,
+    pub created_at: String,
+}
+
+/// Multi-color text highlight with normalized on-page quads and optional annotation note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightEntry {
+    pub id: String,
+    pub doc_key: String,
+    pub page: u32,
+    pub color: HighlightColor,
+    pub quote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub rects: Vec<NormRect>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Freeform page or margin reading note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageNoteEntry {
+    pub id: String,
+    pub doc_key: String,
+    pub page: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<NormRect>,
+    pub content: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// All annotations associated with a single document.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentAnnotations {
+    pub doc_key: String,
+    #[serde(default)]
+    pub bookmarks: Vec<BookmarkEntry>,
+    #[serde(default)]
+    pub highlights: Vec<HighlightEntry>,
+    #[serde(default)]
+    pub notes: Vec<PageNoteEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnnotationsFileState {
+    #[serde(default = "default_version")]
+    version: u32,
+    #[serde(default)]
+    documents: BTreeMap<String, DocumentAnnotations>,
+}
+
+impl Default for AnnotationsFileState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            documents: BTreeMap::new(),
+        }
+    }
+}
+
+/// Atomic file-backed store for bookmarks, highlights, and page/margin notes (`annotations.json`).
+#[derive(Debug, Clone)]
+pub struct AnnotationStore {
+    file_path: PathBuf,
+}
+
+impl AnnotationStore {
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            file_path: data_dir.as_ref().join("annotations.json"),
+        }
+    }
+
+    pub fn default_store() -> Self {
+        Self::new(default_data_dir())
+    }
+
+    pub fn storage_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    fn load_file(&self) -> AnnotationsFileState {
+        let Ok(raw) = fs::read_to_string(&self.file_path) else {
+            return AnnotationsFileState::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    fn save_file(&self, state: &AnnotationsFileState) -> Result<()> {
+        let mut json = serde_json::to_string_pretty(state)?;
+        json.push('\n');
+        atomic_write_file(&self.file_path, json.as_bytes())
+    }
+
+    pub fn get_document_annotations(&self, doc_key: &str) -> DocumentAnnotations {
+        self.load_file()
+            .documents
+            .remove(doc_key)
+            .unwrap_or_else(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            })
+    }
+
+    pub fn add_bookmark(
+        &self,
+        doc_key: &str,
+        page: u32,
+        title: impl Into<String>,
+    ) -> Result<BookmarkEntry> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let entry = BookmarkEntry {
+            id: Uuid::new_v4().to_string(),
+            doc_key: doc_key.to_string(),
+            page: page.max(1),
+            title: title.into(),
+            created_at: now_iso8601(),
+        };
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        doc_ann.bookmarks.push(entry.clone());
+        doc_ann.bookmarks.sort_by_key(|b| b.page);
+        self.save_file(&state)?;
+        Ok(entry)
+    }
+
+    pub fn remove_bookmark(&self, doc_key: &str, bookmark_id: &str) -> Result<bool> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let Some(doc_ann) = state.documents.get_mut(doc_key) else {
+            return Ok(false);
+        };
+        let before = doc_ann.bookmarks.len();
+        doc_ann.bookmarks.retain(|b| b.id != bookmark_id);
+        let removed = doc_ann.bookmarks.len() < before;
+        if removed {
+            self.save_file(&state)?;
+        }
+        Ok(removed)
+    }
+
+    pub fn add_highlight(
+        &self,
+        doc_key: &str,
+        page: u32,
+        color: HighlightColor,
+        quote: impl Into<String>,
+        note: Option<String>,
+        rects: Vec<NormRect>,
+    ) -> Result<HighlightEntry> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let now = now_iso8601();
+        let entry = HighlightEntry {
+            id: Uuid::new_v4().to_string(),
+            doc_key: doc_key.to_string(),
+            page: page.max(1),
+            color,
+            quote: quote.into(),
+            note,
+            rects,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        doc_ann.highlights.push(entry.clone());
+        self.save_file(&state)?;
+        Ok(entry)
+    }
+
+    pub fn update_highlight_note(
+        &self,
+        doc_key: &str,
+        highlight_id: &str,
+        note: Option<String>,
+    ) -> Result<Option<HighlightEntry>> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let Some(doc_ann) = state.documents.get_mut(doc_key) else {
+            return Ok(None);
+        };
+        let Some(item) = doc_ann.highlights.iter_mut().find(|h| h.id == highlight_id) else {
+            return Ok(None);
+        };
+        item.note = note;
+        item.updated_at = now_iso8601();
+        let updated = item.clone();
+        self.save_file(&state)?;
+        Ok(Some(updated))
+    }
+
+    pub fn remove_highlight(&self, doc_key: &str, highlight_id: &str) -> Result<bool> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let Some(doc_ann) = state.documents.get_mut(doc_key) else {
+            return Ok(false);
+        };
+        let before = doc_ann.highlights.len();
+        doc_ann.highlights.retain(|h| h.id != highlight_id);
+        let removed = doc_ann.highlights.len() < before;
+        if removed {
+            self.save_file(&state)?;
+        }
+        Ok(removed)
+    }
+
+    pub fn add_note(
+        &self,
+        doc_key: &str,
+        page: u32,
+        content: impl Into<String>,
+        anchor: Option<NormRect>,
+    ) -> Result<PageNoteEntry> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let now = now_iso8601();
+        let entry = PageNoteEntry {
+            id: Uuid::new_v4().to_string(),
+            doc_key: doc_key.to_string(),
+            page: page.max(1),
+            anchor,
+            content: content.into(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        doc_ann.notes.push(entry.clone());
+        self.save_file(&state)?;
+        Ok(entry)
+    }
+
+    pub fn update_note(
+        &self,
+        doc_key: &str,
+        note_id: &str,
+        content: impl Into<String>,
+    ) -> Result<Option<PageNoteEntry>> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let Some(doc_ann) = state.documents.get_mut(doc_key) else {
+            return Ok(None);
+        };
+        let Some(item) = doc_ann.notes.iter_mut().find(|n| n.id == note_id) else {
+            return Ok(None);
+        };
+        item.content = content.into();
+        item.updated_at = now_iso8601();
+        let updated = item.clone();
+        self.save_file(&state)?;
+        Ok(Some(updated))
+    }
+
+    pub fn remove_note(&self, doc_key: &str, note_id: &str) -> Result<bool> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let Some(doc_ann) = state.documents.get_mut(doc_key) else {
+            return Ok(false);
+        };
+        let before = doc_ann.notes.len();
+        doc_ann.notes.retain(|n| n.id != note_id);
+        let removed = doc_ann.notes.len() < before;
+        if removed {
+            self.save_file(&state)?;
+        }
+        Ok(removed)
+    }
+
+    /// Export all bookmarks, highlights, and page/margin notes for `doc_key` as clean Markdown.
+    pub fn export_notes_markdown(&self, doc_key: &str, doc_title: &str) -> String {
+        let ann = self.get_document_annotations(doc_key);
+        export_annotations_to_markdown(&ann, doc_title)
+    }
+}
+
+/// Format a [`DocumentAnnotations`] collection into structured Markdown grouped by page.
+pub fn export_annotations_to_markdown(ann: &DocumentAnnotations, doc_title: &str) -> String {
+    let mut md = String::new();
+    md.push_str(&format!("# {doc_title} — 阅读笔记与摘录\n\n"));
+    md.push_str(&format!(
+        "- 文档标识：`{}`\n- 书签数：{} ｜ 高亮数：{} ｜ 批注数：{}\n\n",
+        ann.doc_key,
+        ann.bookmarks.len(),
+        ann.highlights.len(),
+        ann.notes.len()
+    ));
+
+    if !ann.bookmarks.is_empty() {
+        md.push_str("## 书签目录\n\n");
+        let mut bms = ann.bookmarks.clone();
+        bms.sort_by_key(|b| b.page);
+        for bm in bms {
+            md.push_str(&format!("- **第 {} 页**：{}\n", bm.page, bm.title.trim()));
+        }
+        md.push('\n');
+    }
+
+    let mut pages = BTreeSet::new();
+    for h in &ann.highlights {
+        pages.insert(h.page);
+    }
+    for n in &ann.notes {
+        pages.insert(n.page);
+    }
+
+    if !pages.is_empty() {
+        md.push_str("## 分页摘录与批注\n\n");
+        for page in pages {
+            md.push_str(&format!("### 第 {page} 页\n\n"));
+            for h in ann.highlights.iter().filter(|h| h.page == page) {
+                let quote_lines = h
+                    .quote
+                    .lines()
+                    .map(|l| format!("> {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                md.push_str(&format!(
+                    "- **高亮 [{} `{}`]**\n{}\n",
+                    h.color.label_zh(),
+                    h.color.hex(),
+                    quote_lines
+                ));
+                if let Some(note) = h.note.as_deref().filter(|s| !s.trim().is_empty()) {
+                    md.push_str(&format!("  - 批注：{}\n", note.trim()));
+                }
+                md.push('\n');
+            }
+            for n in ann.notes.iter().filter(|n| n.page == page) {
+                md.push_str(&format!("- **笔记**：{}\n\n", n.content.trim()));
+            }
+        }
+    }
+
+    md
+}
+
+// ============================================================================
+// 3. Reading Session History & Statistics (`reading-stats.json`)
+// ============================================================================
+
+/// Single recorded reading session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingSession {
+    pub id: String,
+    pub doc_key: String,
+    pub file_name: String,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_secs: u64,
+    pub pages_read: u32,
+    pub start_page: u32,
+    pub end_page: u32,
+}
+
+/// Aggregated reading statistics for one book/document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookReadingStats {
+    pub doc_key: String,
+    pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default)]
+    pub total_pages: u32,
+    #[serde(default)]
+    pub pages_visited: Vec<u32>,
+    #[serde(default)]
+    pub total_duration_secs: u64,
+    #[serde(default)]
+    pub session_count: u32,
+    pub last_read_at: String,
+}
+
+impl BookReadingStats {
+    /// Completion ratio in `0.0..=1.0`.
+    pub fn progress_ratio(&self) -> f32 {
+        if self.total_pages == 0 {
+            0.0
+        } else {
+            (self.pages_visited.len() as f32 / self.total_pages as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    /// Average seconds spent per visited page.
+    pub fn avg_secs_per_page(&self) -> f64 {
+        if self.pages_visited.is_empty() {
+            0.0
+        } else {
+            self.total_duration_secs as f64 / self.pages_visited.len() as f64
+        }
+    }
+}
+
+/// Global reading analytics snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingStatsSummary {
+    pub total_books: usize,
+    pub total_reading_secs: u64,
+    pub total_pages_read: usize,
+    pub avg_pages_per_hour: f64,
+    pub recent_books: Vec<BookReadingStats>,
+    pub recent_sessions: Vec<ReadingSession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadingStatsFileState {
+    #[serde(default = "default_version")]
+    version: u32,
+    #[serde(default)]
+    books: BTreeMap<String, BookReadingStats>,
+    #[serde(default)]
+    sessions: Vec<ReadingSession>,
+}
+
+impl Default for ReadingStatsFileState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            books: BTreeMap::new(),
+            sessions: Vec::new(),
+        }
+    }
+}
+
+/// Input payload for recording a reading session.
+#[derive(Debug, Clone)]
+pub struct NewReadingSession {
+    pub doc_key: String,
+    pub file_name: String,
+    pub file_path: Option<String>,
+    pub total_pages: u32,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_secs: u64,
+    pub start_page: u32,
+    pub end_page: u32,
+    pub visited_pages: Vec<u32>,
+}
+
+/// Atomic file-backed reading session & statistics store (`reading-stats.json`).
+#[derive(Debug, Clone)]
+pub struct ReadingStatsStore {
+    file_path: PathBuf,
+}
+
+impl ReadingStatsStore {
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            file_path: data_dir.as_ref().join("reading-stats.json"),
+        }
+    }
+
+    pub fn default_store() -> Self {
+        Self::new(default_data_dir())
+    }
+
+    pub fn storage_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    fn load_file(&self) -> ReadingStatsFileState {
+        let Ok(raw) = fs::read_to_string(&self.file_path) else {
+            return ReadingStatsFileState::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    fn save_file(&self, state: &ReadingStatsFileState) -> Result<()> {
+        let mut json = serde_json::to_string_pretty(state)?;
+        json.push('\n');
+        atomic_write_file(&self.file_path, json.as_bytes())
+    }
+
+    /// Record a completed reading session and update book aggregates.
+    pub fn record_session(&self, input: NewReadingSession) -> Result<ReadingSession> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+
+        let mut visited: BTreeSet<u32> = input
+            .visited_pages
+            .into_iter()
+            .filter(|&p| p >= 1)
+            .collect();
+        if input.start_page >= 1 {
+            visited.insert(input.start_page);
+        }
+        if input.end_page >= 1 {
+            visited.insert(input.end_page);
+        }
+        let pages_read = visited.len() as u32;
+
+        let session = ReadingSession {
+            id: Uuid::new_v4().to_string(),
+            doc_key: input.doc_key.clone(),
+            file_name: input.file_name.clone(),
+            started_at: input.started_at,
+            ended_at: input.ended_at.clone(),
+            duration_secs: input.duration_secs,
+            pages_read,
+            start_page: input.start_page.max(1),
+            end_page: input.end_page.max(1),
+        };
+
+        let book = state
+            .books
+            .entry(input.doc_key.clone())
+            .or_insert_with(|| BookReadingStats {
+                doc_key: input.doc_key.clone(),
+                file_name: input.file_name.clone(),
+                file_path: input.file_path.clone(),
+                total_pages: input.total_pages,
+                pages_visited: Vec::new(),
+                total_duration_secs: 0,
+                session_count: 0,
+                last_read_at: input.ended_at.clone(),
+            });
+
+        if input.file_path.is_some() {
+            book.file_path = input.file_path;
+        }
+        if input.total_pages > 0 {
+            book.total_pages = input.total_pages;
+        }
+        let mut merged_pages: BTreeSet<u32> = book.pages_visited.iter().copied().collect();
+        merged_pages.extend(visited);
+        book.pages_visited = merged_pages.into_iter().collect();
+        book.total_duration_secs = book.total_duration_secs.saturating_add(input.duration_secs);
+        book.session_count = book.session_count.saturating_add(1);
+        book.last_read_at = input.ended_at;
+
+        state.sessions.push(session.clone());
+        // Keep the most recent 500 sessions bounded
+        if state.sessions.len() > 500 {
+            let drain_count = state.sessions.len() - 500;
+            state.sessions.drain(0..drain_count);
+        }
+
+        self.save_file(&state)?;
+        Ok(session)
+    }
+
+    pub fn get_book_stats(&self, doc_key: &str) -> Option<BookReadingStats> {
+        self.load_file().books.remove(doc_key)
+    }
+
+    /// Return recent books sorted by `last_read_at` descending.
+    pub fn recent_books(&self, limit: usize) -> Vec<BookReadingStats> {
+        let mut books: Vec<_> = self.load_file().books.into_values().collect();
+        books.sort_by(|a, b| b.last_read_at.cmp(&a.last_read_at));
+        books.truncate(limit);
+        books
+    }
+
+    /// Compute overall reading analytics summary.
+    pub fn summary(&self, recent_limit: usize) -> ReadingStatsSummary {
+        let state = self.load_file();
+        let total_books = state.books.len();
+        let total_reading_secs: u64 = state.books.values().map(|b| b.total_duration_secs).sum();
+        let total_pages_read: usize = state.books.values().map(|b| b.pages_visited.len()).sum();
+        let avg_pages_per_hour = if total_reading_secs > 0 {
+            (total_pages_read as f64) / (total_reading_secs as f64 / 3600.0)
+        } else {
+            0.0
+        };
+
+        let mut recent_books: Vec<_> = state.books.into_values().collect();
+        recent_books.sort_by(|a, b| b.last_read_at.cmp(&a.last_read_at));
+        recent_books.truncate(recent_limit);
+
+        let mut recent_sessions = state.sessions;
+        recent_sessions.sort_by(|a, b| b.ended_at.cmp(&a.ended_at));
+        recent_sessions.truncate(recent_limit);
+
+        ReadingStatsSummary {
+            total_books,
+            total_reading_secs,
+            total_pages_read,
+            avg_pages_per_hour,
+            recent_books,
+            recent_sessions,
+        }
+    }
+}

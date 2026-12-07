@@ -4,3 +4,19 @@
 *.zip
 .DS_Store
 Thumbs.db
+
+# Rust build artifacts & profiling
+/target
+**/*.rs.bk
+*.profraw
+*.profdata
+
+# Vendored native PDFium binaries (fetched via scripts/fetch-pdfium.{sh,ps1})
+vendor/pdfium/
+
+# Internal swarm working specifications
+.swarm-spec/
+
+# Legacy Node MCP build artifacts
+mcp/dist/
+mcp/node_modules/

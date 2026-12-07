@@ -1,0 +1,64 @@
+//! `yejian-core` — Shared PDF rendering, perceptual theme processing, search,
+//! PDF toolkit, local storage, offline HTML export, and security library for
+//! **Yejian PDF (页间 PDF) v2.0 Rust Edition**.
+
+pub mod backend;
+pub mod error;
+pub mod html_export;
+pub mod presets;
+pub mod product;
+pub mod search;
+pub mod security;
+pub mod storage;
+pub mod theme;
+pub mod toolkit;
+
+// Convenient top-level re-exports for downstream crates (`yejian-desktop` & `yejian-mcp`).
+pub use backend::{
+    BackendKind, CharBox, DEFAULT_MAX_RENDER_DIMENSION, FlatOutlineItem, LinkTarget, NormRect,
+    OutlineNode, PageLink, PageRotation, PageSizePt, PageTextData, PdfEngine, PdfMetadata, PdfRect,
+    RenderPageRequest, RenderTileRequest, RenderedBitmap, TextRect, YejianDocument,
+    flatten_outline,
+};
+pub use error::{Result, YejianError};
+pub use html_export::{HtmlExportOptions, HtmlExportResult, export_interactive_reader_html};
+pub use presets::{
+    AtmosphereKind, BACKGROUNDS, BackgroundGroup, BackgroundPreset, CustomBackgroundConfig,
+    PAPER_INKS, PRESET_COMBINATIONS_COUNT, PaperInkMode, PaperInkPreset, Polarity,
+    ResolvedPaperInk, TextureKind, ThemeRecommendation, UiTone, filter_backgrounds,
+    filter_paper_inks, recommend_themes, resolve_background, resolve_paper_ink,
+};
+pub use product::{
+    DocKey, KEYBOARD_SHORTCUTS, KeyboardShortcutInfo, LoadedProductDoc, PRODUCT_SCOPE,
+    PlatformInfo, ProductScopeInfo, RELEASE_ASSETS, ReleaseAssetInfo, ReleaseAssetMatch,
+    ReleaseVerificationResult, YEJIAN_LEGACY_RELEASE_VERSION, YEJIAN_RELEASE_TAG_URL,
+    YEJIAN_REPO_URL, YEJIAN_RUST_VERSION, read_product_doc, verify_release_asset,
+};
+pub use search::{
+    PageSearchMatch, SearchHitRect, SearchOptions, SearchPdfResult, search_document,
+    search_page_text,
+};
+pub use security::{
+    DEFAULT_MAX_PDF_BYTES, MAX_REMOTE_REDIRECTS, NormalizedColor, RgbColor, ValidatedRemoteUrl,
+    atomic_write_file, constant_time_eq, is_private_or_reserved_ip, is_private_or_reserved_ip_str,
+    normalize_hex_color, parse_allowed_dirs, resolve_safe_local_path, timing_safe_equal_strings,
+    validate_pdf_magic_header, validate_redirect_hop, validate_remote_pdf_url,
+};
+pub use storage::{
+    AnnotationStore, BookReadingStats, BookmarkEntry, DocumentAnnotations, DocumentMemory,
+    DocumentMemoryPatch, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
+    NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore, ReadingSession,
+    ReadingStatsStore, ReadingStatsSummary, default_data_dir, export_annotations_to_markdown,
+    make_doc_key, now_iso8601,
+};
+pub use theme::{
+    EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,
+    apply_gaussian_blur, apply_theme_to_image, apply_unsharp_mask, compose_page_on_scene,
+    compose_thumbnail_grid, encode_image, render_background, render_custom_background,
+    resize_rgba_lanczos, suggest_ui_polarity_for_image,
+};
+pub use toolkit::{
+    DetailedPdfInfo, EmbeddedFontInfo, FileChecksumInfo, SplitMode, ToolkitOutputSummary,
+    compute_file_sha256, extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges,
+    rotate_pages_and_save, split_pdf, verify_file_sha256,
+};

@@ -1,16 +1,21 @@
 services:
   yejian-pdf-mcp:
-    build: .
+    build:
+      context: ..
+      dockerfile: mcp/Dockerfile
+      args:
+        INSTALL_PDFIUM: "${INSTALL_PDFIUM:-false}"
     container_name: yejian-pdf-mcp
     restart: unless-stopped
     ports:
-      - "3333:3333"
+      - "127.0.0.1:3333:3333"
     environment:
       YEJIAN_MCP_TRANSPORT: "http"
       YEJIAN_MCP_HTTP_MODE: "auto"
       YEJIAN_MCP_HOST: "0.0.0.0"
       YEJIAN_MCP_PORT: "3333"
-      YEJIAN_MCP_API_KEY: "${YEJIAN_MCP_API_KEY:-change-me-in-production}"
+      YEJIAN_MCP_API_KEY: "${YEJIAN_MCP_API_KEY:?set a local MCP API key}"
+      YEJIAN_MCP_ALLOWED_ORIGINS: "${YEJIAN_MCP_ALLOWED_ORIGINS:-}"
       YEJIAN_ALLOWED_DIRS: "/data/pdfs"
       YEJIAN_DATA_DIR: "/data/memory"
     volumes:
