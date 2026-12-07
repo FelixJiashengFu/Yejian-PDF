@@ -36,7 +36,9 @@ jobs:
       - name: Install wasm-bindgen, wasm-opt and Pillow
         run: |
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
-          sudo apt-get update -qq && sudo apt-get install -y -qq binaryen
+          # Ubuntu's binaryen (wasm-opt 108) breaks wasm-bindgen's externref table, so use a
+          # current wasm-opt from npm.
+          npm install --global --no-fund --no-audit binaryen@132.0.0
           python3 -m pip install --quiet --break-system-packages pillow
 
       - name: Test the web crate natively
@@ -44,6 +46,18 @@ jobs:
 
       - name: Build the site
         run: scripts/build_web.sh _site
+
+      - name: Check that the site starts in a browser
+        run: |
+          python3 -m http.server 8765 --directory _site >/dev/null 2>&1 &
+          sleep 1
+          google-chrome --headless=new --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader \
+            --virtual-time-budget=30000 --dump-dom http://localhost:8765/ > dom.html
+          # The loading overlay is removed once the app runs; a failed start leaves it with the error.
+          if grep -q '<div id="yejian_loading"' dom.html; then
+            echo "::error::The web reader did not start"; grep -o '<pre>[^<]*' dom.html | head -c 600; exit 1
+          fi
+          echo "web reader started"
 
       - name: Upload the site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
