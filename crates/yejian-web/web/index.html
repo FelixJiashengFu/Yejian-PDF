@@ -37,6 +37,12 @@
   </div>
   <noscript>页间 PDF 需要启用 JavaScript。Yejian PDF needs JavaScript.</noscript>
   <script type="module">
+    // Apple Pencil: remember whether the current contact is a pen, so the reader can let the
+    // pencil write while fingers keep scrolling.
+    window.__yejianPen = false;
+    const markPointer = (e) => { window.__yejianPen = e.pointerType === "pen"; };
+    addEventListener("pointerdown", markPointer, { capture: true, passive: true });
+    addEventListener("pointermove", (e) => { if (e.buttons) markPointer(e); }, { capture: true, passive: true });
     import init from "./yejian-web.js";
     init().catch((e) => {
       const el = document.getElementById("yejian_loading");

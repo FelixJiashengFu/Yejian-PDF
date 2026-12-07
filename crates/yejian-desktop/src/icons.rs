@@ -1,8 +1,10 @@
 //! Crisp custom vector icons rendered via `egui::Painter` — zero broken OS emoji glyphs.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
+
+use eframe::emath::GuiRounding as _;
 
 use crate::glass::{Glass, Surface};
 use crate::style::{YEJIAN_SEAL_BG, YEJIAN_SEAL_BORDER, YEJIAN_SEAL_INK, YejianPalette};
@@ -41,6 +43,11 @@ pub enum IconKind {
     Sparkles,
     Hand,
     TextSelect,
+    Star,
+    Pen,
+    Highlighter,
+    Eraser,
+    Undo,
 }
 
 /// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
@@ -57,13 +64,86 @@ pub fn draw_yejian_seal(painter: &egui::Painter, rect: Rect) {
         Stroke::new(0.8, YEJIAN_SEAL_BORDER.gamma_multiply(0.55)),
         StrokeKind::Inside,
     );
-    painter.text(
-        rect.center() + vec2(0.0, -0.5),
-        Align2::CENTER_CENTER,
+    // A smaller glyph than before leaves the seal room to breathe; it is centred on its inked
+    // bounds rather than on the font's line box, which sits Kaishu glyphs too high.
+    paint_glyph_centered(
+        painter,
+        rect.center(),
         "页",
-        crate::style::kai(rect.height() * 0.66),
+        crate::style::kai(rect.height() * 0.56),
         YEJIAN_SEAL_INK,
     );
+}
+
+/// Paint a single glyph so that its inked bounds, not its line box, are centred on `center`.
+pub fn paint_glyph_centered(
+    painter: &egui::Painter,
+    center: Pos2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let ink = galley
+        .rows
+        .iter()
+        .flat_map(|r| r.row.glyphs.iter().map(move |g| (r.pos, g)))
+        .fold(Rect::NOTHING, |acc, (row_pos, g)| {
+            let min = row_pos + g.pos.to_vec2() + g.uv_rect.offset;
+            acc.union(Rect::from_min_size(min, g.uv_rect.size))
+        });
+    let ink = if ink.is_positive() {
+        ink
+    } else {
+        Rect::from_min_size(Pos2::ZERO, galley.size())
+    };
+    let origin = center - ink.center().to_vec2();
+    painter.galley(
+        origin.round_to_pixels(painter.pixels_per_point()),
+        galley,
+        color,
+    );
+}
+
+/// 页间 in Kaishu, optionally followed by a script "PDF Reader" on the same baseline.
+/// Returns the clickable response for the whole lockup.
+pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: f32) -> Response {
+    let title =
+        ui.painter()
+            .layout_no_wrap("页间".into(), crate::style::kai(size), palette.text_primary);
+    let sub = subtitle.then(|| {
+        ui.painter().layout_no_wrap(
+            "PDF Reader".into(),
+            crate::style::script(size * 0.9),
+            palette.text_muted,
+        )
+    });
+    let gap = (size * 0.28).round();
+    let width = title.size().x + sub.as_ref().map_or(0.0, |s| gap + s.size().x);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width.ceil(), size * 1.65), Sense::click());
+    let baseline = rect.center().y + size * 0.34;
+    let ascent = |g: &std::sync::Arc<egui::Galley>| {
+        g.rows
+            .first()
+            .and_then(|r| r.row.glyphs.first().map(|gl| gl.pos.y))
+            .unwrap_or(g.size().y * 0.8)
+    };
+    let title_w = title.size().x;
+    let ta = ascent(&title);
+    ui.painter().galley(
+        pos2(rect.left(), baseline - ta),
+        title,
+        palette.text_primary,
+    );
+    if let Some(s) = sub {
+        let sa = ascent(&s);
+        ui.painter().galley(
+            pos2(rect.left() + title_w + gap, baseline - sa),
+            s,
+            palette.text_muted,
+        );
+    }
+    resp
 }
 
 /// Paint a crisp 1:1 vector icon centered inside `rect`.
@@ -289,10 +369,20 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             ));
         }
         IconKind::FitPage => {
-            let r = Rect::from_min_max(pt(3.4, 2.4), pt(12.6, 13.6));
-            painter.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Middle);
-            painter.line_segment([pt(8.0, 4.8), pt(8.0, 11.2)], thin);
-            painter.line_segment([pt(5.4, 8.0), pt(10.6, 8.0)], thin);
+            // Four corner brackets framing a small page: "fit the whole page".
+            // Snapped to one pixel centre so both halves stay mirror images.
+            let cc = c.round_to_pixel_center(painter.pixels_per_point());
+            let outer = vec2(6.0 * u, 6.4 * u).round();
+            let arm = (2.6 * u).round();
+            for (sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let p = cc + vec2(sx * outer.x, sy * outer.y);
+                painter.add(egui::Shape::line(
+                    vec![p - vec2(0.0, sy * arm), p, p - vec2(sx * arm, 0.0)],
+                    thin,
+                ));
+            }
+            let page = Rect::from_center_size(cc, vec2(4.4 * u, 5.6 * u).round() * 1.0);
+            painter.rect_stroke(page, CornerRadius::same(1), thin, StrokeKind::Middle);
         }
         IconKind::Close => {
             painter.line_segment([pt(4.0, 4.0), pt(12.0, 12.0)], stroke);
@@ -346,6 +436,81 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.line_segment([pt(8.0, 2.6), pt(8.0, 13.4)], stroke);
             painter.line_segment([pt(5.2, 13.4), pt(10.8, 13.4)], stroke);
         }
+        IconKind::Star => {
+            let mut pts = Vec::with_capacity(11);
+            for k in 0..10 {
+                let ang = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+                let rad = if k % 2 == 0 { 6.2 } else { 2.6 };
+                pts.push(pos2(
+                    c.x + ang.cos() * rad * u,
+                    c.y + 0.5 * u + ang.sin() * rad * u,
+                ));
+            }
+            pts.push(pts[0]);
+            painter.add(egui::Shape::line(pts, thin));
+        }
+        IconKind::Pen => {
+            // A brush-pen: barrel at 45°, fine nib at the lower left.
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(11.4, 2.6),
+                    pt(13.4, 4.6),
+                    pt(5.6, 12.4),
+                    pt(3.0, 13.0),
+                    pt(3.6, 10.4),
+                    pt(11.4, 2.6),
+                ],
+                thin,
+            ));
+            painter.line_segment([pt(9.8, 4.2), pt(11.8, 6.2)], thin);
+        }
+        IconKind::Highlighter => {
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(10.4, 2.4),
+                    pt(13.6, 5.6),
+                    pt(8.2, 11.0),
+                    pt(5.0, 7.8),
+                    pt(10.4, 2.4),
+                ],
+                thin,
+            ));
+            painter.add(egui::Shape::line(
+                vec![pt(5.0, 7.8), pt(3.4, 11.8), pt(4.2, 12.6), pt(8.2, 11.0)],
+                thin,
+            ));
+            painter.line_segment([pt(2.4, 14.0), pt(13.6, 14.0)], stroke);
+        }
+        IconKind::Eraser => {
+            painter.add(egui::Shape::line(
+                vec![
+                    pt(9.2, 2.8),
+                    pt(13.8, 7.4),
+                    pt(7.6, 13.6),
+                    pt(4.6, 13.6),
+                    pt(2.2, 11.2),
+                    pt(9.2, 2.8),
+                ],
+                thin,
+            ));
+            painter.line_segment([pt(5.6, 6.8), pt(10.2, 11.4)], thin);
+            painter.line_segment([pt(7.6, 13.6), pt(13.8, 13.6)], thin);
+        }
+        IconKind::Undo => {
+            // Arrow pointing left that loops back down: ↶
+            let mut curve = vec![pt(3.6, 6.4)];
+            for k in 0..=12 {
+                let t = k as f32 / 12.0;
+                let ang = -std::f32::consts::FRAC_PI_2 + t * std::f32::consts::PI;
+                curve.push(pt(9.4 + ang.cos() * 3.6, 10.0 + ang.sin() * 3.6));
+            }
+            curve.push(pt(5.6, 13.6));
+            painter.add(egui::Shape::line(curve, thin));
+            painter.add(egui::Shape::line(
+                vec![pt(6.2, 3.8), pt(3.6, 6.4), pt(6.2, 9.0)],
+                thin,
+            ));
+        }
     }
 }
 
@@ -369,4 +534,27 @@ pub fn pill_button(
     palette: &YejianPalette,
 ) -> Response {
     crate::glass_ui::chip(ui, Some(icon), label, active, palette, 32.0)
+}
+
+/// The project's GitHub page, for the "Star" button.
+pub const REPO_URL: &str = "https://github.com/FelixJiashengFu/Yejian-PDF";
+
+/// A small glass chip that opens the GitHub repository so readers can star it.
+pub fn github_star_button(ui: &mut Ui, palette: &YejianPalette) -> Response {
+    let resp = crate::glass_ui::chip(
+        ui,
+        Some(IconKind::Star),
+        crate::i18n::tr("点个星", "Star"),
+        false,
+        palette,
+        28.0,
+    )
+    .on_hover_text(crate::i18n::tr(
+        "喜欢页间？去 GitHub 给项目点个 Star ★",
+        "Enjoying Yejian? Give it a star on GitHub ★",
+    ));
+    if resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_URL));
+    }
+    resp
 }

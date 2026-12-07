@@ -86,6 +86,7 @@ pub struct CliArgs {
     pub window_size: Option<[f32; 2]>,
     pub qa_screenshot: Option<PathBuf>,
     pub language: Option<crate::i18n::Lang>,
+    pub ink: bool,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -224,6 +225,7 @@ impl CliArgs {
                 "--password" => {
                     out.password = Some(take_value(&raw, &mut i, "--password")?);
                 }
+                "--pen" => out.ink = true,
                 "--lang" | "--language" => {
                     let v = take_value(&raw, &mut i, arg)?;
                     out.language = Some(
@@ -296,6 +298,7 @@ OPTIONS:
     --focus-flight                Start a Focus Flight preview HUD on launch
     --password <PASS>             Password for encrypted PDF
     --lang <zh|en>                Interface language (简体中文 or English)
+    --pen                         Start in handwriting mode
     --window <WxH>                Initial window size in logical pixels (e.g. 1440x900)
     --qa-screenshot <PATH>        Render settled Retina frame to PNG and exit cleanly
     -h, --help                    Print help

@@ -98,6 +98,8 @@ pub fn show_appearance_drawer(
             {
                 actions.push(AppearanceAction::Close);
             }
+            ui.add_space(4.0);
+            crate::icons::github_star_button(ui, palette);
         });
     });
 

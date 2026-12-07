@@ -22,6 +22,9 @@ mod glass_ui;
 #[path = "../../yejian-desktop/src/icons.rs"]
 #[allow(dead_code)]
 mod icons;
+#[path = "../../yejian-desktop/src/ink.rs"]
+#[allow(dead_code)]
+mod ink;
 #[path = "../../yejian-desktop/src/style.rs"]
 #[allow(dead_code)]
 mod style;

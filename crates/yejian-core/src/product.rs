@@ -195,6 +195,11 @@ pub const KEYBOARD_SHORTCUTS: &[KeyboardShortcutInfo] = &[
     },
     KeyboardShortcutInfo {
         shortcut: "P",
+        action_zh: "切换手写批注模式",
+        action_en: "Toggle handwriting annotations",
+    },
+    KeyboardShortcutInfo {
+        shortcut: "G",
         action_zh: "打开或关闭专注飞行（登机牌 / 航线 / 护照）",
         action_en: "Toggle Focus Flight (boarding pass / route / passport)",
     },

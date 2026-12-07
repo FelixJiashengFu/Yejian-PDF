@@ -33,6 +33,8 @@ pub const BASE_LOGICAL_SCALE: f32 = 1.25;
 /// Side-effect actions emitted by the viewport back to the root app.
 #[derive(Debug, Clone)]
 pub enum ViewportAction {
+    /// Handwriting finished, erased, undone…
+    Ink(Vec<crate::ink::InkEvent>),
     JumpToPage(u32),
     OpenUrl(String),
     CopyText(String),
@@ -327,7 +329,7 @@ fn render_continuous_layout(
         }
 
         // Hand-pan drag support on canvas
-        handle_canvas_pan(ui, &resp, tab.pointer_tool);
+        handle_canvas_pan(ui, &resp, tab.pointer_tool, tab.ink.active());
 
         center_page
     });
@@ -414,7 +416,7 @@ fn render_single_page_layout(
             prefetch_page(tab, res, p + 1, viewport_rect, ppp, theme_sig);
         }
 
-        handle_canvas_pan(ui, &resp, tab.pointer_tool);
+        handle_canvas_pan(ui, &resp, tab.pointer_tool, tab.ink.active());
     });
     tab.last_scroll_offset = scroll_out.state.clamped_offset();
     tab.scroll_ratio = (scroll_out.state.clamped_offset().y / exact_h).clamp(0.0, 1.0) as f64;
@@ -553,7 +555,7 @@ fn render_dual_spread_layout(
             }
         }
 
-        handle_canvas_pan(ui, &resp, tab.pointer_tool);
+        handle_canvas_pan(ui, &resp, tab.pointer_tool, tab.ink.active());
     });
     tab.last_scroll_offset = scroll_out.state.clamped_offset();
     tab.scroll_ratio = (scroll_out.state.clamped_offset().y / spread_h).clamp(0.0, 1.0) as f64;
@@ -817,6 +819,9 @@ fn draw_single_page_with_overlays(
         }
     }
 
+    // 1b. Handwriting
+    crate::ink::paint_page_strokes(painter, &tab.annotations.ink, page, tab.rotation, page_rect);
+
     // 2. Search hit highlight rectangles (amber/gold)
     let active_cursor = tab.search.active_hit().cloned();
     if let Some(search_res) = &tab.search.result {
@@ -892,7 +897,7 @@ fn draw_single_page_with_overlays(
                 .show(|ui| {
                     ui.small(tip);
                 });
-                if canvas_resp.clicked() {
+                if canvas_resp.clicked() && !tab.ink.active() {
                     match &link.target {
                         LinkTarget::InternalPage(dest) => {
                             actions.push(ViewportAction::JumpToPage(*dest));
@@ -907,8 +912,25 @@ fn draw_single_page_with_overlays(
         }
     }
 
-    // 5. Interactive drag text selection on page (when in SelectText tool & Space not held)
+    // 5. Handwriting input, or drag text selection (SelectText tool, Space not held).
     let space_held = ui.ctx().input(|i| i.key_down(egui::Key::Space));
+    if tab.ink.active() && !space_held {
+        let erase = tab.ink.mode == crate::ink::InkMode::Erase;
+        let events = crate::ink::handle_page_input(
+            ui,
+            canvas_resp,
+            &mut tab.ink,
+            page,
+            page_rect,
+            tab.rotation,
+            &tab.annotations.ink,
+            erase,
+        );
+        if !events.is_empty() {
+            actions.push(ViewportAction::Ink(events));
+        }
+        return;
+    }
     if !hovered_link
         && tab.pointer_tool == PointerTool::SelectText
         && !space_held
@@ -968,7 +990,20 @@ fn prefetch_page(
     }
 }
 
-fn handle_canvas_pan(ui: &Ui, resp: &egui::Response, tool: PointerTool) {
+fn handle_canvas_pan(ui: &Ui, resp: &egui::Response, tool: PointerTool, inking: bool) {
+    // While writing, a drag draws; Space, the middle button or two fingers still pan.
+    if inking {
+        if let Some(t) = ui.ctx().input(|i| i.multi_touch())
+            && t.translation_delta != Vec2::ZERO
+        {
+            ui.scroll_with_delta(t.translation_delta);
+        }
+    }
+    let tool = if inking {
+        PointerTool::SelectText
+    } else {
+        tool
+    };
     let space_held = ui.ctx().input(|i| i.key_down(egui::Key::Space));
     let middle_drag = ui.ctx().input(|i| i.pointer.middle_down());
     let should_pan = (tool == PointerTool::HandPan || space_held) && resp.dragged() || middle_drag;

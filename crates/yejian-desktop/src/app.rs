@@ -160,6 +160,8 @@ impl YejianDesktopApp {
 
         // Load global saved appearance preferences (skipped if QA mode wants clean defaults first)
         let mut appearance = AppearanceState::default();
+        let mut saved_timer_rect = None;
+
         if !qa_mode {
             let prefs = memory_store.get_preferences();
             if let Ok(bg_opt) = resolve_background(Some(&prefs.background)) {
@@ -191,6 +193,10 @@ impl YejianDesktopApp {
             if let Some(v) = prefs.script_subtitle {
                 appearance.script_subtitle = v;
             }
+            if let Some(v) = prefs.brand_collapsed {
+                appearance.brand_collapsed = v;
+            }
+            saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
                 appearance.preserve_images = pi;
             }
@@ -286,6 +292,10 @@ impl YejianDesktopApp {
                 backend_name,
             });
 
+        let dark_paper = {
+            let p = appearance.paper_ink.paper.rgb.as_array();
+            0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0
+        };
         let mut app = Self {
             engine,
             memory_store,
@@ -308,6 +318,7 @@ impl YejianDesktopApp {
             focus_ruler_y: 420.0,
             focus_timer: FocusTimerState {
                 visible: cli.focus_timer,
+                saved_rect: saved_timer_rect,
                 ..Default::default()
             },
             focus_flight,
@@ -366,6 +377,9 @@ impl YejianDesktopApp {
             }
             if let Some(page) = cli.page {
                 tab.jump_to_page(page);
+            }
+            if cli.ink {
+                tab.ink.toggle(dark_paper);
             }
         }
 
@@ -767,6 +781,8 @@ impl YejianDesktopApp {
             window_height: None,
             language: Some(self.appearance.language.id().to_string()),
             script_subtitle: Some(self.appearance.script_subtitle),
+            brand_collapsed: Some(self.appearance.brand_collapsed),
+            timer_rect: self.focus_timer.saved_rect,
         };
         let _ = self.memory_store.save_preferences(patch);
     }
@@ -1202,6 +1218,41 @@ impl YejianDesktopApp {
             return;
         }
 
+        let (cmd_z, k_p) = ctx.input(|i| {
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            (
+                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                !cmd && !i.modifiers.alt && i.key_pressed(egui::Key::P),
+            )
+        });
+        let inking = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.ink.active());
+        if cmd_z && inking && !wants_kb {
+            self.apply_ink_events(vec![crate::ink::InkEvent::Undo]);
+            return;
+        }
+        let dark = self.paper_is_dark();
+        if k_p
+            && !wants_kb
+            && self.password_modal.is_none()
+            && !self.toolkit_modal.open
+            && !self.focus_flight.open
+            && let Some(tab) = self.tabs.get_mut(self.active_tab)
+        {
+            tab.ink.toggle(dark);
+            tab.selection = None;
+            return;
+        }
+        if esc && inking && !self.focus_flight.open {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.ink.mode = crate::ink::InkMode::Off;
+                tab.ink.live = None;
+            }
+            return;
+        }
+
         if esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
@@ -1255,7 +1306,7 @@ impl YejianDesktopApp {
                 no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::F),
                 no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::R),
                 no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
                 no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
                 no_cmd
                     && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
@@ -1274,7 +1325,7 @@ impl YejianDesktopApp {
             k_f,
             k_r,
             k_shift_r,
-            k_p,
+            k_g,
             k_prev,
             k_next,
             k_plus,
@@ -1287,7 +1338,7 @@ impl YejianDesktopApp {
         if k_b {
             self.appearance_open = !self.appearance_open;
         }
-        if k_p {
+        if k_g {
             self.focus_flight.open = !self.focus_flight.open;
         }
         if k_t && !self.tabs.is_empty() {
@@ -1403,6 +1454,18 @@ impl YejianDesktopApp {
                             LayoutMode::DualSpread
                         };
                     }
+                }
+                ChromeAction::ToggleInk => {
+                    let dark = self.paper_is_dark();
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.ink.toggle(dark);
+                        tab.selection = None;
+                    }
+                }
+                ChromeAction::Ink(events) => self.apply_ink_events(events),
+                ChromeAction::ToggleBrandCollapsed => {
+                    self.appearance.brand_collapsed = !self.appearance.brand_collapsed;
+                    self.persist_global_preferences();
                 }
                 ChromeAction::ToggleCoverPage => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -1628,9 +1691,60 @@ impl YejianDesktopApp {
         }
     }
 
+    /// Whether the current paper ink has dark paper (handwriting then defaults to white ink).
+    fn paper_is_dark(&self) -> bool {
+        let p = self.appearance.paper_ink.paper.rgb.as_array();
+        0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * (p[2] as f32) < 110.0
+    }
+
+    /// Save, erase, undo or clear handwriting on the active tab.
+    fn apply_ink_events(&mut self, events: Vec<crate::ink::InkEvent>) {
+        use crate::ink::InkEvent;
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let key = tab.doc.doc_key().to_string();
+        for ev in events {
+            match ev {
+                InkEvent::Finished(stroke) => {
+                    tab.annotations.ink.push(stroke.clone());
+                    if let Err(e) = self.annotation_store.add_ink(&key, stroke) {
+                        eprintln!("[yejian] could not save handwriting: {e}");
+                    }
+                }
+                InkEvent::Erase(ids) => {
+                    tab.annotations.ink.retain(|s| !ids.contains(&s.id));
+                    let _ = self.annotation_store.remove_ink(&key, &ids);
+                }
+                InkEvent::Undo => {
+                    if let Some(last) = tab.annotations.ink.pop() {
+                        let _ = self.annotation_store.remove_ink(&key, &[last.id]);
+                    }
+                }
+                InkEvent::ClearPage => {
+                    let page = tab.current_page;
+                    let ids: Vec<String> = tab
+                        .annotations
+                        .ink
+                        .iter()
+                        .filter(|s| s.page == page)
+                        .map(|s| s.id.clone())
+                        .collect();
+                    tab.annotations.ink.retain(|s| s.page != page);
+                    let _ = self.annotation_store.remove_ink(&key, &ids);
+                }
+                InkEvent::Close => {
+                    tab.ink.mode = crate::ink::InkMode::Off;
+                    tab.ink.live = None;
+                }
+            }
+        }
+    }
+
     fn apply_viewport_actions(&mut self, ctx: &egui::Context, actions: Vec<ViewportAction>) {
         for act in actions {
             match act {
+                ViewportAction::Ink(events) => self.apply_ink_events(events),
                 ViewportAction::JumpToPage(p) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.jump_to_page(p);
@@ -2118,6 +2232,7 @@ impl eframe::App for YejianDesktopApp {
                                 self.toolkit_modal.open,
                                 self.fullscreen,
                                 self.appearance.script_subtitle,
+                                self.appearance.brand_collapsed,
                                 &palette,
                             );
                         });
@@ -2150,7 +2265,7 @@ impl eframe::App for YejianDesktopApp {
                 &mut self.page_jump_buf,
                 &palette,
             );
-            let open_flight = show_focus_timer_hud(
+            let (timer_moved, open_flight) = show_focus_timer_hud(
                 &ctx,
                 &mut self.focus_timer,
                 tab,
@@ -2161,6 +2276,14 @@ impl eframe::App for YejianDesktopApp {
                 self.focus_flight.open = true;
             }
             self.apply_chrome_actions(&ctx, pill_actions);
+            if timer_moved {
+                self.persist_global_preferences();
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let ink_actions =
+                crate::panels::hud::show_ink_toolbar(&ctx, tab, central_viewport_rect, &palette);
+            self.apply_chrome_actions(&ctx, ink_actions);
         }
 
         let mini_hud_offset = if self.focus_timer.visible && !self.tabs.is_empty() {

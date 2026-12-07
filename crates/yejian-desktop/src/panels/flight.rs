@@ -27,7 +27,7 @@ use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, paint_icon};
 use crate::style::{YejianPalette, floating_glass, kai};
 
-/// Active tab inside the Focus Flight modal (`P`).
+/// Active tab inside the Focus Flight modal (`G`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FlightModalTab {
     #[default]
@@ -582,8 +582,8 @@ pub fn show_flight_mini_hud(
                             .frame(false),
                         )
                         .on_hover_text(crate::i18n::tr(
-                            "点击展开航线地图与登机牌 (P)",
-                            "Open route map & boarding pass (P)",
+                            "点击展开航线地图与登机牌 (G)",
+                            "Open route map & boarding pass (G)",
                         ))
                         .clicked()
                     {
