@@ -1,6 +1,7 @@
 //! Yejian PDF serene visual design system: adaptive light/dark UI palettes,
 //! vermilion seal brand identity, and zero-copy CJK system font setup.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle, Visuals};
@@ -130,12 +131,72 @@ pub fn resolve_ui_is_dark(tone: UiTone, bg_polarity: Polarity) -> bool {
     }
 }
 
+/// Bundled Kaishu face for Chinese (subset of AR PL UKai, Arphic Public License).
+static KAI_FONT: &[u8] = include_bytes!("../assets/fonts/YejianKai.ttf");
+/// Latin companion of the Kaishu face (subset of LXGW WenKai Medium, SIL OFL).
+static KAI_LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/YejianKaiLatin.ttf");
+/// Bundled script face (subset of Great Vibes, SIL OFL) for the optional English subtitle.
+static SCRIPT_FONT: &[u8] = include_bytes!("../assets/fonts/YejianScript.ttf");
+
+const KAI_FAMILY: &str = "yejian-kai";
+const SCRIPT_FAMILY: &str = "yejian-script";
+
+/// Kaishu text (seal, 页间, file name). Missing glyphs fall back to the system font.
+pub fn kai(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(KAI_FAMILY.into()))
+}
+
+/// Script Latin text for the brand subtitle.
+pub fn script(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name(SCRIPT_FAMILY.into()))
+}
+
+fn install_brand_fonts(ctx: &egui::Context) {
+    use egui::epaint::text::{FontData, FontInsert, FontPriority, InsertFontFamily};
+    // Order matters: each insert goes to the front, so the Latin companion is added first
+    // and the Chinese Kaishu face ends up ahead of it in the family's chain.
+    for (name, bytes, family) in [
+        ("yejian-kai-latin", KAI_LATIN_FONT, KAI_FAMILY),
+        ("yejian-kai", KAI_FONT, KAI_FAMILY),
+        ("yejian-script", SCRIPT_FONT, SCRIPT_FAMILY),
+    ] {
+        ctx.add_font(FontInsert {
+            name: name.to_string(),
+            data: FontData::from_static(bytes),
+            families: vec![InsertFontFamily {
+                family: egui::FontFamily::Name(family.into()),
+                priority: FontPriority::Highest,
+            }],
+        });
+    }
+    // A browser has no system fonts to fall back on, so the Kaishu face also covers Chinese
+    // in ordinary interface text there.
+    #[cfg(target_arch = "wasm32")]
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        for (name, bytes) in [
+            ("yejian-kai-ui", KAI_FONT),
+            ("yejian-kai-latin-ui", KAI_LATIN_FONT),
+        ] {
+            ctx.add_font(FontInsert {
+                name: format!("{name}-{family:?}"),
+                data: FontData::from_static(bytes),
+                families: vec![InsertFontFamily {
+                    family: family.clone(),
+                    priority: FontPriority::Lowest,
+                }],
+            });
+        }
+    }
+}
+
 /// Install zero-copy mmap CJK system font provider (`zh-Hans` -> `PingFang SC` on macOS,
 /// `Microsoft YaHei` on Windows, `Noto Sans CJK SC` on Linux) and clean typography sizing.
 pub fn configure_fonts_and_base_style(ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
     ctx.set_font_providers(vec![Arc::new(
         egui_system_font_provider::SystemFontProvider::new().with_locale(Some("zh-Hans")),
     )]);
+    install_brand_fonts(ctx);
 
     ctx.all_styles_mut(|style| {
         style.text_styles = [

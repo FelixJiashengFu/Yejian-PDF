@@ -60,14 +60,14 @@ pub fn show_welcome_shelf(
 
                 ui.add_space(16.0);
                 ui.label(
-                    RichText::new("页间 · 静心阅读")
+                    RichText::new(crate::i18n::tr("页间 · 静心阅读", "Yejian · quiet reading"))
                         .size(26.0)
                         .strong()
                         .color(palette.text_primary),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("把时间还给文字 — 原生 Rust Retina 超清 PDF 阅读器")
+                    RichText::new(crate::i18n::tr("把时间还给文字 — 原生 Rust Retina 超清 PDF 阅读器", "Give your time back to the words — a native Rust high-DPI PDF reader"))
                         .size(13.5)
                         .color(palette.text_secondary),
                 );
@@ -82,7 +82,7 @@ pub fn show_welcome_shelf(
                     if glass_ui::chip(
                         ui,
                         Some(IconKind::OpenFolder),
-                        "打开本地 PDF",
+                        crate::i18n::tr("打开本地 PDF", "Open a PDF"),
                         true,
                         palette,
                         40.0,
@@ -92,15 +92,15 @@ pub fn show_welcome_shelf(
                     {
                         actions.push(WelcomeAction::OpenFileDialog);
                     }
-                    if glass_ui::chip(ui, None, "打开示例文档", false, palette, 40.0).clicked() {
+                    if glass_ui::chip(ui, None, crate::i18n::tr("打开示例文档", "Open sample"), false, palette, 40.0).clicked() {
                         actions.push(WelcomeAction::OpenSample);
                     }
                 });
 
                 ui.add_space(14.0);
                 ui.label(
-                    RichText::new(format!(
-                        "或将任意 PDF 文件直接拖入窗口 · 当前渲染引擎：{backend_name}"
+                    RichText::new(crate::trf!(
+                        "或将任意 PDF 文件直接拖入窗口 · 当前渲染引擎：{backend_name}", "Or drop any PDF into the window · engine: {backend_name}"
                     ))
                     .size(11.5)
                     .color(palette.text_muted),
@@ -118,7 +118,7 @@ pub fn show_welcome_shelf(
                     ui.allocate_ui(vec2(content_w, 0.0), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("最近书架")
+                                RichText::new(crate::i18n::tr("最近书架", "Recent shelf"))
                                     .size(14.0)
                                     .strong()
                                     .color(palette.text_primary),
@@ -207,7 +207,7 @@ pub fn show_welcome_shelf(
 
                 ui.add_space(28.0);
                 ui.label(
-                    RichText::new("快捷键：⌘O 打开 · B 外观 · T 侧栏 · D 双页 · ⌘F 搜索 · R 阅读尺 · ⌘K 工具箱 · F 全屏")
+                    RichText::new(crate::i18n::tr("快捷键：⌘O 打开 · B 外观 · T 侧栏 · D 双页 · ⌘F 搜索 · R 阅读尺 · ⌘K 工具箱 · F 全屏", "Shortcuts: ⌘O open · B look · T sidebar · D spread · ⌘F search · R ruler · ⌘K toolbox · F full screen"))
                         .size(11.0)
                         .color(palette.text_muted),
                 );
@@ -245,7 +245,12 @@ fn collect_shelf_items(
         out.push(ShelfBookItem {
             file_name: mem.file_name.clone(),
             path,
-            subtitle: format!("上次阅读：第 {} / {} 页", mem.last_page, total),
+            subtitle: crate::trf!(
+                "上次阅读：第 {} / {} 页",
+                "Last read: page {} / {}",
+                mem.last_page,
+                total
+            ),
             progress,
         });
         if out.len() >= 6 {
@@ -265,8 +270,9 @@ fn collect_shelf_items(
         out.push(ShelfBookItem {
             file_name: book.file_name.clone(),
             path,
-            subtitle: format!(
+            subtitle: crate::trf!(
                 "已读 {}/{} 页 · 累计 {} 分钟",
+                "Read {}/{} pages · {} min total",
                 book.pages_visited.len(),
                 book.total_pages.max(1),
                 mins

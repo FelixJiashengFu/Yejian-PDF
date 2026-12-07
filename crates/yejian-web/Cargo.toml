@@ -1,0 +1,41 @@
+[package]
+name = "yejian-web"
+version = "2.2.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/FelixJiashengFu/Yejian-PDF"
+description = "Yejian PDF (页间 PDF) in the browser: an installable web reader for iPad and other tablets"
+publish = false
+
+# A workspace of its own: eframe here uses the WebGL (glow) renderer, and sharing one feature
+# set with the desktop app would switch the desktop build away from wgpu.
+[workspace]
+
+[[bin]]
+name = "yejian-web"
+path = "src/main.rs"
+
+[dependencies]
+yejian-core = { path = "../yejian-core" }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+egui = "0.38.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+serde = { version = "1.0.229", features = ["derive"] }
+log = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native build, for development and screenshots only.
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "persistence", "x11", "wayland"] }
+egui_system_font_provider = "0.38.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Response", "Location", "Navigator"] }
+rfd = { version = "0.18.0", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

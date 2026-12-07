@@ -8,9 +8,11 @@
 
 **我做页间 PDF，就是为了让自己拥有纯粹、安静、专注的阅读体验。**
 
-Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS · 文件只在本机 · 附带 MCP 服务
+Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.2.0/Yejian-PDF-2.2.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.2.0/Yejian-PDF-2.2.0-mac-arm64.zip)
+
+[**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
 [安装与构建](docs/INSTALL.zh-CN.md) · [阅读功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md)
 
@@ -97,6 +99,17 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 
 </details>
 
+## iPad 与网页版
+
+在 iPad 的 Safari 里打开 [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/)，点「分享 → 添加到主屏幕」，页间就像 App 一样从主屏幕启动，离线也能用。网页版和桌面端是同一套 Rust 代码：同样的液态玻璃界面、楷体品牌条、24 种背景与 15 种纸墨，编译成 WebAssembly 在本机运行。
+
+- **打开文件**：从「文件」App、iCloud 云盘或其他 App 的存储里选 PDF，也可以在分屏时直接拖进来。文件只在设备上打开，不会上传。
+- **缩放**：双指捏合，以手指中心为锚点平滑缩放；外接键盘和触控板同样支持 ⌘ + 滚轮与捏合。
+- **记住进度**：每本书读到哪一页保存在浏览器本地，下次打开自动续读。
+- **引擎**：浏览器里没有 PDFium，网页版用纯 Rust 的 Hayro 渲染。
+
+源码在 [`crates/yejian-web`](crates/yejian-web)，本地构建用 `scripts/build_web.sh`，合并到 main 后由 GitHub Actions 自动发布。
+
 ## 从源码运行
 
 在仓库根目录执行以下命令。Windows 的 PDFium 获取脚本及平台说明见 [安装与构建](docs/INSTALL.zh-CN.md)。
@@ -120,6 +133,7 @@ cargo build --workspace --release --locked
 | --- | --- |
 | [`crates/yejian-core`](crates/yejian-core) | PDF 引擎、纸墨与渲染、搜索、工具箱、存储 |
 | [`crates/yejian-desktop`](crates/yejian-desktop) | 原生桌面应用 `yejian-pdf`；液态玻璃在 `glass.rs`（光学与弹簧）和 `glass_ui.rs`（控件） |
+| [`crates/yejian-web`](crates/yejian-web) | iPad / 浏览器网页版（WebAssembly），与桌面端共用界面代码 |
 | [`crates/yejian-mcp`](crates/yejian-mcp) | MCP 服务与命令行 `yejian-pdf-mcp` |
 | [`mcp`](mcp) | 交互阅读器、客户端模板、Docker 配置和内置示例 |
 

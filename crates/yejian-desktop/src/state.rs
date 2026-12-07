@@ -181,6 +181,10 @@ pub struct AppearanceState {
     pub contrast: f32,
     pub gamma: f32,
     pub sharpen: f32,
+    /// Interface language.
+    pub language: crate::i18n::Lang,
+    /// Show the script English subtitle under 页间 in the brand capsule.
+    pub script_subtitle: bool,
 }
 
 impl Default for AppearanceState {
@@ -204,6 +208,8 @@ impl Default for AppearanceState {
             contrast: 1.0,
             gamma: 1.0,
             sharpen: 0.0,
+            language: crate::i18n::Lang::Zh,
+            script_subtitle: true,
         }
     }
 }
@@ -237,20 +243,32 @@ impl AppearanceState {
 
     pub fn background_display_name(&self) -> String {
         if self.custom_bg_image.is_some() {
-            "自定义图片".to_string()
+            crate::i18n::tr("自定义图片", "Custom image").to_string()
         } else if let Some(preset) = self.active_preset() {
-            preset.name_zh.to_string()
+            crate::i18n::tr(preset.name_zh, preset.name_en).to_string()
         } else {
-            "无背景".to_string()
+            crate::i18n::tr("无背景", "No backdrop").to_string()
         }
     }
 
+    /// Reset the reading look. The interface language and the brand subtitle are interface
+    /// preferences rather than part of the look, so they survive a reset.
     pub fn reset_to_defaults(&mut self) {
+        let (language, script_subtitle) = (self.language, self.script_subtitle);
         *self = Self::default();
+        self.language = language;
+        self.script_subtitle = script_subtitle;
     }
 }
 
 /// One open PDF document tab.
+/// A zoom step that should keep `point` (relative to the viewport) in place.
+#[derive(Debug, Clone, Copy)]
+pub struct ZoomAnchor {
+    pub point: egui::Vec2,
+    pub ratio: f32,
+}
+
 pub struct DocumentTab {
     pub id: u64,
     pub doc: YejianDocument,
@@ -261,6 +279,10 @@ pub struct DocumentTab {
 
     pub current_page: u32,
     pub scroll_ratio: f64,
+    /// Scroll offset of the page scroll area in the last frame.
+    pub last_scroll_offset: egui::Vec2,
+    /// Pending zoom anchor, applied to the scroll offset in the next frame.
+    pub zoom_anchor: Option<ZoomAnchor>,
     pub zoom_mode: ZoomMode,
     pub effective_zoom_pct: f32,
     pub rotation: PageRotation,
@@ -326,6 +348,8 @@ impl DocumentTab {
             annotations,
             current_page: 1,
             scroll_ratio: 0.0,
+            last_scroll_offset: egui::Vec2::ZERO,
+            zoom_anchor: None,
             zoom_mode: ZoomMode::Custom(100.0),
             effective_zoom_pct: 100.0,
             rotation: PageRotation::Deg0,

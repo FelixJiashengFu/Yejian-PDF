@@ -1,6 +1,8 @@
 //! Entry point for **Yejian PDF (页间 PDF)** — Native Rust Retina/HiDPI Desktop PDF Reader.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod app;
 mod cache;
 mod cli;

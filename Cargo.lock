@@ -2299,10 +2299,12 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -5805,11 +5807,12 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "yejian-core"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "base64 0.22.1",
  "directories",
  "fast_image_resize",
+ "getrandom 0.4.3",
  "hayro",
  "hex",
  "image",
@@ -5830,7 +5833,7 @@ dependencies = [
 
 [[package]]
 name = "yejian-desktop"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -5846,7 +5849,7 @@ dependencies = [
 
 [[package]]
 name = "yejian-mcp"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "axum",

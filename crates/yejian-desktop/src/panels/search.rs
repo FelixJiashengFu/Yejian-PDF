@@ -52,7 +52,10 @@ pub fn show_floating_search_bar(
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut search.query)
                             .desired_width(input_w)
-                            .hint_text("搜索全文内容 (Enter 查找)..."),
+                            .hint_text(crate::i18n::tr(
+                                "搜索全文内容 (Enter 查找)...",
+                                "Search the full text (Enter to find)...",
+                            )),
                     );
                     if search.focus_requested {
                         resp.request_focus();
@@ -76,8 +79,13 @@ pub fn show_floating_search_bar(
                     }
 
                     // Case-sensitive toggle (Aa)
-                    let aa_btn =
-                        toggle_chip(ui, "Aa", search.case_sensitive, "区分大小写", palette);
+                    let aa_btn = toggle_chip(
+                        ui,
+                        "Aa",
+                        search.case_sensitive,
+                        crate::i18n::tr("区分大小写", "Match case"),
+                        palette,
+                    );
                     if aa_btn.clicked() {
                         search.case_sensitive = !search.case_sensitive;
                         if !search.query.trim().is_empty() {
@@ -86,7 +94,13 @@ pub fn show_floating_search_bar(
                     }
 
                     // Regex toggle (.*)
-                    let re_btn = toggle_chip(ui, ".*", search.regex, "正则表达式搜索", palette);
+                    let re_btn = toggle_chip(
+                        ui,
+                        ".*",
+                        search.regex,
+                        crate::i18n::tr("正则表达式搜索", "Regular expression"),
+                        palette,
+                    );
                     if re_btn.clicked() {
                         search.regex = !search.regex;
                         if !search.query.trim().is_empty() {
@@ -119,7 +133,7 @@ pub fn show_floating_search_bar(
                     if glass_ui::icon_button(
                         ui,
                         IconKind::ChevronLeft,
-                        "上一处 (Shift+Enter)",
+                        crate::i18n::tr("上一处 (Shift+Enter)", "Previous match (Shift+Enter)"),
                         false,
                         palette,
                         26.0,
@@ -131,7 +145,7 @@ pub fn show_floating_search_bar(
                     if glass_ui::icon_button(
                         ui,
                         IconKind::ChevronRight,
-                        "下一处 (Enter)",
+                        crate::i18n::tr("下一处 (Enter)", "Next match (Enter)"),
                         false,
                         palette,
                         26.0,
@@ -146,7 +160,7 @@ pub fn show_floating_search_bar(
                         && glass_ui::icon_button(
                             ui,
                             IconKind::ChevronDown,
-                            "展开/收起匹配列表",
+                            crate::i18n::tr("展开/收起匹配列表", "Show/hide match list"),
                             search.show_snippets,
                             palette,
                             26.0,
@@ -160,7 +174,7 @@ pub fn show_floating_search_bar(
                     if glass_ui::icon_button(
                         ui,
                         IconKind::Close,
-                        "关闭搜索 (Esc)",
+                        crate::i18n::tr("关闭搜索 (Esc)", "Close search (Esc)"),
                         false,
                         palette,
                         26.0,

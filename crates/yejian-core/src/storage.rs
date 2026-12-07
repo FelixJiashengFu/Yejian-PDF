@@ -179,6 +179,12 @@ pub struct GlobalPreferences {
     pub window_width: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_height: Option<f32>,
+    /// Desktop interface language (`zh` / `en`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Whether the brand capsule shows its script English subtitle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_subtitle: Option<bool>,
 }
 
 fn default_background_id() -> String {
@@ -218,6 +224,8 @@ impl Default for GlobalPreferences {
             focus_ruler: None,
             window_width: None,
             window_height: None,
+            language: None,
+            script_subtitle: None,
         }
     }
 }
@@ -242,6 +250,8 @@ pub struct GlobalPreferencesPatch {
     pub focus_ruler: Option<bool>,
     pub window_width: Option<f32>,
     pub window_height: Option<f32>,
+    pub language: Option<String>,
+    pub script_subtitle: Option<bool>,
 }
 
 /// Top-level JSON structure of `reading-memory.json` (`version: 1`).
@@ -474,6 +484,12 @@ impl ReadingMemoryStore {
         if let Some(v) = patch.window_height {
             p.window_height = Some(v);
         }
+        if let Some(v) = patch.language {
+            p.language = Some(v);
+        }
+        if let Some(v) = patch.script_subtitle {
+            p.script_subtitle = Some(v);
+        }
         p.updated_at = now_iso8601();
 
         let saved = p.clone();
@@ -528,6 +544,17 @@ impl HighlightColor {
             Self::Pink => "樱粉",
             Self::Purple => "丁香紫",
             Self::Orange => "琥珀橙",
+        }
+    }
+
+    pub const fn label_en(self) -> &'static str {
+        match self {
+            Self::Yellow => "Warm yellow",
+            Self::Green => "Teal green",
+            Self::Blue => "Sky blue",
+            Self::Pink => "Blossom pink",
+            Self::Purple => "Lilac",
+            Self::Orange => "Amber",
         }
     }
 }

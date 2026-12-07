@@ -112,14 +112,8 @@ def write_windows_zip(package, archive_path):
 
 
 def make_mac_icon(scratch, resources):
-    source = ROOT / "mcp/antigravity-plugin/assets/logo.svg"
-    svg = scratch / "yejian.svg"
-    svg.write_text(
-        source.read_text(encoding="utf-8").replace('width="64" height="64"', 'width="1024" height="1024"'),
-        encoding="utf-8",
-    )
-    png = scratch / "source.png"
-    run("sips", "-s", "format", "png", svg, "--out", png)
+    # 1024 px master rendered from assets/icon.svg by scripts/make_icon.py.
+    png = ROOT / "crates/yejian-desktop/assets/icon-1024.png"
     icon_set = scratch / "Yejian.iconset"
     icon_set.mkdir()
     for size in (16, 32, 128, 256, 512):

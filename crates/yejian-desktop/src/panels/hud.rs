@@ -3,14 +3,14 @@
 //! and Focus Timer / Pomodoro & Session Stats HUD.
 
 use eframe::egui::{
-    self, Align2, CornerRadius, FontId, Margin, Rect, RichText, Sense, Ui, Vec2, pos2, vec2,
+    self, Align2, CornerRadius, Margin, Rect, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
 
 use crate::cli::LayoutMode;
 use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
 use crate::state::{DocumentTab, FocusTimerState, PointerTool, ZoomMode};
-use crate::style::{YejianPalette, floating_glass};
+use crate::style::{YejianPalette, floating_glass, kai, script};
 
 #[derive(Debug, Clone)]
 pub enum ChromeAction {
@@ -52,6 +52,7 @@ pub fn show_top_bar(
     focus_timer_open: bool,
     toolkit_open: bool,
     fullscreen: bool,
+    script_subtitle: bool,
     palette: &YejianPalette,
 ) -> Vec<ChromeAction> {
     let mut actions = Vec::new();
@@ -67,21 +68,40 @@ pub fn show_top_bar(
             let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
             draw_yejian_seal(ui.painter(), seal_rect);
             ui.add_space(4.0);
-            let (word, _) = ui.allocate_exact_size(vec2(50.0, 30.0), Sense::hover());
-            ui.painter().text(
-                pos2(word.left(), word.center().y - 5.5),
-                Align2::LEFT_CENTER,
-                "页间",
-                FontId::proportional(14.0),
+            // 页间 in Kaishu, followed by an optional script "PDF Reader" on the same baseline.
+            let title = ui
+                .painter()
+                .layout_no_wrap("页间".into(), kai(18.0), palette.text_primary);
+            let subtitle = script_subtitle.then(|| {
+                ui.painter()
+                    .layout_no_wrap("PDF Reader".into(), script(16.0), palette.text_muted)
+            });
+            let gap = 5.0;
+            let width = title.size().x + subtitle.as_ref().map_or(0.0, |s| gap + s.size().x);
+            let (word, _) = ui.allocate_exact_size(vec2(width.ceil(), 30.0), Sense::hover());
+            let baseline = word.center().y + 6.0;
+            let title_ascent = title.rows.first().map_or(title.size().y * 0.8, |r| {
+                r.row
+                    .glyphs
+                    .first()
+                    .map_or(title.size().y * 0.8, |g| g.pos.y)
+            });
+            let title_x = word.left();
+            ui.painter().galley(
+                pos2(title_x, baseline - title_ascent),
+                title.clone(),
                 palette.text_primary,
             );
-            ui.painter().text(
-                pos2(word.left() + 0.5, word.center().y + 8.0),
-                Align2::LEFT_CENTER,
-                "PDF READER",
-                FontId::proportional(7.5),
-                palette.text_muted,
-            );
+            if let Some(sub) = subtitle {
+                let sub_ascent = sub.rows.first().map_or(sub.size().y * 0.8, |r| {
+                    r.row.glyphs.first().map_or(sub.size().y * 0.8, |g| g.pos.y)
+                });
+                ui.painter().galley(
+                    pos2(title_x + title.size().x + gap, baseline - sub_ascent),
+                    sub,
+                    palette.text_muted,
+                );
+            }
 
             if tabs.len() == 1
                 && let Some(t) = active_tab
@@ -91,13 +111,13 @@ pub fn show_top_bar(
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(truncate_label(&t.title(), 42))
-                        .size(13.0)
+                        .font(kai(14.5))
                         .color(palette.text_primary),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!("{} 页", t.page_count()))
-                        .size(11.0)
+                    RichText::new(crate::trf!("{} 页", "{} pages", t.page_count()))
+                        .font(kai(12.0))
                         .color(palette.text_muted),
                 );
                 if t.tiled_mode_active {
@@ -107,7 +127,7 @@ pub fn show_top_bar(
                         .inner_margin(Margin::symmetric(7, 2))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("分块超清")
+                                RichText::new(crate::i18n::tr("分块超清", "Tiled HD"))
                                     .size(10.0)
                                     .color(palette.accent_warm),
                             );
@@ -139,7 +159,7 @@ pub fn show_top_bar(
                             if glass_ui::icon_button(
                                 ui,
                                 IconKind::Close,
-                                "关闭标签页",
+                                crate::i18n::tr("关闭标签页", "Close tab"),
                                 is_active,
                                 palette,
                                 24.0,
@@ -165,7 +185,7 @@ pub fn show_top_bar(
                     } else {
                         IconKind::Fullscreen
                     },
-                    "禅意全屏 (F / Esc)",
+                    crate::i18n::tr("禅意全屏 (F / Esc)", "Zen full screen (F / Esc)"),
                     fullscreen,
                     palette,
                 )
@@ -175,9 +195,18 @@ pub fn show_top_bar(
                 }
             });
 
-            if pill_button(ui, IconKind::Appearance, "外观", appearance_open, palette)
-                .on_hover_text("阅读外观：24 背景 / 15 纸墨 / 智能保图 (B)")
-                .clicked()
+            if pill_button(
+                ui,
+                IconKind::Appearance,
+                crate::i18n::tr("外观", "Look"),
+                appearance_open,
+                palette,
+            )
+            .on_hover_text(crate::i18n::tr(
+                "阅读外观：24 背景 / 15 纸墨 / 智能保图 (B)",
+                "Appearance: 24 backdrops / 15 inks / smart images (B)",
+            ))
+            .clicked()
             {
                 actions.push(ChromeAction::ToggleAppearance);
             }
@@ -186,7 +215,10 @@ pub fn show_top_bar(
                 if icon_button(
                     ui,
                     IconKind::Toolkit,
-                    "PDF 工具箱：提取 / 拆分 / 合并 / 导出 / 体检 (⌘K)",
+                    crate::i18n::tr(
+                        "PDF 工具箱：提取 / 拆分 / 合并 / 导出 / 体检 (⌘K)",
+                        "PDF toolbox: extract / split / merge / export / inspect (⌘K)",
+                    ),
                     toolkit_open,
                     palette,
                 )
@@ -199,7 +231,7 @@ pub fn show_top_bar(
                     if icon_button(
                         ui,
                         IconKind::Timer,
-                        "专注番茄钟与阅读统计",
+                        crate::i18n::tr("专注番茄钟与阅读统计", "Focus timer & reading stats"),
                         focus_timer_open,
                         palette,
                     )
@@ -211,7 +243,7 @@ pub fn show_top_bar(
                     if icon_button(
                         ui,
                         IconKind::FocusRuler,
-                        "阅读专注尺 (R)",
+                        crate::i18n::tr("阅读专注尺 (R)", "Reading ruler (R)"),
                         focus_ruler_open,
                         palette,
                     )
@@ -221,8 +253,14 @@ pub fn show_top_bar(
                     }
 
                     let is_dual = active_tab.is_some_and(|t| t.layout == LayoutMode::DualSpread);
-                    if icon_button(ui, IconKind::DualPage, "双页书本对开 (D)", is_dual, palette)
-                        .clicked()
+                    if icon_button(
+                        ui,
+                        IconKind::DualPage,
+                        crate::i18n::tr("双页书本对开 (D)", "Two-page spread (D)"),
+                        is_dual,
+                        palette,
+                    )
+                    .clicked()
                     {
                         actions.push(ChromeAction::ToggleDualSpread);
                     }
@@ -239,7 +277,10 @@ pub fn show_top_bar(
                         } else {
                             IconKind::Bookmark
                         },
-                        "收藏/取消当前页书签 (⌘D)",
+                        crate::i18n::tr(
+                            "收藏/取消当前页书签 (⌘D)",
+                            "Toggle bookmark on this page (⌘D)",
+                        ),
                         is_bm,
                         palette,
                     )
@@ -248,8 +289,14 @@ pub fn show_top_bar(
                         actions.push(ChromeAction::ToggleBookmark);
                     }
 
-                    if icon_button(ui, IconKind::Search, "全文搜索 (⌘F)", search_open, palette)
-                        .clicked()
+                    if icon_button(
+                        ui,
+                        IconKind::Search,
+                        crate::i18n::tr("全文搜索 (⌘F)", "Search full text (⌘F)"),
+                        search_open,
+                        palette,
+                    )
+                    .clicked()
                     {
                         actions.push(ChromeAction::ToggleSearch);
                     }
@@ -257,7 +304,10 @@ pub fn show_top_bar(
                     if icon_button(
                         ui,
                         IconKind::Sidebar,
-                        "缩略图 / 目录 / 书签笔记侧栏 (T)",
+                        crate::i18n::tr(
+                            "缩略图 / 目录 / 书签笔记侧栏 (T)",
+                            "Thumbnails / contents / notes sidebar (T)",
+                        ),
                         sidebar_open,
                         palette,
                     )
@@ -272,7 +322,7 @@ pub fn show_top_bar(
                 if icon_button(
                     ui,
                     IconKind::OpenFolder,
-                    "打开 PDF 文件 (⌘O)",
+                    crate::i18n::tr("打开 PDF 文件 (⌘O)", "Open PDF file (⌘O)"),
                     false,
                     palette,
                 )
@@ -315,7 +365,7 @@ pub fn show_bottom_floating_pill(
                     ui.spacing_mut().item_spacing.x = 3.0;
 
                     // Prev page
-                    if small_pill_icon(ui, IconKind::ChevronLeft, "上一页 (←)", false, palette)
+                    if small_pill_icon(ui, IconKind::ChevronLeft, crate::i18n::tr("上一页 (←)", "Previous page (←)"), false, palette)
                         .clicked()
                     {
                         actions.push(ChromeAction::PrevPage);
@@ -351,7 +401,7 @@ pub fn show_bottom_floating_pill(
                                 )
                                 .frame(false),
                             )
-                            .on_hover_text("点击输入页码快速跳转")
+                            .on_hover_text(crate::i18n::tr("点击输入页码快速跳转", "Click to type a page number"))
                             .clicked()
                         {
                             *page_jump_buf = tab.current_page.to_string();
@@ -366,7 +416,7 @@ pub fn show_bottom_floating_pill(
                     );
 
                     // Next page
-                    if small_pill_icon(ui, IconKind::ChevronRight, "下一页 (→)", false, palette)
+                    if small_pill_icon(ui, IconKind::ChevronRight, crate::i18n::tr("下一页 (→)", "Next page (→)"), false, palette)
                         .clicked()
                     {
                         actions.push(ChromeAction::NextPage);
@@ -375,7 +425,7 @@ pub fn show_bottom_floating_pill(
                     pill_divider(ui, palette);
 
                     // Zoom out
-                    if small_pill_icon(ui, IconKind::Minus, "缩小 (-)", false, palette).clicked()
+                    if small_pill_icon(ui, IconKind::Minus, crate::i18n::tr("缩小 (-)", "Zoom out (-)"), false, palette).clicked()
                     {
                         actions.push(ChromeAction::ZoomOut);
                     }
@@ -390,11 +440,11 @@ pub fn show_bottom_floating_pill(
                             .color(palette.text_primary),
                         |ui| {
                             ui.set_min_width(120.0);
-                            if ui.button("适合宽度 (0)").clicked() {
+                            if ui.button(crate::i18n::tr("适合宽度 (0)", "Fit width (0)")).clicked() {
                                 actions.push(ChromeAction::SetZoomMode(ZoomMode::FitWidth));
                                 ui.close();
                             }
-                            if ui.button("适合整页").clicked() {
+                            if ui.button(crate::i18n::tr("适合整页", "Fit page")).clicked() {
                                 actions.push(ChromeAction::SetZoomMode(ZoomMode::FitPage));
                                 ui.close();
                             }
@@ -402,7 +452,7 @@ pub fn show_bottom_floating_pill(
                             for pct in [50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 500.0]
                             {
                                 let lbl = if pct >= 300.0 {
-                                    format!("{pct:.0}% (分块超清)")
+                                    crate::trf!("{pct:.0}% (分块超清)", "{pct:.0}% (tiled HD)")
                                 } else {
                                     format!("{pct:.0}%")
                                 };
@@ -415,7 +465,7 @@ pub fn show_bottom_floating_pill(
                     );
 
                     // Zoom in
-                    if small_pill_icon(ui, IconKind::Plus, "放大 (+)", false, palette).clicked() {
+                    if small_pill_icon(ui, IconKind::Plus, crate::i18n::tr("放大 (+)", "Zoom in (+)"), false, palette).clicked() {
                         actions.push(ChromeAction::ZoomIn);
                     }
 
@@ -423,7 +473,7 @@ pub fn show_bottom_floating_pill(
                     if small_pill_icon(
                         ui,
                         IconKind::FitWidth,
-                        "适合宽度 (0)",
+                        crate::i18n::tr("适合宽度 (0)", "Fit width (0)"),
                         matches!(tab.zoom_mode, ZoomMode::FitWidth),
                         palette,
                     )
@@ -434,7 +484,7 @@ pub fn show_bottom_floating_pill(
                     if small_pill_icon(
                         ui,
                         IconKind::FitPage,
-                        "适合整页",
+                        crate::i18n::tr("适合整页", "Fit page"),
                         matches!(tab.zoom_mode, ZoomMode::FitPage),
                         palette,
                     )
@@ -449,17 +499,17 @@ pub fn show_bottom_floating_pill(
                     let (layout_icon, layout_tip, next_layout) = match tab.layout {
                         LayoutMode::Continuous => (
                             IconKind::ContinuousScroll,
-                            "当前：连续滚动（点击切换单页）",
+                            crate::i18n::tr("当前：连续滚动（点击切换单页）", "Now: continuous scroll (click for single page)"),
                             LayoutMode::Single,
                         ),
                         LayoutMode::Single => (
                             IconKind::SinglePage,
-                            "当前：单页模式（点击切换双页）",
+                            crate::i18n::tr("当前：单页模式（点击切换双页）", "Now: single page (click for two-page spread)"),
                             LayoutMode::DualSpread,
                         ),
                         LayoutMode::DualSpread => (
                             IconKind::DualPage,
-                            "当前：双页书本对开（点击切换连续）",
+                            crate::i18n::tr("当前：双页书本对开（点击切换连续）", "Now: two-page spread (click for continuous)"),
                             LayoutMode::Continuous,
                         ),
                     };
@@ -468,7 +518,7 @@ pub fn show_bottom_floating_pill(
                     }
 
                     if tab.layout == LayoutMode::DualSpread {
-                        let cover_lbl = if tab.cover_page { "封面" } else { "对开" };
+                        let cover_lbl = if tab.cover_page { crate::i18n::tr("封面", "Cover") } else { crate::i18n::tr("对开", "Spread") };
                         if ui
                             .add(
                                 egui::Button::new(
@@ -478,7 +528,7 @@ pub fn show_bottom_floating_pill(
                                 )
                                 .frame(false),
                             )
-                            .on_hover_text("切换第 1 页是否作为单独封面")
+                            .on_hover_text(crate::i18n::tr("切换第 1 页是否作为单独封面", "Show page 1 as a separate cover"))
                             .clicked()
                         {
                             actions.push(ChromeAction::ToggleCoverPage);
@@ -495,9 +545,9 @@ pub fn show_bottom_floating_pill(
                             IconKind::TextSelect
                         },
                         if is_hand {
-                            "抓手拖拽模式（点击切换划词选择，按住 Space 也可临时拖拽）"
+                            crate::i18n::tr("抓手拖拽模式（点击切换划词选择，按住 Space 也可临时拖拽）", "Hand tool (click for text selection; hold Space to drag temporarily)")
                         } else {
-                            "划词高亮模式（点击切换抓手拖拽）"
+                            crate::i18n::tr("划词高亮模式（点击切换抓手拖拽）", "Text selection (click for hand tool)")
                         },
                         is_hand,
                         palette,
@@ -511,8 +561,8 @@ pub fn show_bottom_floating_pill(
                     if small_pill_icon(
                         ui,
                         IconKind::RotateCw,
-                        &format!(
-                            "顺时针旋转 90° (Shift+R · 当前 {}°)",
+                        &crate::trf!(
+                            "顺时针旋转 90° (Shift+R · 当前 {}°)", "Rotate 90° clockwise (Shift+R · now {}°)",
                             tab.rotation.degrees()
                         ),
                         tab.rotation.degrees() != 0,
@@ -595,16 +645,18 @@ pub fn show_focus_timer_hud(
                     paint_icon(ui.painter(), ir, IconKind::Timer, palette.accent_warm);
                     ui.label(
                         RichText::new(if timer.pomodoro_mode {
-                            "专注番茄钟"
+                            crate::i18n::tr("专注番茄钟", "Pomodoro")
                         } else {
-                            "自由阅读计时"
+                            crate::i18n::tr("自由阅读计时", "Reading stopwatch")
                         })
                         .size(12.5)
                         .strong()
                         .color(palette.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if glass_ui::close_button(ui, "关闭", palette).clicked() {
+                        if glass_ui::close_button(ui, crate::i18n::tr("关闭", "Close"), palette)
+                            .clicked()
+                        {
                             timer.visible = false;
                         }
                     });
@@ -627,7 +679,11 @@ pub fn show_focus_timer_hud(
                         if glass_ui::chip(
                             ui,
                             None,
-                            if timer.running { "暂停" } else { "开始" },
+                            if timer.running {
+                                crate::i18n::tr("暂停", "Pause")
+                            } else {
+                                crate::i18n::tr("开始", "Start")
+                            },
                             !timer.running,
                             palette,
                             26.0,
@@ -637,7 +693,16 @@ pub fn show_focus_timer_hud(
                             timer.running = !timer.running;
                             timer.last_tick = timer.running.then(std::time::Instant::now);
                         }
-                        if glass_ui::chip(ui, None, "重置", false, palette, 26.0).clicked() {
+                        if glass_ui::chip(
+                            ui,
+                            None,
+                            crate::i18n::tr("重置", "Reset"),
+                            false,
+                            palette,
+                            26.0,
+                        )
+                        .clicked()
+                        {
                             timer.accumulated_secs = 0.0;
                             timer.last_tick = timer.running.then(std::time::Instant::now);
                         }
@@ -646,9 +711,9 @@ pub fn show_focus_timer_hud(
 
                 ui.add_space(6.0);
                 let modes = [
-                    ("25 分钟", true, 25 * 60),
-                    ("45 分钟", true, 45 * 60),
-                    ("正计时", false, 0),
+                    (crate::i18n::tr("25 分钟", "25 min"), true, 25 * 60),
+                    (crate::i18n::tr("45 分钟", "45 min"), true, 45 * 60),
+                    (crate::i18n::tr("正计时", "Stopwatch"), false, 0),
                 ];
                 let current = modes
                     .iter()
@@ -694,16 +759,17 @@ pub fn show_focus_timer_hud(
                 };
                 let eta_str = if pace_pph > 0.5 && remaining_pages > 0 {
                     let eta_mins = ((remaining_pages as f64 / pace_pph) * 60.0).ceil() as u64;
-                    format!("预计余 {eta_mins} 分钟")
+                    crate::trf!("预计余 {eta_mins} 分钟", "About {eta_mins} min left")
                 } else if remaining_pages == 0 {
-                    "已读至末页".to_string()
+                    crate::i18n::tr("已读至末页", "Reached the last page").to_string()
                 } else {
-                    "正在估算节奏".to_string()
+                    crate::i18n::tr("正在估算节奏", "Estimating your pace").to_string()
                 };
 
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(crate::trf!(
                         "本次已读 {} 页 · 用时 {}m{}s",
+                        "{} pages this session · {}m{}s",
                         pages_visited,
                         elapsed / 60,
                         elapsed % 60
@@ -712,8 +778,9 @@ pub fn show_focus_timer_hud(
                     .color(palette.text_secondary),
                 );
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(crate::trf!(
                         "进度 {:.0}% · {eta_str}",
+                        "{:.0}% read · {eta_str}",
                         (tab.current_page as f32 / tab.page_count().max(1) as f32) * 100.0
                     ))
                     .size(11.0)

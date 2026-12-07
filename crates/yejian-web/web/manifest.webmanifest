@@ -1,0 +1,21 @@
+{
+  "name": "页间 PDF · Yejian PDF",
+  "short_name": "页间",
+  "description": "在 iPad 与浏览器里静心阅读 PDF。Quiet PDF reading on iPad and the web.",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#EAF2F4",
+  "theme_color": "#EAF2F4",
+  "categories": ["books", "productivity", "education"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "file_handlers": [
+    { "action": "./", "accept": { "application/pdf": [".pdf"] } }
+  ]
+}

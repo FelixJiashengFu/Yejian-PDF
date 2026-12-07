@@ -5,9 +5,11 @@ members = [
     "crates/yejian-desktop",
     "crates/yejian-mcp",
 ]
+# The browser reader has its own workspace and lock file (see its Cargo.toml).
+exclude = ["crates/yejian-web"]
 
 [workspace.package]
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/FelixJiashengFu/Yejian-PDF"

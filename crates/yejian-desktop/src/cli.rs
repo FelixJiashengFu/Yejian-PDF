@@ -82,6 +82,7 @@ pub struct CliArgs {
     pub focus_timer: bool,
     pub window_size: Option<[f32; 2]>,
     pub qa_screenshot: Option<PathBuf>,
+    pub language: Option<crate::i18n::Lang>,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -217,6 +218,13 @@ impl CliArgs {
                 "--password" => {
                     out.password = Some(take_value(&raw, &mut i, "--password")?);
                 }
+                "--lang" | "--language" => {
+                    let v = take_value(&raw, &mut i, arg)?;
+                    out.language = Some(
+                        crate::i18n::Lang::parse(&v)
+                            .ok_or_else(|| format!("Invalid --lang {v:?}: expected zh or en"))?,
+                    );
+                }
                 "--window" => {
                     let v = take_value(&raw, &mut i, "--window")?;
                     out.window_size = Some(parse_window_size(&v)?);
@@ -280,6 +288,7 @@ OPTIONS:
     --ruler                       Enable Reading Focus Ruler
     --focus-timer                 Show Focus Timer & Session Stats HUD
     --password <PASS>             Password for encrypted PDF
+    --lang <zh|en>                Interface language (简体中文 or English)
     --window <WxH>                Initial window size in logical pixels (e.g. 1440x900)
     --qa-screenshot <PATH>        Render settled Retina frame to PNG and exit cleanly
     -h, --help                    Print help
@@ -346,6 +355,7 @@ fn merge_single_flag(dst: &mut CliArgs, src: CliArgs, flag: &str) {
         "--ruler" => dst.ruler = src.ruler,
         "--password" => dst.password = src.password,
         "--window" => dst.window_size = src.window_size,
+        "--lang" | "--language" => dst.language = src.language,
         "--qa-screenshot" => dst.qa_screenshot = src.qa_screenshot,
         _ => {}
     }

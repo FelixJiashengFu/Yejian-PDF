@@ -54,10 +54,13 @@ pub fn show_password_modal(
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(
-                                RichText::new("受密码保护的 PDF")
-                                    .size(15.0)
-                                    .strong()
-                                    .color(palette.text_primary),
+                                RichText::new(crate::i18n::tr(
+                                    "受密码保护的 PDF",
+                                    "Password-protected PDF",
+                                ))
+                                .size(15.0)
+                                .strong()
+                                .color(palette.text_primary),
                             );
                             let name = modal
                                 .path
@@ -65,9 +68,12 @@ pub fn show_password_modal(
                                 .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| modal.path.display().to_string());
                             ui.label(
-                                RichText::new(format!("请输入「{name}」的打开密码"))
-                                    .size(12.0)
-                                    .color(palette.text_secondary),
+                                RichText::new(crate::trf!(
+                                    "请输入「{name}」的打开密码",
+                                    "Enter the password for “{name}”"
+                                ))
+                                .size(12.0)
+                                .color(palette.text_secondary),
                             );
                         });
                     });
@@ -78,7 +84,7 @@ pub fn show_password_modal(
                             .password(true)
                             .desired_width(f32::INFINITY)
                             .margin(Margin::symmetric(12, 8))
-                            .hint_text("输入 PDF 密码..."),
+                            .hint_text(crate::i18n::tr("输入 PDF 密码...", "PDF password...")),
                     );
                     if modal.focus_requested {
                         resp.request_focus();
@@ -95,7 +101,13 @@ pub fn show_password_modal(
                         resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        if crate::glass_ui::button(ui, "解锁打开", true, palette).clicked()
+                        if crate::glass_ui::button(
+                            ui,
+                            crate::i18n::tr("解锁打开", "Unlock"),
+                            true,
+                            palette,
+                        )
+                        .clicked()
                             || submit_enter
                         {
                             action = Some(PasswordModalAction::Submit {
@@ -103,7 +115,14 @@ pub fn show_password_modal(
                                 password: modal.password_input.clone(),
                             });
                         }
-                        if crate::glass_ui::button(ui, "取消", false, palette).clicked() {
+                        if crate::glass_ui::button(
+                            ui,
+                            crate::i18n::tr("取消", "Cancel"),
+                            false,
+                            palette,
+                        )
+                        .clicked()
+                        {
                             action = Some(PasswordModalAction::Cancel);
                         }
                     });

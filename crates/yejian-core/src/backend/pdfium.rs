@@ -8,6 +8,7 @@
 //! - Line-ordered text extraction + exact char/word bounding boxes, image object boxes (>16px),
 //!   recursive outline tree, page links, rotation, and encrypted PDF detection (never bypassed).
 
+#[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -32,6 +33,7 @@ struct PdfiumRuntime {
 
 static PDFIUM_RUNTIME: OnceLock<std::result::Result<PdfiumRuntime, String>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn candidate_library_paths() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut direct_files: Vec<PathBuf> = Vec::new();
@@ -118,6 +120,14 @@ fn candidate_library_paths() -> Vec<PathBuf> {
     result
 }
 
+/// In the browser there is no PDFium dynamic library to load; the pure-Rust Hayro engine
+/// renders instead.
+#[cfg(target_arch = "wasm32")]
+fn init_pdfium_runtime() -> &'static std::result::Result<PdfiumRuntime, String> {
+    PDFIUM_RUNTIME.get_or_init(|| Err("PDFium is not available in the browser build".to_string()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn init_pdfium_runtime() -> &'static std::result::Result<PdfiumRuntime, String> {
     PDFIUM_RUNTIME.get_or_init(|| {
         let candidates = candidate_library_paths();

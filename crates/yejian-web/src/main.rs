@@ -1,0 +1,84 @@
+//! 页间 PDF in the browser.
+//!
+//! The same Rust engine and Liquid Glass interface as the desktop reader, compiled to
+//! WebAssembly so it runs in Safari on iPad (and any modern browser) with nothing to install.
+//! PDFs are opened from the Files app or by drag and drop, rendered on the device by the
+//! pure-Rust Hayro engine, and never uploaded anywhere.
+//!
+//! The interface modules are shared with `yejian-desktop` file for file.
+
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
+#[macro_use]
+#[path = "../../yejian-desktop/src/i18n.rs"]
+#[allow(dead_code)]
+mod i18n;
+#[path = "../../yejian-desktop/src/glass.rs"]
+#[allow(dead_code)]
+mod glass;
+#[path = "../../yejian-desktop/src/glass_ui.rs"]
+#[allow(dead_code)]
+mod glass_ui;
+#[path = "../../yejian-desktop/src/icons.rs"]
+#[allow(dead_code)]
+mod icons;
+#[path = "../../yejian-desktop/src/style.rs"]
+#[allow(dead_code)]
+mod style;
+
+mod app;
+mod platform;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> eframe::Result<()> {
+    let args = app::DevArgs::from_env();
+    let size = args.window.unwrap_or([1180.0, 820.0]);
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("页间 PDF — Web")
+            .with_inner_size(size),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "yejian-web",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::WebReaderApp::new(cc, args)))),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast as _;
+
+    eframe::WebLogger::init(log::LevelFilter::Warn).ok();
+    wasm_bindgen_futures::spawn_local(async {
+        let document = web_sys::window()
+            .and_then(|w| w.document())
+            .expect("no document");
+        let canvas = document
+            .get_element_by_id("yejian_canvas")
+            .expect("missing #yejian_canvas")
+            .dyn_into::<web_sys::HtmlCanvasElement>()
+            .expect("#yejian_canvas is not a canvas");
+        let result = eframe::WebRunner::new()
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| {
+                    Ok(Box::new(app::WebReaderApp::new(
+                        cc,
+                        app::DevArgs::default(),
+                    )))
+                }),
+            )
+            .await;
+        if let Some(loading) = document.get_element_by_id("yejian_loading") {
+            match result {
+                Ok(()) => loading.remove(),
+                Err(e) => loading.set_inner_html(&format!(
+                    "<p>页间 PDF 无法启动 · Could not start</p><pre>{e:?}</pre>"
+                )),
+            }
+        }
+    });
+}

@@ -1,0 +1,144 @@
+//! Interface language (简体中文 / English).
+//!
+//! The language is a process-wide setting read on every frame, so a switch in the appearance
+//! panel takes effect on the next repaint without threading a parameter through every panel.
+//! Strings stay next to the code that shows them: `tr("中文", "English")` for plain text and
+//! `trf!("第 {} 页", "Page {}", n)` for formatted text.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use yejian_core::{BACKGROUNDS, PAPER_INKS};
+
+/// Interface language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Lang {
+    /// Stable id stored in `reading-memory.json`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Zh => "zh",
+            Self::En => "en",
+        }
+    }
+
+    pub fn parse(input: &str) -> Option<Self> {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "zh" | "zh-cn" | "zh-hans" | "cn" | "chinese" | "中文" => Some(Self::Zh),
+            "en" | "en-us" | "en-gb" | "english" => Some(Self::En),
+            _ => None,
+        }
+    }
+
+    /// Best guess from the operating system's locale, used on first launch only.
+    pub fn from_system() -> Self {
+        let locale = std::env::var("YEJIAN_LANG")
+            .ok()
+            .or_else(|| std::env::var("LANG").ok())
+            .unwrap_or_default();
+        if locale.is_empty() {
+            return Self::Zh;
+        }
+        Self::parse(&locale)
+            .or_else(|| {
+                let lower = locale.to_ascii_lowercase();
+                if lower.starts_with("en") {
+                    Some(Self::En)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(Self::Zh)
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_lang(lang: Lang) {
+    CURRENT.store(lang as u8, Ordering::Relaxed);
+}
+
+pub fn lang() -> Lang {
+    if CURRENT.load(Ordering::Relaxed) == Lang::En as u8 {
+        Lang::En
+    } else {
+        Lang::Zh
+    }
+}
+
+#[inline]
+pub fn is_en() -> bool {
+    lang() == Lang::En
+}
+
+/// Pick the string for the current interface language.
+#[inline]
+pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
+    if is_en() { en } else { zh }
+}
+
+/// `format!` in the current interface language.
+#[macro_export]
+macro_rules! trf {
+    ($zh:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::i18n::is_en() {
+            format!($en $(, $arg)*)
+        } else {
+            format!($zh $(, $arg)*)
+        }
+    };
+}
+
+/// Localized name of a background preset, by id.
+pub fn background_name(id: &str, zh: &str) -> String {
+    if is_en()
+        && let Some(p) = BACKGROUNDS.iter().find(|b| b.id == id)
+    {
+        return p.name_en.to_string();
+    }
+    zh.to_string()
+}
+
+/// Localized name of a paper-ink preset, by id.
+pub fn paper_ink_name(id: &str, zh: &str) -> String {
+    if is_en() {
+        if let Some(p) = PAPER_INKS.iter().find(|p| p.id == id) {
+            return p.name_en.to_string();
+        }
+        if id == "custom" {
+            return "Custom".to_string();
+        }
+    }
+    zh.to_string()
+}
+
+/// Localized label of a highlight color.
+pub fn highlight_label(color: yejian_core::HighlightColor) -> &'static str {
+    if is_en() {
+        color.label_en()
+    } else {
+        color.label_zh()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_switch() {
+        assert_eq!(Lang::parse("EN"), Some(Lang::En));
+        assert_eq!(Lang::parse("zh-Hans"), Some(Lang::Zh));
+        assert_eq!(Lang::parse("fr"), None);
+        set_lang(Lang::En);
+        assert_eq!(tr("页", "Page"), "Page");
+        assert_eq!(trf!("第 {} 页", "Page {}", 3), "Page 3");
+        set_lang(Lang::Zh);
+        assert_eq!(tr("页", "Page"), "页");
+        assert_eq!(background_name("sea_salt", "海盐"), "海盐");
+    }
+}
