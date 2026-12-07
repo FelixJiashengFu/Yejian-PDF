@@ -8,7 +8,7 @@
 
 Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-mac-arm64.zip)
 
 [安装与构建](docs/INSTALL.zh-CN.md) · [阅读功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md)
 
@@ -59,8 +59,6 @@ Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS · 文件只
 - **光**：边缘一圈菲涅尔亮带和顶部反光；轮廓线从左上方受光，背光一侧保留 0.6 的亮度。
 - **手感**：按钮悬停时像水滴一样轻轻晃动，按下会收缩，并从按压的位置亮起；分段控件的选中镜片顺着弹簧滑到新选项。弹簧参数沿用原库。
 - **不留硬边**：页面滚到工具条下方时融进背景，玻璃的阴影可以落在纸页上。
-
-截图为当前源码的界面。2.0.0 安装包仍是上一版界面，想先体验可以从源码构建。
 
 MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套玻璃。在 Chromium 内核的宿主里，每块玻璃还会按自身尺寸生成位移贴图，弯折背后的画面；其他浏览器退回普通磨砂。
 

@@ -2,7 +2,7 @@
   "name": "yejian-pdf",
   "displayName": "Yejian PDF · 页间 PDF",
   "description": "Single-binary Rust HiDPI PDF reader & MCP toolkit with 24 backgrounds, 15 paper-ink themes, Smart Image Preservation, TOC outline, regex search, bookmarks/highlights/notes, PDF split/merge/extract, and reading memory in Antigravity's sidebar and side pane.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Jiasheng Fu",
