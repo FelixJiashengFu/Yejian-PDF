@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 
@@ -98,6 +99,16 @@ def package_windows(build, pdfium, package):
         assert_windows_x64(source)
         shutil.copy2(source, package)
     return package / "yejian-pdf.exe", package / "yejian-pdf-mcp.exe"
+
+
+def write_windows_zip(package, archive_path):
+    # Some upstream archives use the Unix epoch for their file timestamps.
+    with zipfile.ZipFile(
+        archive_path, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False,
+    ) as archive:
+        for path in sorted(package.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(package.parent).as_posix())
 
 
 def make_mac_icon(scratch, resources):
@@ -200,10 +211,11 @@ def main():
         shutil.copy2(ROOT / "LICENSE", package)
         revision = output("git", "rev-parse", "HEAD", cwd=ROOT).strip()
         (package / "BUILD.txt").write_text(f"{package_name}\nGit commit {revision}\n", encoding="utf-8")
+        archive = destination / f"{package_name}.zip"
         if args.platform == "win-x64":
-            shutil.make_archive(str(destination / package_name), "zip", scratch, package_name)
+            write_windows_zip(package, archive)
         else:
-            run("ditto", "-c", "-k", "--norsrc", "--keepParent", package, destination / f"{package_name}.zip")
+            run("ditto", "-c", "-k", "--norsrc", "--keepParent", package, archive)
 
 
 if __name__ == "__main__":
