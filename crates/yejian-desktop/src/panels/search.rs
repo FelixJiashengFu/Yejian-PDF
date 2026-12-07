@@ -1,13 +1,12 @@
 //! Floating Full-Text Search Bar (`Ctrl/Cmd+F`) with literal/case-sensitive/regex toggles,
 //! match counter, next/prev navigation (`Enter`/`Shift+Enter`), and clickable snippets.
 
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2,
-};
+use eframe::egui::{self, Align2, CornerRadius, Margin, RichText, Sense, Vec2, pos2, vec2};
 
+use crate::glass_ui;
 use crate::icons::{IconKind, paint_icon};
 use crate::state::SearchState;
-use crate::style::{YejianPalette, floating_card_frame};
+use crate::style::{YejianPalette, floating_glass};
 
 #[derive(Debug, Clone)]
 pub enum SearchAction {
@@ -32,9 +31,9 @@ pub fn show_floating_search_bar(
     }
 
     let screen = ctx.content_rect();
-    let bar_w = 430.0f32.min((screen.width() - right_panel_width - 32.0).max(280.0));
+    let bar_w = 460.0f32.min((screen.width() - right_panel_width - 40.0).max(300.0));
     let pos = pos2(
-        (screen.right() - right_panel_width - bar_w - 18.0).max(16.0),
+        (screen.right() - right_panel_width - bar_w - 24.0).max(16.0),
         top_offset + 12.0,
     );
 
@@ -42,14 +41,14 @@ pub fn show_floating_search_bar(
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            floating_card_frame(palette, 12, Margin::symmetric(12, 8)).show(ui, |ui| {
+            floating_glass(ui, palette, 22.0, Margin::symmetric(14, 8), |ui| {
                 ui.set_width(bar_w - 24.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let (sr, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                     paint_icon(ui.painter(), sr, IconKind::Search, palette.text_secondary);
 
-                    let input_w = (bar_w - 246.0).max(110.0);
+                    let input_w = (bar_w - 300.0).max(110.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut search.query)
                             .desired_width(input_w)
@@ -117,67 +116,57 @@ pub fn show_floating_search_bar(
                     }
 
                     // Prev / Next buttons
-                    let (pr, presp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                    if presp.hovered() {
-                        ui.painter()
-                            .rect_filled(pr, CornerRadius::same(5), palette.card_hover);
-                    }
-                    paint_icon(
-                        ui.painter(),
-                        pr.shrink(4.0),
+                    if glass_ui::icon_button(
+                        ui,
                         IconKind::ChevronLeft,
-                        palette.text_primary,
-                    );
-                    if presp.on_hover_text("上一处 (Shift+Enter)").clicked() {
+                        "上一处 (Shift+Enter)",
+                        false,
+                        palette,
+                        26.0,
+                    )
+                    .clicked()
+                    {
                         actions.push(SearchAction::PrevHit);
                     }
-
-                    let (nr, nresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                    if nresp.hovered() {
-                        ui.painter()
-                            .rect_filled(nr, CornerRadius::same(5), palette.card_hover);
-                    }
-                    paint_icon(
-                        ui.painter(),
-                        nr.shrink(4.0),
+                    if glass_ui::icon_button(
+                        ui,
                         IconKind::ChevronRight,
-                        palette.text_primary,
-                    );
-                    if nresp.on_hover_text("下一处 (Enter)").clicked() {
+                        "下一处 (Enter)",
+                        false,
+                        palette,
+                        26.0,
+                    )
+                    .clicked()
+                    {
                         actions.push(SearchAction::NextHit);
                     }
 
                     // Toggle snippet list
-                    if !search.flat_hits.is_empty() {
-                        let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                        if lresp.hovered() || search.show_snippets {
-                            ui.painter()
-                                .rect_filled(lr, CornerRadius::same(5), palette.card_hover);
-                        }
-                        paint_icon(
-                            ui.painter(),
-                            lr.shrink(4.0),
+                    if !search.flat_hits.is_empty()
+                        && glass_ui::icon_button(
+                            ui,
                             IconKind::ChevronDown,
-                            palette.text_secondary,
-                        );
-                        if lresp.on_hover_text("展开/收起匹配列表").clicked() {
-                            search.show_snippets = !search.show_snippets;
-                        }
+                            "展开/收起匹配列表",
+                            search.show_snippets,
+                            palette,
+                            26.0,
+                        )
+                        .clicked()
+                    {
+                        search.show_snippets = !search.show_snippets;
                     }
 
                     // Close search
-                    let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                    if cresp.hovered() {
-                        ui.painter()
-                            .rect_filled(cr, CornerRadius::same(5), palette.card_hover);
-                    }
-                    paint_icon(
-                        ui.painter(),
-                        cr.shrink(4.5),
+                    if glass_ui::icon_button(
+                        ui,
                         IconKind::Close,
-                        palette.text_secondary,
-                    );
-                    if cresp.on_hover_text("关闭搜索 (Esc)").clicked() {
+                        "关闭搜索 (Esc)",
+                        false,
+                        palette,
+                        26.0,
+                    )
+                    .clicked()
+                    {
                         actions.push(SearchAction::Close);
                     }
                 });
@@ -190,9 +179,7 @@ pub fn show_floating_search_bar(
                 // Expandable clickable snippet results
                 if search.show_snippets && !search.flat_hits.is_empty() {
                     ui.add_space(6.0);
-                    let sep = ui.allocate_space(vec2(ui.available_width(), 1.0)).1;
-                    ui.painter()
-                        .rect_filled(sep, CornerRadius::ZERO, palette.divider);
+                    glass_ui::hdivider(ui, palette);
                     ui.add_space(4.0);
 
                     egui::ScrollArea::vertical()
@@ -206,15 +193,17 @@ pub fn show_floating_search_bar(
                                     Sense::click(),
                                 );
                                 if active {
-                                    ui.painter().rect_filled(
-                                        r,
-                                        CornerRadius::same(6),
-                                        palette.card_active,
+                                    ui.painter().add(
+                                        palette
+                                            .glass(crate::glass::Surface::Lens)
+                                            .radius(14.0)
+                                            .elevation(0.5)
+                                            .shape(ui.ctx(), r),
                                     );
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(
                                         r,
-                                        CornerRadius::same(6),
+                                        CornerRadius::same(14),
                                         palette.card_hover,
                                     );
                                 }
@@ -259,22 +248,5 @@ fn toggle_chip(
     tooltip: &str,
     palette: &YejianPalette,
 ) -> egui::Response {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .size(11.0)
-            .monospace()
-            .color(if active {
-                palette.accent_pill_fg
-            } else {
-                palette.text_secondary
-            }),
-    )
-    .fill(if active {
-        palette.accent_pill_bg
-    } else {
-        Color32::TRANSPARENT
-    })
-    .stroke(Stroke::new(1.0, palette.border_subtle))
-    .corner_radius(CornerRadius::same(5));
-    ui.add_sized(vec2(26.0, 22.0), btn).on_hover_text(tooltip)
+    glass_ui::chip(ui, None, label, active, palette, 24.0).on_hover_text(tooltip)
 }

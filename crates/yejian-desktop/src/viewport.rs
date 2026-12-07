@@ -22,9 +22,9 @@ use crate::cache::{
     snap_texture_rect_1to1, snap_tile_rect_1to1, theme_signature,
 };
 use crate::cli::LayoutMode;
-use crate::icons::{IconKind, paint_icon};
+use crate::glass_ui;
 use crate::state::{DocumentTab, PointerTool, TextSelection, ZoomMode};
-use crate::style::{YejianPalette, floating_card_frame, hex_to_color32};
+use crate::style::{YejianPalette, floating_glass, hex_to_color32};
 use crate::worker::{JobPriority, RenderWorkerPool};
 
 /// Natural logical width scale factor at 100% zoom (`1.25 * 595pt = 744 logical px = 1488 Retina px`).
@@ -144,24 +144,6 @@ pub fn compute_logical_page_width(
     (logical_w.max(160.0), effective_pct)
 }
 
-/// Paint the reading background (procedural 24-preset or custom blurred image) behind `rect`.
-pub fn paint_scene_background(
-    painter: &egui::Painter,
-    rect: Rect,
-    bg_texture: Option<&TextureHandle>,
-    fallback_color: Color32,
-) {
-    painter.rect_filled(rect, CornerRadius::ZERO, fallback_color);
-    if let Some(tex) = bg_texture {
-        painter.image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
-    }
-}
-
 /// Render the active PDF reading canvas and return any user actions triggered this frame.
 pub fn show_pdf_viewport(
     ui: &mut Ui,
@@ -173,13 +155,9 @@ pub fn show_pdf_viewport(
     let ppp = ui.ctx().pixels_per_point();
     let theme_sig = theme_signature(res.theme_opts);
 
-    // 1. Paint crisp scene backdrop filling the entire central canvas
-    paint_scene_background(
-        ui.painter(),
-        viewport_rect,
-        res.bg_texture,
-        res.bg_fallback_color,
-    );
+    // 1. The scene backdrop is painted once across the whole window by the app, so glass
+    //    shadows that spill onto the canvas stay visible.
+    let _ = (res.bg_texture, res.bg_fallback_color);
 
     // 2. Ctrl/Cmd + Wheel smooth zoom over viewport
     let pointer_in_viewport = ui
@@ -586,9 +564,26 @@ fn draw_single_page_with_overlays(
         tab.tiled_mode_active = metrics.needs_tiling;
     }
 
-    // Soft elevated book drop-shadow behind page
-    let shadow_rect = page_rect.expand2(vec2(5.0, 5.0)).translate(vec2(0.0, 4.0));
-    painter.rect_filled(shadow_rect, CornerRadius::same(4), res.palette.page_shadow);
+    // Soft elevated book drop-shadow behind page: a wide ambient shadow plus a contact shadow.
+    let shade = res.palette.page_shadow.a() as f32 / 255.0;
+    painter.add(
+        egui::Shadow {
+            offset: [0, 12],
+            blur: 34,
+            spread: 0,
+            color: Color32::from_black_alpha((shade * 0.9 * 255.0) as u8),
+        }
+        .as_shape(page_rect, CornerRadius::same(2)),
+    );
+    painter.add(
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 4,
+            spread: 0,
+            color: Color32::from_black_alpha((shade * 0.8 * 255.0) as u8),
+        }
+        .as_shape(page_rect, CornerRadius::same(2)),
+    );
 
     // Paper placeholder matching active theme paper color so zero white flash in dark mode
     let paper_c = res.theme_opts.paper_ink.paper.rgb;
@@ -1138,14 +1133,14 @@ fn render_selection_toolbar(
         .fixed_pos(area_pos)
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
-            floating_card_frame(palette, 18, egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+            floating_glass(ui, palette, 22.0, egui::Margin::symmetric(8, 5), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if ui.small_button("复制").clicked() {
+                    if glass_ui::chip(ui, None, "复制", false, palette, 28.0).clicked() {
                         actions.push(ViewportAction::CopyText(sel.quote.clone()));
                         tab.selection = None;
                     }
-                    ui.separator();
+                    glass_ui::vdivider(ui, palette, 16.0);
                     for color in [
                         HighlightColor::Yellow,
                         HighlightColor::Green,
@@ -1155,15 +1150,23 @@ fn render_selection_toolbar(
                         HighlightColor::Orange,
                     ] {
                         let c = hex_to_color32(color.hex());
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                        ui.painter().circle_filled(r.center(), 6.5, c);
-                        if resp.hovered() {
-                            ui.painter().circle_stroke(
-                                r.center(),
-                                8.0,
-                                Stroke::new(1.5, palette.text_primary),
-                            );
-                        }
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                        let grow = crate::glass::spring(
+                            ui.ctx(),
+                            resp.id.with("dot"),
+                            if resp.hovered() { 1.0 } else { 0.0 },
+                            crate::glass::springs::HOVER_Y,
+                        );
+                        let dot =
+                            Rect::from_center_size(r.center(), Vec2::splat(15.0 + 4.0 * grow));
+                        ui.painter().add(
+                            palette
+                                .glass(crate::glass::Surface::Lens)
+                                .radius(dot.height() * 0.5)
+                                .tint(c)
+                                .elevation(0.5 + 0.4 * grow)
+                                .shape(ui.ctx(), dot),
+                        );
                         if resp
                             .on_hover_text(format!("高亮：{}", color.label_zh()))
                             .clicked()
@@ -1178,22 +1181,15 @@ fn render_selection_toolbar(
                             tab.selection = None;
                         }
                     }
-                    ui.separator();
-                    if ui.small_button("记笔记").clicked() {
+                    glass_ui::vdivider(ui, palette, 16.0);
+                    if glass_ui::chip(ui, None, "记笔记", false, palette, 28.0).clicked() {
                         actions.push(ViewportAction::StartNoteForQuote {
                             page: sel.page,
                             quote: sel.quote.clone(),
                         });
                         tab.selection = None;
                     }
-                    let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-                    paint_icon(
-                        ui.painter(),
-                        cr.shrink(4.0),
-                        IconKind::Close,
-                        palette.text_muted,
-                    );
-                    if cresp.clicked() {
+                    if glass_ui::close_button(ui, "取消选择 (Esc)", palette).clicked() {
                         tab.selection = None;
                     }
                 });

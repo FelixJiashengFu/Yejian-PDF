@@ -4,6 +4,8 @@
 mod app;
 mod cache;
 mod cli;
+mod glass;
+mod glass_ui;
 mod icons;
 mod panels;
 mod state;

@@ -3,14 +3,14 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, StrokeKind, TextureHandle, Ui,
-    Vec2, vec2,
+    self, Color32, CornerRadius, Margin, RichText, Sense, TextureHandle, Ui, Vec2, vec2,
 };
 use yejian_core::{BookReadingStats, DocumentMemory};
 
-use crate::icons::draw_yejian_seal;
-use crate::style::{YEJIAN_SEAL_BG, YejianPalette};
-use crate::viewport::paint_scene_background;
+use crate::glass::Surface;
+use crate::glass_ui;
+use crate::icons::{IconKind, draw_yejian_seal};
+use crate::style::YejianPalette;
 
 #[derive(Debug, Clone)]
 pub enum WelcomeAction {
@@ -31,7 +31,8 @@ pub fn show_welcome_shelf(
 ) -> Vec<WelcomeAction> {
     let mut actions = Vec::new();
     let full_rect = ui.available_rect_before_wrap();
-    paint_scene_background(ui.painter(), full_rect, bg_texture, bg_fallback_color);
+    // The window-wide backdrop is already painted behind the shelf.
+    let _ = (bg_texture, bg_fallback_color);
 
     egui::ScrollArea::vertical()
         .id_salt("yejian_welcome_scroll")
@@ -41,11 +42,23 @@ pub fn show_welcome_shelf(
             ui.vertical_centered(|ui| {
                 ui.add_space(((full_rect.height() - 480.0) * 0.25).clamp(28.0, 92.0));
 
+                // Hero: a frosted glass card holding the seal, title and primary actions.
+                let hero_w = 460.0f32.min(content_w);
+                let pad_x = ((ui.available_width() - hero_w) * 0.5).max(0.0);
+                ui.horizontal(|ui| {
+                ui.add_space(pad_x);
+                glass_ui::card(
+                    ui,
+                    palette.glass(Surface::Panel).radius(30.0),
+                    Margin::symmetric(28, 26),
+                    |ui| {
+                ui.set_width(hero_w - 56.0);
+                ui.vertical_centered(|ui| {
                 // Iconic vermilion seal
-                let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
+                let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
                 draw_yejian_seal(ui.painter(), seal_rect);
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
                 ui.label(
                     RichText::new("页间 · 静心阅读")
                         .size(26.0)
@@ -62,37 +75,29 @@ pub fn show_welcome_shelf(
                 ui.add_space(22.0);
                 // Primary action buttons
                 ui.horizontal(|ui| {
-                    let row_w = 340.0;
+                    let row_w = 300.0;
                     let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
                     ui.add_space(pad);
-                    let open_btn = egui::Button::new(
-                        RichText::new("打开本地 PDF (⌘O)")
-                            .size(13.5)
-                            .color(palette.accent_pill_fg),
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if glass_ui::chip(
+                        ui,
+                        Some(IconKind::OpenFolder),
+                        "打开本地 PDF",
+                        true,
+                        palette,
+                        40.0,
                     )
-                    .fill(palette.accent_pill_bg)
-                    .corner_radius(CornerRadius::same(18))
-                    .min_size(vec2(170.0, 38.0));
-                    if ui.add(open_btn).clicked() {
+                    .on_hover_text("⌘O / Ctrl+O")
+                    .clicked()
+                    {
                         actions.push(WelcomeAction::OpenFileDialog);
                     }
-
-                    ui.add_space(10.0);
-                    let sample_btn = egui::Button::new(
-                        RichText::new("打开示例文档")
-                            .size(13.5)
-                            .color(palette.text_primary),
-                    )
-                    .fill(palette.pill_bg)
-                    .stroke(Stroke::new(1.0, palette.border_subtle))
-                    .corner_radius(CornerRadius::same(18))
-                    .min_size(vec2(146.0, 38.0));
-                    if ui.add(sample_btn).clicked() {
+                    if glass_ui::chip(ui, None, "打开示例文档", false, palette, 40.0).clicked() {
                         actions.push(WelcomeAction::OpenSample);
                     }
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 ui.label(
                     RichText::new(format!(
                         "或将任意 PDF 文件直接拖入窗口 · 当前渲染引擎：{backend_name}"
@@ -100,6 +105,10 @@ pub fn show_welcome_shelf(
                     .size(11.5)
                     .color(palette.text_muted),
                 );
+                });
+                    },
+                );
+                });
 
                 ui.add_space(30.0);
 
@@ -131,13 +140,11 @@ pub fn show_welcome_shelf(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for item in chunk {
-                                    let frame = egui::Frame::new()
-                                        .fill(palette.pill_bg)
-                                        .stroke(Stroke::new(1.0, palette.border_subtle))
-                                        .corner_radius(CornerRadius::same(12))
-                                        .inner_margin(Margin::same(12));
-                                    let resp = frame
-                                        .show(ui, |ui| {
+                                    let resp = glass_ui::card(
+                                        ui,
+                                        palette.glass(Surface::Float).radius(18.0).frost(true),
+                                        Margin::same(14),
+                                        |ui| {
                                             ui.set_width(card_w - 24.0);
                                             ui.vertical(|ui| {
                                                 ui.label(
@@ -173,19 +180,15 @@ pub fn show_welcome_shelf(
                                                 ui.painter().rect_filled(
                                                     fill_r,
                                                     CornerRadius::same(2),
-                                                    YEJIAN_SEAL_BG,
+                                                    palette.accent,
                                                 );
                                             });
-                                        })
-                                        .response
-                                        .interact(Sense::click());
+                                        },
+                                    )
+                                    .response
+                                    .interact(Sense::click());
                                     if resp.hovered() {
-                                        ui.painter().rect_stroke(
-                                            resp.rect,
-                                            CornerRadius::same(12),
-                                            Stroke::new(1.3, palette.border_strong),
-                                            StrokeKind::Inside,
-                                        );
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
                                     if resp
                                         .on_hover_text(item.path.display().to_string())

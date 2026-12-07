@@ -9,7 +9,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Color32, ColorImage, CornerRadius, Margin, Stroke, TextureHandle, TextureOptions,
+    self, Color32, ColorImage, CornerRadius, Margin, TextureHandle, TextureOptions,
 };
 use image::RgbaImage;
 use yejian_core::{
@@ -52,6 +52,7 @@ use crate::viewport::{
     ViewportAction, ViewportResources, compute_logical_page_width, show_pdf_viewport,
 };
 use crate::worker::{BackgroundRenderSpec, RenderWorkerPool, ToolkitOutcome, WorkerEvent};
+use crate::{glass, glass_ui};
 
 /// Embedded Yejian PDF built-in sample document (always works offline).
 pub const SAMPLE_PDF_BYTES: &[u8] = include_bytes!("../../../mcp/assets/sample-yejian.pdf");
@@ -110,6 +111,8 @@ pub struct YejianDesktopApp {
     thumb_cache: LruCache<ThumbCacheKey, CachedTexture>,
     bg_cache_key: Option<BackgroundCacheKey>,
     bg_texture: Option<TextureHandle>,
+    /// Blurred, saturated copy of the backdrop that glass surfaces sample.
+    bg_frost_texture: Option<TextureHandle>,
     bg_swatches: SwatchTextureMap,
     swatches_queued: bool,
 
@@ -295,6 +298,7 @@ impl YejianDesktopApp {
             thumb_cache: LruCache::new(120),
             bg_cache_key: None,
             bg_texture: None,
+            bg_frost_texture: None,
             bg_swatches: HashMap::new(),
             swatches_queued: false,
             worker,
@@ -315,7 +319,7 @@ impl YejianDesktopApp {
         // Open initial document from CLI (or built-in sample if --sample or --qa-screenshot without path)
         if let Some(pdf_path) = cli.pdf_path.clone() {
             app.open_pdf_path(&pdf_path, cli.password.as_deref(), true);
-        } else if cli.use_sample || qa_mode {
+        } else if cli.use_sample || (qa_mode && std::env::var_os("YEJIAN_QA_WELCOME").is_none()) {
             app.open_sample_pdf();
         }
 
@@ -671,6 +675,7 @@ impl YejianDesktopApp {
     fn ensure_background_texture(&mut self, viewport_size: egui::Vec2, ppp: f32) {
         if self.appearance.custom_bg_image.is_none() && self.appearance.background_id.is_none() {
             self.bg_texture = None;
+            self.bg_frost_texture = None;
             self.bg_cache_key = None;
             return;
         }
@@ -927,8 +932,15 @@ impl YejianDesktopApp {
                         &image,
                         TextureOptions::LINEAR,
                     );
+                    let frost = upload_rgba_texture(
+                        ctx,
+                        format!("bg_frost_{}x{}", key.width, key.height),
+                        &crate::cache::make_frost_backdrop(&image),
+                        TextureOptions::LINEAR,
+                    );
                     self.bg_cache_key = Some(key);
                     self.bg_texture = Some(tex);
+                    self.bg_frost_texture = Some(frost);
                 }
                 WorkerEvent::BgSwatchReady { preset_id, image } => {
                     let tex = upload_rgba_texture(
@@ -1666,53 +1678,69 @@ impl eframe::App for YejianDesktopApp {
             self.ensure_bg_swatches_queued();
         }
 
-        let pointer_near_top = ctx.pointer_hover_pos().is_some_and(|p| p.y <= 46.0);
+        // Scene backdrop across the whole window: every glass surface floats over it.
+        let screen = ctx.content_rect();
+        let bg_fallback = self
+            .appearance
+            .active_preset()
+            .map(|p| hex_to_color32(p.base_color))
+            .unwrap_or(if palette.is_dark {
+                Color32::from_rgb(18, 20, 26)
+            } else {
+                Color32::from_rgb(238, 236, 232)
+            });
+        self.ensure_background_texture(screen.size(), ppp);
+        ui.painter()
+            .rect_filled(screen, CornerRadius::ZERO, bg_fallback);
+        if let Some(tex) = &self.bg_texture {
+            ui.painter().image(
+                tex.id(),
+                screen,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        glass::set_backdrop(
+            &ctx,
+            match (&self.bg_texture, &self.bg_frost_texture) {
+                (Some(_), Some(frost)) => Some(glass::Backdrop {
+                    frost: frost.id(),
+                    screen,
+                }),
+                _ => None,
+            },
+        );
+
+        let pointer_near_top = ctx
+            .pointer_hover_pos()
+            .is_some_and(|p| p.y <= TOP_BAR_HEIGHT);
         let show_top = !self.fullscreen || pointer_near_top;
-        let top_bar_h = if show_top { 46.0 } else { 0.0 };
+        let top_bar_h = if show_top { TOP_BAR_HEIGHT } else { 0.0 };
 
         if show_top {
-            let top_frame = egui::Frame::new()
-                .fill(palette.chrome_bg)
-                .inner_margin(Margin::symmetric(14, 4))
-                .stroke(Stroke::new(1.0, palette.divider));
-            let search_open = self
-                .tabs
-                .get(self.active_tab)
-                .is_some_and(|t| t.search.open);
-            let mut chrome_actions = Vec::new();
+            // Reserve the strip; the capsules themselves are drawn later as an overlay so their
+            // shadows fall over the reading canvas instead of being cut at the strip.
             egui::Panel::top("yejian_top_bar")
-                .frame(top_frame)
-                .show(ui, |ui| {
-                    chrome_actions = show_top_bar(
-                        ui,
-                        &self.tabs,
-                        self.active_tab,
-                        self.sidebar_open,
-                        self.appearance_open,
-                        search_open,
-                        self.focus_ruler_enabled,
-                        self.focus_timer.visible,
-                        self.toolkit_modal.open,
-                        self.fullscreen,
-                        &palette,
-                    );
-                });
-            self.apply_chrome_actions(&ctx, chrome_actions);
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .resizable(false)
+                .exact_size(TOP_BAR_HEIGHT)
+                .show(ui, |_ui| {});
         }
 
+        let top_gap: i8 = if show_top { 2 } else { 10 };
         if self.sidebar_open && !self.tabs.is_empty() {
-            let left_frame = egui::Frame::new()
-                .fill(palette.panel_bg)
-                .inner_margin(Margin::symmetric(10, 6))
-                .stroke(Stroke::new(1.0, palette.divider));
+            let left_frame = egui::Frame::new().inner_margin(panel_margin(true, top_gap));
             let theme_opts = self.appearance.theme_render_options();
             let mut sidebar_actions = Vec::new();
             egui::Panel::left("yejian_left_sidebar")
                 .frame(left_frame)
-                .default_size(258.0)
-                .min_size(220.0)
-                .max_size(340.0)
+                .show_separator_line(false)
+                .default_size(276.0)
+                .min_size(236.0)
+                .max_size(360.0)
                 .show(ui, |ui| {
+                    paint_panel_glass(ui, &palette);
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         sidebar_actions = show_sidebar_drawer(
                             ui,
@@ -1731,10 +1759,7 @@ impl eframe::App for YejianDesktopApp {
 
         let mut right_panel_width = 0.0f32;
         if self.appearance_open {
-            let right_frame = egui::Frame::new()
-                .fill(palette.panel_bg)
-                .inner_margin(Margin::symmetric(14, 8))
-                .stroke(Stroke::new(1.0, palette.divider));
+            let right_frame = egui::Frame::new().inner_margin(panel_margin(false, top_gap));
             let backend_name = self.engine.backend_name();
             let (tiled_active, phys_px) = self
                 .tabs
@@ -1744,10 +1769,12 @@ impl eframe::App for YejianDesktopApp {
             let mut app_actions = Vec::new();
             let resp = egui::Panel::right("yejian_appearance_drawer")
                 .frame(right_frame)
-                .default_size(316.0)
-                .min_size(288.0)
-                .max_size(370.0)
+                .show_separator_line(false)
+                .default_size(336.0)
+                .min_size(304.0)
+                .max_size(392.0)
                 .show(ui, |ui| {
+                    paint_panel_glass(ui, &palette);
                     app_actions = show_appearance_drawer(
                         ui,
                         &mut self.appearance,
@@ -1765,20 +1792,8 @@ impl eframe::App for YejianDesktopApp {
             self.apply_appearance_actions(app_actions);
         }
 
-        let bg_fallback = self
-            .appearance
-            .active_preset()
-            .map(|p| hex_to_color32(p.base_color))
-            .unwrap_or(if palette.is_dark {
-                Color32::from_rgb(18, 21, 27)
-            } else {
-                Color32::from_rgb(243, 239, 230)
-            });
-
         let mut central_viewport_rect = ctx.content_rect();
-        let central_frame = egui::Frame::new()
-            .fill(bg_fallback)
-            .inner_margin(Margin::ZERO);
+        let central_frame = egui::Frame::new().inner_margin(Margin::ZERO);
         let mut vp_actions = Vec::new();
         let mut welcome_actions = Vec::new();
 
@@ -1786,7 +1801,6 @@ impl eframe::App for YejianDesktopApp {
             .frame(central_frame)
             .show(ui, |ui| {
                 central_viewport_rect = ui.available_rect_before_wrap();
-                self.ensure_background_texture(central_viewport_rect.size(), ppp);
 
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     let theme_opts = self.appearance.theme_render_options();
@@ -1815,6 +1829,53 @@ impl eframe::App for YejianDesktopApp {
                     );
                 }
             });
+
+        if !self.tabs.is_empty() {
+            paint_scroll_edge_fades(
+                &ctx,
+                central_viewport_rect,
+                self.bg_texture.as_ref(),
+                bg_fallback,
+            );
+        }
+
+        if show_top {
+            let search_open = self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|t| t.search.open);
+            let mut chrome_actions = Vec::new();
+            egui::Area::new(egui::Id::unique("yejian_top_bar_overlay"))
+                .fixed_pos(screen.min)
+                .order(egui::Order::Middle)
+                .show(&ctx, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin {
+                            left: 12,
+                            right: 12,
+                            top: 8,
+                            bottom: 6,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(screen.width() - 24.0);
+                            ui.set_height(TOP_BAR_HEIGHT - 14.0);
+                            chrome_actions = show_top_bar(
+                                ui,
+                                &self.tabs,
+                                self.active_tab,
+                                self.sidebar_open,
+                                self.appearance_open,
+                                search_open,
+                                self.focus_ruler_enabled,
+                                self.focus_timer.visible,
+                                self.toolkit_modal.open,
+                                self.fullscreen,
+                                &palette,
+                            );
+                        });
+                });
+            self.apply_chrome_actions(&ctx, chrome_actions);
+        }
 
         self.apply_viewport_actions(&ctx, vp_actions);
         for wa in welcome_actions {
@@ -1949,4 +2010,83 @@ fn upload_rgba_texture(
     let size = [img.width() as usize, img.height() as usize];
     let color_image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
     ctx.load_texture(name, color_image, options)
+}
+
+/// Height of the transparent toolbar strip holding the glass capsules.
+pub const TOP_BAR_HEIGHT: f32 = 52.0;
+
+/// Inner margin of a side panel: the gap around its glass card plus the card's padding.
+fn panel_margin(left_side: bool, top_gap: i8) -> Margin {
+    let (outer, inner, pad) = (10i8, 4i8, 12i8);
+    Margin {
+        left: if left_side { outer } else { inner } + pad,
+        right: if left_side { inner } else { outer } + pad,
+        top: top_gap + pad,
+        bottom: outer + pad,
+    }
+}
+
+/// Lay a frosted resting glass card under a side panel's content.
+fn paint_panel_glass(ui: &egui::Ui, palette: &YejianPalette) {
+    let pad = 12.0;
+    let card = ui.max_rect().expand(pad);
+    glass_ui::paint_resting_glass(ui, palette.glass(glass::Surface::Panel), card);
+}
+
+/// Pages dissolve into the backdrop where the viewport clips them (a scroll edge effect),
+/// so no hard cut shows between the glass toolbar and the reading canvas.
+fn paint_scroll_edge_fades(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    bg_texture: Option<&TextureHandle>,
+    fallback: Color32,
+) {
+    // Painted on the background layer after the central panel, so above the pages and
+    // below every floating glass surface.
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let screen = ctx.content_rect();
+    let size = screen.size().max(egui::vec2(1.0, 1.0));
+    let uv =
+        |p: egui::Pos2| egui::pos2((p.x - screen.min.x) / size.x, (p.y - screen.min.y) / size.y);
+    let (tex, tint) = match bg_texture {
+        Some(t) => (t.id(), Color32::WHITE),
+        None => (egui::TextureId::default(), fallback),
+    };
+    let band = |mesh: &mut egui::Mesh, r: egui::Rect, from_top: bool| {
+        let corners = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+        ];
+        let base = mesh.vertices.len() as u32;
+        for (i, p) in corners.iter().enumerate() {
+            let solid = (i < 2) == from_top;
+            let c = if solid { tint } else { Color32::TRANSPARENT };
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: *p,
+                uv: if bg_texture.is_some() {
+                    uv(*p)
+                } else {
+                    egui::epaint::WHITE_UV
+                },
+                color: c,
+            });
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    };
+    let mut mesh = egui::Mesh::with_texture(tex);
+    let h = 22.0f32.min(rect.height() * 0.1);
+    band(
+        &mut mesh,
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + h)),
+        true,
+    );
+    band(
+        &mut mesh,
+        egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - h), rect.max),
+        false,
+    );
+    painter.add(egui::Shape::mesh(mesh));
 }

@@ -1708,6 +1708,669 @@
         display: none;
       }
     }
+
+    /* =========================================================================
+       Liquid Glass layer
+       After Liquid Glass UI (github.com/bilalgursen/liquid-glass, MIT): frosted,
+       saturated backdrop; a rim lit from the top-left whose far side keeps 0.6 of
+       the light; a fresnel glow along the edge; a top reflection; lenses for the
+       selected state; springy press with a light that rises where it landed.
+       In Chromium each glass surface also bends what lies behind its rim through
+       a per-size SVG displacement map (see the script at the end of the page).
+       ========================================================================= */
+    :root {
+      --glass-blur: 24px;
+      --glass-sat: 1.65;
+      --glass-tint: rgba(34, 36, 42, 0.56);
+      --glass-tint-strong: rgba(30, 31, 36, 0.80);
+      --glass-rim: rgba(255, 255, 255, 0.34);
+      --glass-rim-far: rgba(255, 255, 255, 0.16);
+      --glass-edge: rgba(0, 0, 0, 0.55);
+      --glass-fresnel: rgba(255, 255, 255, 0.07);
+      --glass-spec: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 52%);
+      --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.46), 0 1px 4px rgba(0, 0, 0, 0.34);
+      --glass-lens: rgba(120, 122, 132, 0.42);
+      --glass-lens-rim: rgba(255, 255, 255, 0.42);
+      --glass-lens-shadow: 0 3px 10px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.3);
+      --glass-well: rgba(255, 255, 255, 0.06);
+      --glass-hover: rgba(255, 255, 255, 0.08);
+      --glass-light: rgba(255, 255, 255, 0.16);
+      --glass-track: #34353b;
+      --accent: #f0705c;
+      --accent-hover: #e2604c;
+      --accent-soft: rgba(240, 112, 92, 0.18);
+      --accent-ring: rgba(240, 112, 92, 0.42);
+      --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+      --spring-soft: cubic-bezier(0.22, 1.2, 0.36, 1);
+      --topbar-h: 58px;
+    }
+
+    :root[data-glass-tone="light"] {
+      --glass-tint: rgba(246, 246, 249, 0.64);
+      --glass-tint-strong: rgba(251, 251, 253, 0.86);
+      --glass-rim: rgba(255, 255, 255, 0.96);
+      --glass-rim-far: rgba(255, 255, 255, 0.58);
+      --glass-edge: rgba(0, 0, 0, 0.10);
+      --glass-fresnel: rgba(255, 255, 255, 0.28);
+      --glass-spec: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 55%);
+      --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.09);
+      --glass-lens: rgba(255, 255, 255, 0.94);
+      --glass-lens-rim: rgba(255, 255, 255, 1);
+      --glass-lens-shadow: 0 3px 10px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.12);
+      --glass-well: rgba(0, 0, 0, 0.055);
+      --glass-hover: rgba(255, 255, 255, 0.55);
+      --glass-light: rgba(255, 255, 255, 0.30);
+      --glass-track: #c6c5c9;
+      --accent: #d44c3a;
+      --accent-hover: #c2402f;
+      --accent-soft: rgba(212, 76, 58, 0.14);
+      --accent-ring: rgba(212, 76, 58, 0.36);
+    }
+
+    /* --- The glass recipe, shared by every floating surface -------------------------------- */
+    .topbar .brand-cluster,
+    .topbar .action-cluster,
+    .bottombar,
+    .floating-panel,
+    .side-drawer,
+    .status-toast,
+    .zoom-popover,
+    .modal-card {
+      background: var(--glass-spec), var(--glass-tint);
+      border: none;
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+      box-shadow:
+        inset 0 1px 0 0 var(--glass-rim),
+        inset 1px 0 0 0 var(--glass-rim-far),
+        inset -1px 0 0 0 var(--glass-rim-far),
+        inset 0 -1px 0 0 var(--glass-rim-far),
+        inset 0 0 14px 0 var(--glass-fresnel),
+        0 0 0 0.5px var(--glass-edge),
+        var(--glass-shadow);
+    }
+
+    .lg-refract .topbar .brand-cluster,
+    .lg-refract .topbar .action-cluster,
+    .lg-refract .bottombar,
+    .lg-refract .floating-panel,
+    .lg-refract .side-drawer,
+    .lg-refract .status-toast,
+    .lg-refract .zoom-popover {
+      backdrop-filter: var(--lg-filter, blur(0px)) blur(var(--glass-blur)) saturate(var(--glass-sat));
+    }
+
+    /* --- Toolbar: a row of capsules floating over the scene ------------------------------- */
+    .topbar {
+      background: transparent;
+      border-bottom: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      padding: 0 12px;
+      gap: 12px;
+    }
+
+    .topbar .brand-cluster {
+      flex: 0 1 auto;
+      height: 40px;
+      padding: 0 14px 0 6px;
+      border-radius: 999px;
+      gap: 10px;
+    }
+
+    .topbar .action-cluster {
+      height: 40px;
+      padding: 0 4px;
+      border-radius: 999px;
+      gap: 2px;
+    }
+
+    .brand-seal {
+      border-radius: 9px;
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0) 55%),
+        #c24638;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.55),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.18),
+        0 0 0 0.5px rgba(80, 10, 0, 0.45),
+        0 3px 8px rgba(120, 30, 16, 0.35);
+    }
+
+    .v-divider {
+      opacity: 0.6;
+    }
+
+    .clarity-badge {
+      border-radius: 999px;
+      border: none;
+      background: var(--glass-well);
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    /* --- Buttons: lenses that swell, squeeze and light up --------------------------------- */
+    .btn {
+      position: relative;
+      border-radius: 999px;
+      border: none;
+      height: 32px;
+      padding: 0 12px;
+      transition:
+        background 0.18s ease,
+        box-shadow 0.18s ease,
+        color 0.18s ease,
+        transform 0.42s var(--spring);
+      isolation: isolate;
+    }
+
+    .btn.icon-only {
+      width: 32px;
+      height: 32px;
+    }
+
+    .btn-sm {
+      height: 28px;
+      padding: 0 9px;
+    }
+
+    .btn.icon-only.btn-sm {
+      width: 28px;
+      height: 28px;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--glass-hover);
+      transform: scale(1.05);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: scale(0.92);
+      transition-duration: 0.12s;
+    }
+
+    .btn.outlined {
+      border: none;
+      background: var(--glass-well);
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .btn.outlined:hover:not(:disabled) {
+      background: var(--glass-lens);
+      box-shadow: inset 0 1px 0 var(--glass-lens-rim), 0 0 0 0.5px var(--glass-edge), var(--glass-lens-shadow);
+    }
+
+    .btn.active,
+    .btn[aria-pressed="true"],
+    .btn[aria-expanded="true"] {
+      background: var(--glass-lens);
+      border: none;
+      color: var(--ui-fg);
+      box-shadow:
+        inset 0 1px 0 var(--glass-lens-rim),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+        0 0 0 0.5px var(--glass-edge),
+        var(--glass-lens-shadow);
+    }
+
+    .btn-pill-appearance {
+      height: 40px;
+      padding: 0 16px;
+      border: none;
+      background: var(--glass-spec), var(--glass-tint);
+      -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+      backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+      box-shadow:
+        inset 0 1px 0 0 var(--glass-rim),
+        inset 0 -1px 0 0 var(--glass-rim-far),
+        0 0 0 0.5px var(--glass-edge),
+        var(--glass-shadow);
+    }
+
+    .topbar .action-cluster .btn-pill-appearance {
+      height: 32px;
+      background: transparent;
+      box-shadow: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    .btn-pill-appearance.active,
+    .btn-pill-appearance[aria-expanded="true"],
+    .topbar .action-cluster .btn-pill-appearance.active,
+    .topbar .action-cluster .btn-pill-appearance[aria-expanded="true"],
+    .btn-accent {
+      color: #fffaf6;
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 55%),
+        var(--accent);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.55),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.2),
+        0 0 0 0.5px rgba(0, 0, 0, 0.2),
+        0 4px 12px var(--accent-ring);
+    }
+
+    .btn-accent:hover:not(:disabled) {
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0) 55%),
+        var(--accent-hover);
+    }
+
+    /* Press light: white rising from where the press landed, then sinking back. */
+    .lg-lit::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      pointer-events: none;
+      background: radial-gradient(
+        circle at var(--lx, 50%) var(--ly, 50%),
+        var(--glass-light) 0%,
+        rgba(255, 255, 255, 0) 70%
+      );
+      animation: lg-press-light 0.66s ease-out forwards;
+      z-index: -1;
+    }
+
+    @keyframes lg-press-light {
+      0% { opacity: 0; transform: scale(0.6); }
+      36% { opacity: 1; transform: scale(1.06); }
+      100% { opacity: 0; transform: scale(1); }
+    }
+
+    /* --- Inputs ---------------------------------------------------------------------------- */
+    .input-field,
+    .select-field,
+    .textarea-field,
+    .page-input {
+      border-radius: 12px;
+      border: none;
+      background: var(--glass-well);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .input-field:focus,
+    .select-field:focus,
+    .textarea-field:focus,
+    .page-input:focus {
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge), 0 0 0 3px var(--accent-ring);
+    }
+
+    .search-input-wrap {
+      border-radius: 999px;
+      border: none;
+      background: var(--glass-well);
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .search-flag-btn {
+      border-radius: 999px;
+      border: none;
+    }
+
+    .search-flag-btn.active {
+      background: var(--glass-lens);
+      box-shadow: inset 0 1px 0 var(--glass-lens-rim), 0 0 0 0.5px var(--glass-edge), var(--glass-lens-shadow);
+      color: var(--ui-fg);
+    }
+
+    .search-hit {
+      border-radius: 14px;
+    }
+
+    .search-hit.current {
+      background: var(--glass-lens);
+      box-shadow: inset 0 1px 0 var(--glass-lens-rim), 0 0 0 0.5px var(--glass-edge);
+    }
+
+    /* --- Floating surfaces ------------------------------------------------------------------- */
+    .floating-panel {
+      top: calc(var(--topbar-h) + 4px);
+      border-radius: 24px;
+      padding: 16px;
+    }
+
+    .status-toast {
+      border-radius: 999px;
+      padding: 9px 18px;
+    }
+
+    .bottombar {
+      bottom: 18px;
+      padding: 5px 8px;
+      gap: 3px;
+      border-radius: 999px;
+    }
+
+    .zoom-popover {
+      border-radius: 18px;
+      padding: 8px;
+      bottom: 56px;
+    }
+
+    .zoom-preset-btn {
+      border-radius: 999px;
+      border: none;
+      transition: background 0.16s ease, transform 0.36s var(--spring);
+    }
+
+    .zoom-preset-btn:hover {
+      background: var(--glass-hover);
+      transform: scale(1.05);
+    }
+
+    .zoom-preset-btn.active {
+      background: var(--glass-lens);
+      border: none;
+      box-shadow: inset 0 1px 0 var(--glass-lens-rim), 0 0 0 0.5px var(--glass-edge), var(--glass-lens-shadow);
+    }
+
+    /* Drawers: inset floating cards of resting glass. */
+    .side-drawer {
+      margin: 4px 0 12px 12px;
+      height: calc(100% - 16px);
+      border-radius: 24px;
+      overflow: hidden;
+      background: var(--glass-spec), var(--glass-tint-strong);
+    }
+
+    .side-drawer.right {
+      margin: 4px 12px 12px 0;
+      border-left: none;
+    }
+
+    .drawer-top,
+    .drawer-footer {
+      border-color: transparent;
+    }
+
+    .drawer-footer {
+      box-shadow: inset 0 1px 0 var(--ui-border);
+    }
+
+    /* Segmented controls: a recessed well with a raised lens. */
+    .segmented-tabs,
+    .underline-tabs {
+      background: var(--glass-well);
+      border-radius: 999px;
+      padding: 3px;
+      gap: 2px;
+      border: none;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.10), inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .underline-tabs {
+      display: flex;
+    }
+
+    .seg-tab,
+    .underline-tab {
+      position: relative;
+      border-radius: 999px;
+      border: none;
+      transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.42s var(--spring);
+    }
+
+    .underline-tab {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 7px 6px;
+      margin: 0;
+    }
+
+    .underline-tab::after {
+      display: none !important;
+    }
+
+    .seg-tab:hover:not(.active),
+    .underline-tab:hover:not(.active) {
+      background: var(--glass-hover);
+    }
+
+    .seg-tab.active,
+    .underline-tab.active {
+      background: var(--glass-lens);
+      color: var(--ui-fg);
+      border: none;
+      box-shadow:
+        inset 0 1px 0 var(--glass-lens-rim),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.10),
+        0 0 0 0.5px var(--glass-edge),
+        var(--glass-lens-shadow);
+      animation: lg-lens-land 0.5s var(--spring);
+    }
+
+    @keyframes lg-lens-land {
+      0% { transform: scaleX(1.12) scaleY(0.9); }
+      100% { transform: none; }
+    }
+
+    .group-pill {
+      border-radius: 999px;
+      border: none;
+      background: var(--glass-well);
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+      transition: background 0.18s ease, transform 0.4s var(--spring);
+    }
+
+    .group-pill:hover {
+      transform: scale(1.04);
+    }
+
+    .group-pill.active {
+      color: #fffaf6;
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 55%),
+        var(--accent);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.5),
+        0 0 0 0.5px rgba(0, 0, 0, 0.18),
+        0 3px 10px var(--accent-ring);
+    }
+
+    /* Cards inside glass: thin clear lens sheets. */
+    .control-card,
+    .note-card,
+    .recent-item,
+    .custom-ink-box {
+      border-radius: 16px;
+      border: none;
+      background: color-mix(in srgb, var(--glass-lens) 55%, transparent);
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--glass-lens-rim) 70%, transparent), 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .thumb-item,
+    .outline-btn,
+    .bookmark-chip {
+      border-radius: 14px;
+      transition: background 0.18s ease, box-shadow 0.18s ease, transform 0.4s var(--spring);
+    }
+
+    .thumb-item.active,
+    .outline-btn.active {
+      background: var(--glass-lens);
+      border-color: transparent;
+      box-shadow: inset 0 1px 0 var(--glass-lens-rim), 0 0 0 0.5px var(--glass-edge), var(--glass-lens-shadow);
+    }
+
+    .thumb-item.active img {
+      box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-ring);
+    }
+
+    .bg-card,
+    .ink-card {
+      transition: transform 0.42s var(--spring);
+    }
+
+    .bg-card:hover,
+    .ink-card:hover {
+      transform: translateY(-2px) scale(1.03);
+    }
+
+    .bg-swatch,
+    .ink-preview {
+      border-radius: 14px !important;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    }
+
+    .bg-card.active .bg-swatch,
+    .ink-card.active .ink-preview {
+      box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-ring), 0 6px 16px rgba(0, 0, 0, 0.22) !important;
+    }
+
+    /* Switch: accent track, a glass lens for a thumb that swells while held. */
+    .switch-input {
+      width: 46px;
+      height: 28px;
+      border: none;
+      background: var(--glass-track);
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22), inset 0 0 0 0.5px var(--glass-edge);
+      transition: background 0.25s ease;
+    }
+
+    .switch-input::after {
+      top: 2px;
+      left: 2px;
+      width: 32px;
+      height: 24px;
+      border-radius: 999px;
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 1), rgba(246, 247, 250, 0.96));
+      box-shadow:
+        inset 0 1px 0 #fff,
+        0 0 0 0.5px rgba(0, 0, 0, 0.12),
+        0 3px 8px rgba(0, 0, 0, 0.24);
+      transition: transform 0.46s var(--spring), width 0.3s var(--spring-soft);
+    }
+
+    .switch-input:checked {
+      background: var(--accent);
+    }
+
+    .switch-input:checked::after {
+      transform: translateX(10px);
+    }
+
+    .switch-input:active::after {
+      width: 38px;
+    }
+
+    .switch-input:checked:active::after {
+      transform: translateX(4px);
+    }
+
+    /* Range: accent fill on a track, a glass capsule thumb. */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 24px;
+      background: transparent;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--glass-track);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+    }
+
+    input[type="range"]::-moz-range-track {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--glass-track);
+    }
+
+    input[type="range"]::-moz-range-progress {
+      height: 6px;
+      border-radius: 3px;
+      background: var(--accent);
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 30px;
+      height: 20px;
+      margin-top: -7px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, #ffffff, #f4f5f8);
+      box-shadow: inset 0 1px 0 #fff, 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 3px 8px rgba(0, 0, 0, 0.26);
+      transition: transform 0.4s var(--spring);
+    }
+
+    input[type="range"]:hover::-webkit-slider-thumb {
+      transform: scale(1.12);
+    }
+
+    input[type="range"]:active::-webkit-slider-thumb {
+      transform: scale(1.22, 1.16);
+      background: rgba(255, 255, 255, 0.82);
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 30px;
+      height: 20px;
+      border: none;
+      border-radius: 999px;
+      background: #fff;
+      box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 3px 8px rgba(0, 0, 0, 0.26);
+    }
+
+    /* Dialog: resting glass over a dimmed, blurred scene. */
+    .modal-backdrop {
+      background: rgba(0, 0, 0, 0.32);
+      -webkit-backdrop-filter: blur(10px) saturate(1.2);
+      backdrop-filter: blur(10px) saturate(1.2);
+    }
+
+    .modal-card {
+      border-radius: 26px;
+      padding: 22px;
+      background: var(--glass-spec), var(--glass-tint-strong);
+    }
+
+    .page-canvas {
+      border-radius: 3px;
+    }
+
+    /* The toolbar is clear glass now: give the page shadow room to fade before the clip. */
+    .stage-scroll {
+      padding-top: 44px;
+    }
+
+    .progress-line {
+      height: 3px;
+      border-radius: 0 3px 3px 0;
+      box-shadow: 0 0 10px var(--accent-ring);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .btn,
+      .seg-tab,
+      .underline-tab,
+      .group-pill,
+      .bg-card,
+      .ink-card,
+      .switch-input::after,
+      input[type="range"]::-webkit-slider-thumb {
+        transition: none !important;
+        animation: none !important;
+      }
+
+      .btn:hover:not(:disabled),
+      .btn:active:not(:disabled),
+      .bg-card:hover,
+      .ink-card:hover {
+        transform: none;
+      }
+
+      .lg-lit::after {
+        animation: none;
+        display: none;
+      }
+    }
   </style>
 </head>
 <body>
@@ -3695,6 +4358,7 @@
           root.style.setProperty('--ui-border', 'rgba(20, 24, 32, 0.12)');
           root.style.setProperty('--ui-border-strong', 'rgba(20, 24, 32, 0.22)');
         }
+        root.dataset.glassTone = effectiveDark ? 'dark' : 'light';
 
         $('dimVal').textContent = `${state.dimPercent}%`;
         $('blurVal').textContent = `${state.blurPx}px`;
@@ -5324,6 +5988,166 @@
       init().catch((err) => {
         setStatus(err instanceof Error ? err.message : String(err), 6000);
       });
+    })();
+  </script>
+  <script>
+    /* Liquid Glass: press light everywhere; edge refraction where the browser can filter the
+       backdrop through SVG (Chromium). The refraction map is a port of createRefractionMap
+       from Liquid Glass UI (github.com/bilalgursen/liquid-glass, MIT): offsets point towards
+       the centre, strongest at the rim (ratio^8), baked into an feDisplacementMap image. */
+    (function liquidGlass() {
+      'use strict';
+      const root = document.documentElement;
+      if (!root.dataset.glassTone) root.dataset.glassTone = 'dark';
+
+      // Press light: where the press lands, the glass lights from within, then sinks back.
+      const PRESSABLE =
+        '.btn, .seg-tab, .underline-tab, .group-pill, .zoom-preset-btn, .search-flag-btn, .thumb-item, .outline-btn';
+      document.addEventListener(
+        'pointerdown',
+        (e) => {
+          const el = e.target.closest && e.target.closest(PRESSABLE);
+          if (!el) return;
+          const r = el.getBoundingClientRect();
+          el.style.setProperty('--lx', `${e.clientX - r.left}px`);
+          el.style.setProperty('--ly', `${e.clientY - r.top}px`);
+          el.classList.remove('lg-lit');
+          void el.offsetWidth;
+          el.classList.add('lg-lit');
+        },
+        { passive: true }
+      );
+      document.addEventListener('animationend', (e) => {
+        if (e.animationName === 'lg-press-light' && e.target.classList) {
+          e.target.classList.remove('lg-lit');
+        }
+      });
+
+      const chromium = /Chrom(e|ium)\//.test(navigator.userAgent);
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!chromium || reduce || !CSS.supports('backdrop-filter', 'blur(1px)')) return;
+      root.classList.add('lg-refract');
+
+      const NS = 'http://www.w3.org/2000/svg';
+      const defs = document.createElementNS(NS, 'svg');
+      defs.setAttribute('width', '0');
+      defs.setAttribute('height', '0');
+      defs.setAttribute('aria-hidden', 'true');
+      defs.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
+      document.body.appendChild(defs);
+
+      const smoothstep = (a, b, x) => {
+        const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
+        return t * t * (3 - 2 * t);
+      };
+      const sdBox = (px, py, bx, by) => {
+        const dx = Math.abs(px) - bx;
+        const dy = Math.abs(py) - by;
+        return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0);
+      };
+
+      // Rounded-rect refraction map: R/G hold the x/y sample offset around 0.5.
+      function refractionMap(width, height, radius, maxPx) {
+        const w = Math.max(1, Math.round(width));
+        const h = Math.max(1, Math.round(height));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        const hx = width / 2;
+        const hy = height / 2;
+        const minHalf = Math.min(hx, hy);
+        const r = Math.min(radius, minHalf);
+        const img = ctx.createImageData(w, h);
+        const scale = Math.max(maxPx * 2, 1);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const px = x + 0.5 - hx;
+            const py = y + 0.5 - hy;
+            const d = sdBox(px, py, hx - r, hy - r) - r;
+            const ratio = Math.min(Math.max(1 - Math.abs(d) / minHalf, 0), 1);
+            const len = Math.max(Math.hypot(px, py), 0.0001);
+            const k = maxPx * Math.pow(ratio, 8) * smoothstep(1.5, -0.5, d);
+            const i = (y * w + x) * 4;
+            img.data[i] = Math.round(((-px / len) * k / scale + 0.5) * 255);
+            img.data[i + 1] = Math.round(((-py / len) * k / scale + 0.5) * 255);
+            img.data[i + 2] = 128;
+            img.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return { href: canvas.toDataURL(), scale };
+      }
+
+      let seq = 0;
+      function attach(el, maxPx) {
+        if (el.dataset.lgFilter) return;
+        const id = `lg-lens-${++seq}`;
+        el.dataset.lgFilter = id;
+        const filter = document.createElementNS(NS, 'filter');
+        filter.setAttribute('id', id);
+        filter.setAttribute('x', '0');
+        filter.setAttribute('y', '0');
+        filter.setAttribute('width', '100%');
+        filter.setAttribute('height', '100%');
+        filter.setAttribute('color-interpolation-filters', 'sRGB');
+        const image = document.createElementNS(NS, 'feImage');
+        image.setAttribute('x', '0');
+        image.setAttribute('y', '0');
+        image.setAttribute('preserveAspectRatio', 'none');
+        image.setAttribute('result', 'map');
+        const disp = document.createElementNS(NS, 'feDisplacementMap');
+        disp.setAttribute('in', 'SourceGraphic');
+        disp.setAttribute('in2', 'map');
+        disp.setAttribute('xChannelSelector', 'R');
+        disp.setAttribute('yChannelSelector', 'G');
+        filter.append(image, disp);
+        defs.appendChild(filter);
+
+        let last = '';
+        let timer = 0;
+        const rebuild = () => {
+          const r = el.getBoundingClientRect();
+          if (r.width < 4 || r.height < 4) return;
+          const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+          const key = `${Math.round(r.width)}x${Math.round(r.height)}r${Math.round(radius)}`;
+          if (key === last) return;
+          last = key;
+          const map = refractionMap(r.width, r.height, radius, maxPx);
+          if (!map) return;
+          // Only bend once the map is known to load: a host CSP that blocks data: images
+          // would otherwise leave an empty map, which shifts the whole backdrop.
+          const probe = new Image();
+          probe.onload = () => {
+            image.setAttribute('width', String(r.width));
+            image.setAttribute('height', String(r.height));
+            image.setAttribute('href', map.href);
+            disp.setAttribute('scale', String(map.scale));
+            el.style.setProperty('--lg-filter', `url(#${id})`);
+          };
+          probe.onerror = () => el.style.removeProperty('--lg-filter');
+          probe.src = map.href;
+        };
+        new ResizeObserver(() => {
+          clearTimeout(timer);
+          timer = setTimeout(rebuild, 90);
+        }).observe(el);
+        rebuild();
+      }
+
+      const SURFACES = [
+        ['.topbar .brand-cluster', 9],
+        ['.topbar .action-cluster', 9],
+        ['.bottombar', 10],
+        ['.status-toast', 8],
+        ['.zoom-popover', 10],
+        ['.floating-panel', 14],
+        ['.side-drawer', 16],
+      ];
+      const scan = () => SURFACES.forEach(([sel, px]) => document.querySelectorAll(sel).forEach((el) => attach(el, px)));
+      scan();
+      new MutationObserver(scan).observe(document.body, { childList: true, subtree: true });
     })();
   </script>
 </body>

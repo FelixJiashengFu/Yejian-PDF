@@ -6,17 +6,21 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle, Visuals};
 use yejian_core::{Polarity, UiTone};
 
+use crate::glass::{Glass, Surface};
+
 /// Iconic Yejian vermilion seal color (`页` stamp).
 pub const YEJIAN_SEAL_BG: Color32 = Color32::from_rgb(194, 70, 56);
 pub const YEJIAN_SEAL_BORDER: Color32 = Color32::from_rgb(218, 96, 80);
 pub const YEJIAN_SEAL_INK: Color32 = Color32::from_rgb(252, 246, 240);
 
 /// Complete adaptive palette derived from active background polarity & user `UiTone`.
+///
+/// Surfaces are Liquid Glass: fills are translucent so the frosted backdrop and the glass
+/// light show through. Text and tokens follow the kit's light/dark tokens
+/// (`#1d1d1f` / `#f5f5f7` text, `#6e6e75` / `#8d8d95` muted).
 #[derive(Debug, Clone, Copy)]
 pub struct YejianPalette {
     pub is_dark: bool,
-    pub chrome_bg: Color32,
-    pub panel_bg: Color32,
     pub pill_bg: Color32,
     pub card_bg: Color32,
     pub card_hover: Color32,
@@ -28,9 +32,13 @@ pub struct YejianPalette {
     pub text_primary: Color32,
     pub text_secondary: Color32,
     pub text_muted: Color32,
-    pub accent_pill_bg: Color32,
-    pub accent_pill_fg: Color32,
     pub accent_warm: Color32,
+    /// Interactive accent: the seal vermilion, tuned for glass (switches, slider fills, tinted glass).
+    pub accent: Color32,
+    /// Text on tinted accent glass.
+    pub accent_fg: Color32,
+    /// Off-state track of switches and sliders (`track` token).
+    pub track: Color32,
     pub page_shadow: Color32,
     pub search_fill: Color32,
     pub search_active_fill: Color32,
@@ -45,67 +53,71 @@ pub struct YejianPalette {
 
 impl YejianPalette {
     pub fn for_polarity(is_dark: bool) -> Self {
+        let u = Color32::from_rgba_unmultiplied;
         if is_dark {
             Self {
                 is_dark: true,
-                chrome_bg: Color32::from_rgba_unmultiplied(15, 17, 22, 232),
-                panel_bg: Color32::from_rgba_unmultiplied(19, 21, 27, 246),
-                pill_bg: Color32::from_rgba_unmultiplied(17, 19, 25, 238),
-                card_bg: Color32::from_rgb(28, 31, 39),
-                card_hover: Color32::from_rgb(37, 41, 52),
-                card_active: Color32::from_rgb(45, 50, 64),
-                input_bg: Color32::from_rgb(24, 27, 34),
-                border_subtle: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                border_strong: Color32::from_rgba_unmultiplied(238, 240, 246, 200),
-                divider: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                text_primary: Color32::from_rgb(236, 238, 244),
-                text_secondary: Color32::from_rgb(166, 172, 186),
-                text_muted: Color32::from_rgb(112, 118, 134),
-                accent_pill_bg: Color32::from_rgb(240, 238, 233),
-                accent_pill_fg: Color32::from_rgb(20, 22, 28),
-                accent_warm: Color32::from_rgb(220, 174, 102),
-                page_shadow: Color32::from_rgba_unmultiplied(0, 0, 0, 115),
-                search_fill: Color32::from_rgba_unmultiplied(235, 180, 48, 86),
-                search_active_fill: Color32::from_rgba_unmultiplied(246, 152, 42, 130),
+                pill_bg: u(34, 35, 41, 214),
+                card_bg: u(255, 255, 255, 14),
+                card_hover: u(255, 255, 255, 26),
+                card_active: u(255, 255, 255, 38),
+                input_bg: u(0, 0, 0, 70),
+                border_subtle: u(255, 255, 255, 24),
+                border_strong: u(245, 245, 247, 150),
+                divider: u(255, 255, 255, 20),
+                text_primary: Color32::from_rgb(245, 245, 247),
+                text_secondary: Color32::from_rgb(178, 179, 188),
+                text_muted: Color32::from_rgb(141, 141, 149),
+                accent_warm: Color32::from_rgb(232, 184, 112),
+                accent: Color32::from_rgb(240, 112, 92),
+                accent_fg: Color32::from_rgb(255, 250, 246),
+                track: Color32::from_rgb(52, 53, 59),
+                page_shadow: u(0, 0, 0, 120),
+                search_fill: u(235, 180, 48, 86),
+                search_active_fill: u(246, 152, 42, 130),
                 search_active_stroke: Color32::from_rgb(255, 188, 72),
-                selection_fill: Color32::from_rgba_unmultiplied(92, 158, 245, 92),
-                ruler_dim: Color32::from_rgba_unmultiplied(4, 6, 10, 72),
-                ruler_line: Color32::from_rgba_unmultiplied(232, 186, 114, 128),
-                badge_bg: Color32::from_rgb(42, 46, 58),
-                danger: Color32::from_rgb(228, 98, 92),
-                success: Color32::from_rgb(106, 198, 146),
+                selection_fill: u(92, 158, 245, 92),
+                ruler_dim: u(4, 6, 10, 72),
+                ruler_line: u(240, 112, 92, 140),
+                badge_bg: u(255, 255, 255, 22),
+                danger: Color32::from_rgb(255, 108, 98),
+                success: Color32::from_rgb(98, 210, 146),
             }
         } else {
             Self {
                 is_dark: false,
-                chrome_bg: Color32::from_rgba_unmultiplied(247, 245, 240, 236),
-                panel_bg: Color32::from_rgba_unmultiplied(250, 248, 244, 248),
-                pill_bg: Color32::from_rgba_unmultiplied(252, 250, 246, 242),
-                card_bg: Color32::from_rgb(241, 238, 231),
-                card_hover: Color32::from_rgb(233, 229, 220),
-                card_active: Color32::from_rgb(226, 221, 211),
-                input_bg: Color32::from_rgb(255, 254, 252),
-                border_subtle: Color32::from_rgba_unmultiplied(36, 30, 24, 28),
-                border_strong: Color32::from_rgb(42, 38, 34),
-                divider: Color32::from_rgba_unmultiplied(36, 30, 24, 24),
-                text_primary: Color32::from_rgb(32, 30, 28),
-                text_secondary: Color32::from_rgb(102, 96, 88),
-                text_muted: Color32::from_rgb(148, 142, 134),
-                accent_pill_bg: Color32::from_rgb(34, 32, 30),
-                accent_pill_fg: Color32::from_rgb(248, 246, 242),
-                accent_warm: Color32::from_rgb(186, 114, 46),
-                page_shadow: Color32::from_rgba_unmultiplied(24, 20, 14, 42),
-                search_fill: Color32::from_rgba_unmultiplied(244, 190, 48, 96),
-                search_active_fill: Color32::from_rgba_unmultiplied(238, 138, 32, 135),
+                pill_bg: u(252, 252, 253, 214),
+                card_bg: u(255, 255, 255, 110),
+                card_hover: u(255, 255, 255, 170),
+                card_active: u(255, 255, 255, 225),
+                input_bg: u(255, 255, 255, 150),
+                border_subtle: u(0, 0, 0, 20),
+                border_strong: u(29, 29, 31, 150),
+                divider: u(0, 0, 0, 18),
+                text_primary: Color32::from_rgb(29, 29, 31),
+                text_secondary: Color32::from_rgb(84, 84, 92),
+                text_muted: Color32::from_rgb(120, 120, 128),
+                accent_warm: Color32::from_rgb(184, 112, 40),
+                accent: Color32::from_rgb(212, 76, 58),
+                accent_fg: Color32::from_rgb(255, 250, 246),
+                track: Color32::from_rgb(198, 197, 201),
+                page_shadow: u(24, 20, 14, 46),
+                search_fill: u(244, 190, 48, 96),
+                search_active_fill: u(238, 138, 32, 135),
                 search_active_stroke: Color32::from_rgb(214, 108, 18),
-                selection_fill: Color32::from_rgba_unmultiplied(54, 126, 232, 74),
-                ruler_dim: Color32::from_rgba_unmultiplied(26, 22, 18, 46),
-                ruler_line: Color32::from_rgba_unmultiplied(194, 70, 56, 128),
-                badge_bg: Color32::from_rgb(232, 228, 220),
-                danger: Color32::from_rgb(198, 56, 52),
-                success: Color32::from_rgb(46, 142, 92),
+                selection_fill: u(54, 126, 232, 74),
+                ruler_dim: u(26, 22, 18, 46),
+                ruler_line: u(212, 76, 58, 140),
+                badge_bg: u(0, 0, 0, 14),
+                danger: Color32::from_rgb(214, 52, 48),
+                success: Color32::from_rgb(40, 150, 92),
             }
         }
+    }
+
+    /// Glass of the given kind in this palette's polarity.
+    pub fn glass(&self, surface: Surface) -> Glass {
+        Glass::new(surface, self.is_dark)
     }
 }
 
@@ -135,7 +147,10 @@ pub fn configure_fonts_and_base_style(ctx: &egui::Context) {
         ]
         .into();
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.interact_size.y = 26.0;
+        style.spacing.menu_margin = Margin::same(8);
+        style.spacing.window_margin = Margin::same(14);
         style.spacing.slider_width = 160.0;
         style.spacing.scroll = egui::style::ScrollStyle::floating();
         style.interaction.tooltip_delay = 0.35;
@@ -143,6 +158,9 @@ pub fn configure_fonts_and_base_style(ctx: &egui::Context) {
 }
 
 /// Apply the current adaptive Yejian visual palette to `egui::Context`.
+///
+/// Standard egui widgets (buttons, text fields, menus, tooltips, scrollbars) follow the glass
+/// language too: capsule radii, translucent fills, hairline rims and soft deep shadows.
 pub fn apply_palette_to_context(ctx: &egui::Context, p: &YejianPalette) {
     let mut visuals = if p.is_dark {
         Visuals::dark()
@@ -150,41 +168,83 @@ pub fn apply_palette_to_context(ctx: &egui::Context, p: &YejianPalette) {
         Visuals::light()
     };
 
-    visuals.panel_fill = p.panel_bg;
-    visuals.window_fill = p.panel_bg;
+    let u = Color32::from_rgba_unmultiplied;
+    let popup_fill = if p.is_dark {
+        u(36, 37, 43, 246)
+    } else {
+        u(251, 251, 253, 248)
+    };
+    let rim = if p.is_dark {
+        u(255, 255, 255, 30)
+    } else {
+        u(0, 0, 0, 22)
+    };
+
+    visuals.panel_fill = Color32::TRANSPARENT;
+    visuals.window_fill = popup_fill;
     visuals.extreme_bg_color = p.input_bg;
     visuals.faint_bg_color = p.card_bg;
     visuals.override_text_color = Some(p.text_primary);
-    visuals.window_stroke = Stroke::new(1.0, p.border_subtle);
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.window_stroke = Stroke::new(1.0, rim);
+    visuals.window_corner_radius = CornerRadius::same(18);
+    visuals.menu_corner_radius = CornerRadius::same(14);
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 14],
+        blur: 40,
+        spread: 0,
+        color: Color32::from_black_alpha(if p.is_dark { 130 } else { 46 }),
+    };
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 10],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_black_alpha(if p.is_dark { 120 } else { 40 }),
+    };
+    visuals.slider_trailing_fill = true;
 
-    visuals.widgets.noninteractive.bg_fill = p.card_bg;
-    visuals.widgets.noninteractive.weak_bg_fill = p.card_bg;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(7);
+    let radius = CornerRadius::same(10);
+    let w = &mut visuals.widgets;
+    w.noninteractive.bg_fill = p.card_bg;
+    w.noninteractive.weak_bg_fill = p.card_bg;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.divider);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    w.noninteractive.corner_radius = radius;
 
-    visuals.widgets.inactive.bg_fill = p.card_bg;
-    visuals.widgets.inactive.weak_bg_fill = p.card_bg;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
+    w.inactive.bg_fill = p.card_bg;
+    w.inactive.weak_bg_fill = p.card_bg;
+    w.inactive.bg_stroke = Stroke::new(1.0, rim);
+    w.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
+    w.inactive.corner_radius = radius;
+    w.inactive.expansion = 0.0;
 
-    visuals.widgets.hovered.bg_fill = p.card_hover;
-    visuals.widgets.hovered.weak_bg_fill = p.card_hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.2, p.text_primary);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
+    w.hovered.bg_fill = p.card_hover;
+    w.hovered.weak_bg_fill = p.card_hover;
+    w.hovered.bg_stroke = Stroke::new(1.0, rim);
+    w.hovered.fg_stroke = Stroke::new(1.2, p.text_primary);
+    w.hovered.corner_radius = radius;
+    w.hovered.expansion = 0.5;
 
-    visuals.widgets.active.bg_fill = p.card_active;
-    visuals.widgets.active.weak_bg_fill = p.card_active;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.2, p.border_strong);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.2, p.text_primary);
-    visuals.widgets.active.corner_radius = CornerRadius::same(7);
+    w.active.bg_fill = p.card_active;
+    w.active.weak_bg_fill = p.card_active;
+    w.active.bg_stroke = Stroke::new(1.0, rim);
+    w.active.fg_stroke = Stroke::new(1.2, p.text_primary);
+    w.active.corner_radius = radius;
+    w.active.expansion = 0.0;
 
-    visuals.selection.bg_fill = YEJIAN_SEAL_BG;
-    visuals.selection.stroke = Stroke::new(1.0, YEJIAN_SEAL_INK);
+    w.open.bg_fill = p.card_active;
+    w.open.weak_bg_fill = p.card_active;
+    w.open.bg_stroke = Stroke::new(1.0, rim);
+    w.open.corner_radius = radius;
+
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+        p.accent.r(),
+        p.accent.g(),
+        p.accent.b(),
+        if p.is_dark { 110 } else { 70 },
+    );
+    visuals.selection.stroke = Stroke::new(1.0, p.accent);
+    visuals.hyperlink_color = p.accent;
+    visuals.text_cursor.stroke = Stroke::new(2.0, p.accent);
 
     ctx.set_visuals(visuals);
 }
@@ -209,17 +269,13 @@ pub fn color32_to_hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }
 
-/// Reusable elevated translucent floating container frame (bottom pill, search bar, focus HUD).
-pub fn floating_card_frame(p: &YejianPalette, corner_radius: u8, pad: Margin) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.pill_bg)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(corner_radius))
-        .inner_margin(pad)
-        .shadow(egui::Shadow {
-            offset: [0, 6],
-            blur: 18,
-            spread: 0,
-            color: Color32::from_rgba_premultiplied(0, 0, 0, if p.is_dark { 110 } else { 32 }),
-        })
+/// Reusable floating Liquid Glass container (bottom pill, search bar, HUDs, toasts).
+pub fn floating_glass<R>(
+    ui: &mut egui::Ui,
+    p: &YejianPalette,
+    corner_radius: f32,
+    pad: Margin,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    crate::glass_ui::card(ui, p.glass(Surface::Float).radius(corner_radius), pad, add)
 }

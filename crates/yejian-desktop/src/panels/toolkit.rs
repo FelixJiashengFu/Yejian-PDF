@@ -8,9 +8,10 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Ui, vec2};
+use eframe::egui::{self, Color32, Margin, RichText, Ui};
 use yejian_core::{ImageOutputFormat, SplitMode};
 
+use crate::glass::Surface;
 use crate::state::{AppearanceState, DocumentTab, ToolkitModalState, ToolkitTab};
 use crate::style::YejianPalette;
 use crate::worker::{ToolkitOutcome, ToolkitRequest};
@@ -35,131 +36,165 @@ pub fn show_toolkit_modal(
     }
 
     let mut open_flag = modal.open;
-    egui::Window::new("PDF 工具箱 · Yejian Toolkit")
-        .open(&mut open_flag)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(640.0)
-        .default_height(470.0)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+    let shown = egui::Modal::new(egui::Id::unique("yejian_toolkit_modal"))
+        .frame(egui::Frame::NONE)
+        .backdrop_color(crate::glass_ui::scrim(palette))
         .show(ctx, |ui| {
-            // Segmented navigation tabs
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (t, label) in [
-                    (ToolkitTab::ExtractSplit, "提取与拆分"),
-                    (ToolkitTab::Merge, "合并 PDF"),
-                    (ToolkitTab::Rotate, "旋转保存"),
-                    (ToolkitTab::ExportImages, "高清导出图片"),
-                    (ToolkitTab::Inspect, "文档与字体体检"),
-                ] {
-                    let active = modal.tab == t;
-                    let btn = egui::Button::new(RichText::new(label).size(12.5).color(if active {
-                        palette.accent_pill_fg
+            crate::glass_ui::card(
+                ui,
+                palette
+                    .glass(Surface::Panel)
+                    .radius(28.0)
+                    .frost(false)
+                    .cover(0.95),
+                Margin::same(20),
+                |ui| {
+                    ui.set_width(620.0);
+                    // Header: title + close
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(
+                                RichText::new("PDF 工具箱")
+                                    .size(19.0)
+                                    .strong()
+                                    .color(palette.text_primary),
+                            );
+                            ui.label(
+                                RichText::new("YEJIAN TOOLKIT · 全部在本机离线完成")
+                                    .size(10.0)
+                                    .color(palette.text_muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                            if crate::glass_ui::close_button(ui, "关闭工具箱 (Esc)", palette)
+                                .clicked()
+                            {
+                                open_flag = false;
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+
+                    // Segmented navigation tabs
+                    let tabs = [
+                        (ToolkitTab::ExtractSplit, "提取与拆分"),
+                        (ToolkitTab::Merge, "合并 PDF"),
+                        (ToolkitTab::Rotate, "旋转保存"),
+                        (ToolkitTab::ExportImages, "高清导出"),
+                        (ToolkitTab::Inspect, "文档体检"),
+                    ];
+                    let current = tabs.iter().position(|(t, _)| *t == modal.tab).unwrap_or(0);
+                    let segs: Vec<crate::glass_ui::Seg<'_>> = tabs
+                        .iter()
+                        .map(|(_, l)| crate::glass_ui::Seg::text(l))
+                        .collect();
+                    if let Some(i) = crate::glass_ui::segmented(
+                        ui,
+                        "yejian_toolkit_tabs",
+                        &segs,
+                        current,
+                        palette,
+                        34.0,
+                        true,
+                    ) {
+                        modal.tab = tabs[i].0;
+                    }
+
+                    ui.add_space(14.0);
+
+                    let current_path = active_tab.and_then(|t| t.file_path.clone());
+                    let total_pages = active_tab.map(|t| t.page_count()).unwrap_or(0);
+
+                    egui::ScrollArea::vertical()
+                        .max_height(310.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match modal.tab {
+                            ToolkitTab::ExtractSplit => {
+                                show_extract_split_tab(
+                                    ui,
+                                    modal,
+                                    current_path.as_ref(),
+                                    total_pages,
+                                    busy,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                            ToolkitTab::Merge => {
+                                show_merge_tab(
+                                    ui,
+                                    modal,
+                                    current_path.as_ref(),
+                                    busy,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                            ToolkitTab::Rotate => {
+                                show_rotate_tab(
+                                    ui,
+                                    modal,
+                                    current_path.as_ref(),
+                                    total_pages,
+                                    busy,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                            ToolkitTab::ExportImages => {
+                                show_export_images_tab(
+                                    ui,
+                                    modal,
+                                    active_tab,
+                                    appearance,
+                                    busy,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                            ToolkitTab::Inspect => {
+                                show_inspect_tab(
+                                    ui,
+                                    modal,
+                                    current_path.as_ref(),
+                                    busy,
+                                    palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+
+                    ui.add_space(10.0);
+                    crate::glass_ui::hdivider(ui, palette);
+                    ui.add_space(8.0);
+
+                    // Live status / outcome banner
+                    if busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("正在后台执行 PDF 操作...")
+                                    .color(palette.accent_warm),
+                            );
+                        });
+                    } else if let Some(outcome) = &modal.last_outcome {
+                        show_outcome_banner(ui, outcome, palette);
                     } else {
-                        palette.text_secondary
-                    }))
-                    .fill(if active {
-                        palette.accent_pill_bg
-                    } else {
-                        palette.card_bg
-                    })
-                    .stroke(Stroke::new(1.0, palette.border_subtle))
-                    .corner_radius(CornerRadius::same(8));
-                    if ui.add(btn).clicked() {
-                        modal.tab = t;
-                    }
-                }
-            });
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            let current_path = active_tab.and_then(|t| t.file_path.clone());
-            let total_pages = active_tab.map(|t| t.page_count()).unwrap_or(0);
-
-            egui::ScrollArea::vertical()
-                .max_height(310.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| match modal.tab {
-                    ToolkitTab::ExtractSplit => {
-                        show_extract_split_tab(
-                            ui,
-                            modal,
-                            current_path.as_ref(),
-                            total_pages,
-                            busy,
-                            palette,
-                            &mut actions,
-                        );
-                    }
-                    ToolkitTab::Merge => {
-                        show_merge_tab(
-                            ui,
-                            modal,
-                            current_path.as_ref(),
-                            busy,
-                            palette,
-                            &mut actions,
-                        );
-                    }
-                    ToolkitTab::Rotate => {
-                        show_rotate_tab(
-                            ui,
-                            modal,
-                            current_path.as_ref(),
-                            total_pages,
-                            busy,
-                            palette,
-                            &mut actions,
-                        );
-                    }
-                    ToolkitTab::ExportImages => {
-                        show_export_images_tab(
-                            ui,
-                            modal,
-                            active_tab,
-                            appearance,
-                            busy,
-                            palette,
-                            &mut actions,
-                        );
-                    }
-                    ToolkitTab::Inspect => {
-                        show_inspect_tab(
-                            ui,
-                            modal,
-                            current_path.as_ref(),
-                            busy,
-                            palette,
-                            &mut actions,
-                        );
-                    }
-                });
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // Live status / outcome banner
-            if busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("正在后台执行 PDF 操作...").color(palette.accent_warm));
-                });
-            } else if let Some(outcome) = &modal.last_outcome {
-                show_outcome_banner(ui, outcome, palette);
-            } else {
-                ui.label(
+                        ui.label(
                     RichText::new(
                         "所有 PDF 工具均在本地离线执行，由纯 Rust `lopdf` + `PDFium` 驱动。",
                     )
                     .size(11.5)
                     .color(palette.text_muted),
                 );
-            }
+                    }
+                },
+            );
         });
+    if shown.should_close() {
+        open_flag = false;
+    }
 
     if !open_flag {
         modal.open = false;
@@ -200,99 +235,89 @@ fn show_extract_split_tab(
     ui.add_space(8.0);
 
     // Card 1: Extract page range
-    egui::Frame::new()
-        .fill(palette.card_bg)
-        .stroke(Stroke::new(1.0, palette.border_subtle))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.label(RichText::new("1. 按页码范围提取为新 PDF").strong());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("页码范围：");
-                ui.add(
-                    egui::TextEdit::singleline(&mut modal.extract_range)
-                        .desired_width(220.0)
-                        .hint_text("例如 1-3,5,8-10"),
-                );
-                if ui
-                    .add_enabled(!busy, egui::Button::new("提取并另存为..."))
-                    .clicked()
-                    && let Some(out) = rfd::FileDialog::new()
-                        .set_title("保存提取后的 PDF")
-                        .add_filter("PDF 文档", &["pdf"])
-                        .set_file_name("extracted.pdf")
-                        .save_file()
-                {
-                    actions.push(ToolkitUiAction::Submit(ToolkitRequest::Extract {
-                        input: path.clone(),
-                        output: out,
-                        page_spec: modal.extract_range.clone(),
-                    }));
-                }
-            });
+    crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
+        ui.label(RichText::new("1. 按页码范围提取为新 PDF").strong());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("页码范围：");
+            ui.add(
+                egui::TextEdit::singleline(&mut modal.extract_range)
+                    .desired_width(220.0)
+                    .hint_text("例如 1-3,5,8-10"),
+            );
+            if ui
+                .add_enabled(!busy, egui::Button::new("提取并另存为..."))
+                .clicked()
+                && let Some(out) = rfd::FileDialog::new()
+                    .set_title("保存提取后的 PDF")
+                    .add_filter("PDF 文档", &["pdf"])
+                    .set_file_name("extracted.pdf")
+                    .save_file()
+            {
+                actions.push(ToolkitUiAction::Submit(ToolkitRequest::Extract {
+                    input: path.clone(),
+                    output: out,
+                    page_spec: modal.extract_range.clone(),
+                }));
+            }
         });
+    });
 
     ui.add_space(10.0);
 
     // Card 2: Split PDF
-    egui::Frame::new()
-        .fill(palette.card_bg)
-        .stroke(Stroke::new(1.0, palette.border_subtle))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.label(RichText::new("2. 批量拆分为多个 PDF 文件").strong());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut modal.split_mode_idx, 0, "每页拆为单独文件");
-                ui.radio_value(&mut modal.split_mode_idx, 1, "每 N 页一份");
-                ui.radio_value(&mut modal.split_mode_idx, 2, "自定义多段范围");
-            });
-            ui.add_space(6.0);
-            if modal.split_mode_idx == 1 {
-                ui.horizontal(|ui| {
-                    ui.label("每份页数：");
-                    ui.add(egui::DragValue::new(&mut modal.split_every_n).range(1..=500));
-                });
-            } else if modal.split_mode_idx == 2 {
-                ui.horizontal(|ui| {
-                    ui.label("范围列表（分号分隔）：");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut modal.split_ranges_text)
-                            .desired_width(240.0)
-                            .hint_text("1-2; 3-5; 6-10"),
-                    );
-                });
-            }
-            ui.add_space(6.0);
-            if ui
-                .add_enabled(!busy, egui::Button::new("选择输出目录并拆分..."))
-                .clicked()
-                && let Some(out_dir) = rfd::FileDialog::new()
-                    .set_title("选择拆分文件保存目录")
-                    .pick_folder()
-            {
-                let mode = match modal.split_mode_idx {
-                    0 => SplitMode::SinglePages,
-                    1 => SplitMode::EveryNPages(modal.split_every_n.max(1)),
-                    _ => {
-                        let specs = modal
-                            .split_ranges_text
-                            .split(';')
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        SplitMode::Ranges(specs)
-                    }
-                };
-                actions.push(ToolkitUiAction::Submit(ToolkitRequest::Split {
-                    input: path.clone(),
-                    output_dir: out_dir,
-                    mode,
-                }));
-            }
+    crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
+        ui.label(RichText::new("2. 批量拆分为多个 PDF 文件").strong());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut modal.split_mode_idx, 0, "每页拆为单独文件");
+            ui.radio_value(&mut modal.split_mode_idx, 1, "每 N 页一份");
+            ui.radio_value(&mut modal.split_mode_idx, 2, "自定义多段范围");
         });
+        ui.add_space(6.0);
+        if modal.split_mode_idx == 1 {
+            ui.horizontal(|ui| {
+                ui.label("每份页数：");
+                ui.add(egui::DragValue::new(&mut modal.split_every_n).range(1..=500));
+            });
+        } else if modal.split_mode_idx == 2 {
+            ui.horizontal(|ui| {
+                ui.label("范围列表（分号分隔）：");
+                ui.add(
+                    egui::TextEdit::singleline(&mut modal.split_ranges_text)
+                        .desired_width(240.0)
+                        .hint_text("1-2; 3-5; 6-10"),
+                );
+            });
+        }
+        ui.add_space(6.0);
+        if ui
+            .add_enabled(!busy, egui::Button::new("选择输出目录并拆分..."))
+            .clicked()
+            && let Some(out_dir) = rfd::FileDialog::new()
+                .set_title("选择拆分文件保存目录")
+                .pick_folder()
+        {
+            let mode = match modal.split_mode_idx {
+                0 => SplitMode::SinglePages,
+                1 => SplitMode::EveryNPages(modal.split_every_n.max(1)),
+                _ => {
+                    let specs = modal
+                        .split_ranges_text
+                        .split(';')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    SplitMode::Ranges(specs)
+                }
+            };
+            actions.push(ToolkitUiAction::Submit(ToolkitRequest::Split {
+                input: path.clone(),
+                output_dir: out_dir,
+                mode,
+            }));
+        }
+    });
 }
 
 fn show_merge_tab(
@@ -335,32 +360,27 @@ fn show_merge_tab(
         let len = modal.merge_files.len();
 
         for (i, path) in modal.merge_files.iter().enumerate() {
-            egui::Frame::new()
-                .fill(palette.card_bg)
-                .stroke(Stroke::new(1.0, palette.border_subtle))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}.", i + 1)).monospace());
-                        let name = path
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| path.display().to_string());
-                        ui.label(name);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("移除").clicked() {
-                                remove_idx = Some(i);
-                            }
-                            if i + 1 < len && ui.small_button("下移").clicked() {
-                                swap_pair = Some((i, i + 1));
-                            }
-                            if i > 0 && ui.small_button("上移").clicked() {
-                                swap_pair = Some((i - 1, i));
-                            }
-                        });
+            crate::glass_ui::section(ui, palette, Margin::symmetric(8, 5), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}.", i + 1)).monospace());
+                    let name = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    ui.label(name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("移除").clicked() {
+                            remove_idx = Some(i);
+                        }
+                        if i + 1 < len && ui.small_button("下移").clicked() {
+                            swap_pair = Some((i, i + 1));
+                        }
+                        if i > 0 && ui.small_button("上移").clicked() {
+                            swap_pair = Some((i - 1, i));
+                        }
                     });
                 });
+            });
             ui.add_space(3.0);
         }
         if let Some((a, b)) = swap_pair {
@@ -372,9 +392,11 @@ fn show_merge_tab(
     }
 
     ui.add_space(8.0);
-    ui.checkbox(
+    crate::glass_ui::switch_row(
+        ui,
         &mut modal.merge_add_bookmarks,
         "为每个输入 PDF 自动生成一级目录书签",
+        palette,
     );
     ui.add_space(8.0);
 
@@ -533,9 +555,11 @@ fn show_export_images_tab(
     });
 
     ui.add_space(6.0);
-    ui.checkbox(
+    crate::glass_ui::switch_row(
+        ui,
         &mut modal.export_include_scene,
         "合成当前阅读场景背景与柔和阴影",
+        palette,
     );
     ui.add_space(10.0);
 

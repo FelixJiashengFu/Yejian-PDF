@@ -6,7 +6,7 @@
 
 **我做页间 PDF，就是为了让自己拥有纯粹、安静、专注的阅读体验。**
 
-Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MCP 服务
+Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS · 文件只在本机 · 附带 MCP 服务
 
 [**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-mac-arm64.zip)
 
@@ -18,7 +18,7 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
 
 <img src="media/novel/daynight.png" width="100%" alt="同一跨页的夜读与昼读：左半夜航背景配黑金纸墨，右半海盐背景配原色纸墨">
 
-<p align="center"><sub>鲁迅《故乡》，页间 PDF 2.0 实机截图。左半是夜读，右半是昼读，取自同一跨页的两张截图。</sub></p>
+<p align="center"><sub>鲁迅《故乡》，页间 PDF 实机截图。左半是夜读，右半是昼读，取自同一跨页的两张截图。</sub></p>
 
 ## 夜读 · 幽邃
 
@@ -47,6 +47,25 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
 </tr>
 </table>
 
+## 液态玻璃
+
+工具条、侧栏、外观面板和页码胶囊都是浮在背景上的玻璃。夜里是深色玻璃，只透出背景的冷蓝；白天换成白玻璃，跟着纸页一起明亮。背景是深是浅，界面自动跟随，也可以在外观面板里手动指定。
+
+![深浅两种玻璃的工具条与页码胶囊特写](media/glass/detail.png)
+
+光学做法参照 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)（MIT），在 egui 里用网格重新实现：
+
+- **磨砂与折射**：玻璃下面是背景的模糊、提饱和副本，靠近边缘时采样被拉向中心，形成一圈轻微的折射。
+- **光**：边缘一圈菲涅尔亮带和顶部反光；轮廓线从左上方受光，背光一侧保留 0.6 的亮度。
+- **手感**：按钮悬停时像水滴一样轻轻晃动，按下会收缩，并从按压的位置亮起；分段控件的选中镜片顺着弹簧滑到新选项。弹簧参数沿用原库。
+- **不留硬边**：页面滚到工具条下方时融进背景，玻璃的阴影可以落在纸页上。
+
+截图为当前源码的界面。2.0.0 安装包仍是上一版界面，想先体验可以从源码构建。
+
+MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套玻璃。在 Chromium 内核的宿主里，每块玻璃还会按自身尺寸生成位移贴图，弯折背后的画面；其他浏览器退回普通磨砂。
+
+![MCP 交互阅读器的液态玻璃界面](media/glass/mcp-reader.jpg)
+
 ## 2.0 的阅读体验
 
 - **高分屏阅读**。桌面端依据视口和屏幕像素密度渲染 PDF，单页尺寸超过 3,072 物理像素时改用 1,024 像素分块。支持 25%–500% 缩放、适宽和适页。
@@ -68,6 +87,12 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
   --bg night_voyage --ink black_gold --window 1600x1000 --qa-screenshot dark.png
 ./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 150 --dual --zoom 118 \
   --bg sea_salt --ink original --window 1600x1000 --qa-screenshot light.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 74 --zoom 118 \
+  --bg starry_sky --ink night --panel appearance --window 1600x1000 --qa-screenshot appearance.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 79 --dual --zoom 105 \
+  --bg rice_paper --ink parchment --panel toc --window 1600x1000 --qa-screenshot toc.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 8 --zoom 130 \
+  --bg none --ink ink_gray --search 希望 --window 1600x1000 --qa-screenshot search.png
 ```
 
 </details>
@@ -94,7 +119,7 @@ cargo build --workspace --release --locked
 | 路径 | 内容 |
 | --- | --- |
 | [`crates/yejian-core`](crates/yejian-core) | PDF 引擎、纸墨与渲染、搜索、工具箱、存储 |
-| [`crates/yejian-desktop`](crates/yejian-desktop) | 原生桌面应用 `yejian-pdf` |
+| [`crates/yejian-desktop`](crates/yejian-desktop) | 原生桌面应用 `yejian-pdf`；液态玻璃在 `glass.rs`（光学与弹簧）和 `glass_ui.rs`（控件） |
 | [`crates/yejian-mcp`](crates/yejian-mcp) | MCP 服务与命令行 `yejian-pdf-mcp` |
 | [`mcp`](mcp) | 交互阅读器、客户端模板、Docker 配置和内置示例 |
 
