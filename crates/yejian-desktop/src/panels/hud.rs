@@ -3,14 +3,14 @@
 //! and Focus Timer / Pomodoro & Session Stats HUD.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
-    Ui, Vec2, pos2, vec2,
+    self, Align2, CornerRadius, FontId, Margin, Rect, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
 
 use crate::cli::LayoutMode;
+use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
 use crate::state::{DocumentTab, FocusTimerState, PointerTool, ZoomMode};
-use crate::style::{YEJIAN_SEAL_BG, YejianPalette, floating_card_frame};
+use crate::style::{YejianPalette, floating_glass};
 
 #[derive(Debug, Clone)]
 pub enum ChromeAction {
@@ -38,7 +38,8 @@ pub enum ChromeAction {
     ToggleBookmark,
 }
 
-/// Top serene bar modeled after `media/mac-reading.png` and `media/win-reading-options.png`.
+/// Top toolbar: rows of Liquid Glass capsules floating over the backdrop, after the
+/// kit's layout guide (rows 40 / 48 pt, glass buttons at least 8 pt apart).
 #[allow(clippy::too_many_arguments)]
 pub fn show_top_bar(
     ui: &mut Ui,
@@ -56,148 +57,123 @@ pub fn show_top_bar(
     let mut actions = Vec::new();
     let active_tab = tabs.get(active_tab_idx);
 
-    ui.horizontal(|ui| {
-        ui.set_height(38.0);
-        ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
 
-        // 1. Iconic Yejian Vermilion Seal + Brand Wordmark
-        let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(25.0), Sense::hover());
-        draw_yejian_seal(ui.painter(), seal_rect);
+        // 1. Brand + document capsule.
+        glass_ui::capsule(ui, palette, true, |ui| {
+            ui.set_height(32.0);
+            ui.add_space(3.0);
+            let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+            draw_yejian_seal(ui.painter(), seal_rect);
+            ui.add_space(4.0);
+            let (word, _) = ui.allocate_exact_size(vec2(50.0, 30.0), Sense::hover());
+            ui.painter().text(
+                pos2(word.left(), word.center().y - 5.5),
+                Align2::LEFT_CENTER,
+                "页间",
+                FontId::proportional(14.0),
+                palette.text_primary,
+            );
+            ui.painter().text(
+                pos2(word.left() + 0.5, word.center().y + 8.0),
+                Align2::LEFT_CENTER,
+                "PDF READER",
+                FontId::proportional(7.5),
+                palette.text_muted,
+            );
 
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = -2.0;
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("页间")
-                    .size(14.0)
-                    .strong()
-                    .color(palette.text_primary),
-            );
-            ui.label(
-                RichText::new("PDF READER")
-                    .size(7.8)
-                    .color(palette.text_muted),
-            );
+            if tabs.len() == 1
+                && let Some(t) = active_tab
+            {
+                ui.add_space(6.0);
+                glass_ui::vdivider(ui, palette, 18.0);
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(truncate_label(&t.title(), 42))
+                        .size(13.0)
+                        .color(palette.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("{} 页", t.page_count()))
+                        .size(11.0)
+                        .color(palette.text_muted),
+                );
+                if t.tiled_mode_active {
+                    egui::Frame::new()
+                        .fill(palette.badge_bg)
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::symmetric(7, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("分块超清")
+                                    .size(10.0)
+                                    .color(palette.accent_warm),
+                            );
+                        });
+                }
+                ui.add_space(8.0);
+            } else {
+                ui.add_space(8.0);
+            }
         });
 
-        // Subtle vertical divider
-        ui.add_space(4.0);
-        let (div_r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
-        ui.painter()
-            .rect_filled(div_r, CornerRadius::ZERO, palette.divider);
-        ui.add_space(4.0);
-
-        // 2. Single document title OR crisp multi-tab strip
-        if tabs.len() == 1
-            && let Some(t) = active_tab
-        {
-            ui.label(
-                RichText::new(t.title())
-                    .size(13.0)
-                    .color(palette.text_primary),
-            );
-            ui.label(
-                RichText::new(format!("· {} 页", t.page_count()))
-                    .size(11.5)
-                    .color(palette.text_muted),
-            );
-            if t.tiled_mode_active {
-                let badge = egui::Frame::new()
-                    .fill(palette.badge_bg)
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(6, 2));
-                badge.show(ui, |ui| {
-                    ui.label(
-                        RichText::new("分块超清")
-                            .size(10.0)
-                            .color(palette.accent_warm),
-                    );
-                });
-            }
-        } else if tabs.len() > 1 {
+        // 2. Multi-document tabs share one capsule; the active one is a lens.
+        if tabs.len() > 1 {
             egui::ScrollArea::horizontal()
                 .id_salt("yejian_tab_strip")
-                .max_width((ui.available_width() - 340.0).max(160.0))
+                .max_width((ui.available_width() - 420.0).max(180.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                    glass_ui::capsule(ui, palette, true, |ui| {
+                        ui.set_height(32.0);
                         for (idx, t) in tabs.iter().enumerate() {
                             let is_active = idx == active_tab_idx;
-                            let short_name = truncate_label(&t.title(), 20);
-                            let fill = if is_active {
-                                palette.card_active
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            egui::Frame::new()
-                                .fill(fill)
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if is_active {
-                                        palette.border_subtle
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    },
-                                ))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(8, 3))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(short_name).size(12.0).color(
-                                                        if is_active {
-                                                            palette.text_primary
-                                                        } else {
-                                                            palette.text_secondary
-                                                        },
-                                                    ),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            actions.push(ChromeAction::SelectTab(idx));
-                                        }
-                                        let (cr, cresp) = ui
-                                            .allocate_exact_size(Vec2::splat(14.0), Sense::click());
-                                        paint_icon(
-                                            ui.painter(),
-                                            cr.shrink(2.5),
-                                            IconKind::Close,
-                                            palette.text_muted,
-                                        );
-                                        if cresp.on_hover_text("关闭标签页").clicked() {
-                                            actions.push(ChromeAction::CloseTab(idx));
-                                        }
-                                    });
-                                });
+                            let short_name = truncate_label(&t.title(), 18);
+                            if glass_ui::lens_chip(ui, &short_name, is_active, palette, 28.0)
+                                .on_hover_text(t.title())
+                                .clicked()
+                            {
+                                actions.push(ChromeAction::SelectTab(idx));
+                            }
+                            if glass_ui::icon_button(
+                                ui,
+                                IconKind::Close,
+                                "关闭标签页",
+                                is_active,
+                                palette,
+                                24.0,
+                            )
+                            .clicked()
+                            {
+                                actions.push(ChromeAction::CloseTab(idx));
+                            }
                         }
                     });
                 });
         }
 
-        // 3. Right clean icon group + signature `外观` pill
+        // 3. Right-hand capsules (laid out right to left).
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
 
-            if icon_button(
-                ui,
-                if fullscreen {
-                    IconKind::ExitFullscreen
-                } else {
-                    IconKind::Fullscreen
-                },
-                "禅意全屏 (F / Esc)",
-                fullscreen,
-                palette,
-            )
-            .clicked()
-            {
-                actions.push(ChromeAction::ToggleFullscreen);
-            }
+            glass_ui::capsule(ui, palette, true, |ui| {
+                if icon_button(
+                    ui,
+                    if fullscreen {
+                        IconKind::ExitFullscreen
+                    } else {
+                        IconKind::Fullscreen
+                    },
+                    "禅意全屏 (F / Esc)",
+                    fullscreen,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleFullscreen);
+                }
+            });
 
             if pill_button(ui, IconKind::Appearance, "外观", appearance_open, palette)
                 .on_hover_text("阅读外观：24 背景 / 15 纸墨 / 智能保图 (B)")
@@ -206,97 +182,105 @@ pub fn show_top_bar(
                 actions.push(ChromeAction::ToggleAppearance);
             }
 
-            if icon_button(
-                ui,
-                IconKind::Toolkit,
-                "PDF 工具箱：提取 / 拆分 / 合并 / 导出 / 体检 (⌘K)",
-                toolkit_open,
-                palette,
-            )
-            .clicked()
-            {
-                actions.push(ChromeAction::ToggleToolkit);
-            }
+            glass_ui::capsule(ui, palette, true, |ui| {
+                if icon_button(
+                    ui,
+                    IconKind::Toolkit,
+                    "PDF 工具箱：提取 / 拆分 / 合并 / 导出 / 体检 (⌘K)",
+                    toolkit_open,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleToolkit);
+                }
+
+                if active_tab.is_some() {
+                    if icon_button(
+                        ui,
+                        IconKind::Timer,
+                        "专注番茄钟与阅读统计",
+                        focus_timer_open,
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        actions.push(ChromeAction::ToggleFocusTimer);
+                    }
+
+                    if icon_button(
+                        ui,
+                        IconKind::FocusRuler,
+                        "阅读专注尺 (R)",
+                        focus_ruler_open,
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        actions.push(ChromeAction::ToggleFocusRuler);
+                    }
+
+                    let is_dual = active_tab.is_some_and(|t| t.layout == LayoutMode::DualSpread);
+                    if icon_button(ui, IconKind::DualPage, "双页书本对开 (D)", is_dual, palette)
+                        .clicked()
+                    {
+                        actions.push(ChromeAction::ToggleDualSpread);
+                    }
+                }
+            });
 
             if active_tab.is_some() {
-                if icon_button(
-                    ui,
-                    IconKind::Timer,
-                    "专注番茄钟与阅读统计",
-                    focus_timer_open,
-                    palette,
-                )
-                .clicked()
-                {
-                    actions.push(ChromeAction::ToggleFocusTimer);
-                }
-
-                if icon_button(
-                    ui,
-                    IconKind::FocusRuler,
-                    "阅读专注尺 (R)",
-                    focus_ruler_open,
-                    palette,
-                )
-                .clicked()
-                {
-                    actions.push(ChromeAction::ToggleFocusRuler);
-                }
-
-                let is_dual = active_tab.is_some_and(|t| t.layout == LayoutMode::DualSpread);
-                if icon_button(ui, IconKind::DualPage, "双页书本对开 (D)", is_dual, palette)
+                glass_ui::capsule(ui, palette, true, |ui| {
+                    let is_bm = active_tab.is_some_and(|t| t.is_page_bookmarked(t.current_page));
+                    if icon_button(
+                        ui,
+                        if is_bm {
+                            IconKind::BookmarkFilled
+                        } else {
+                            IconKind::Bookmark
+                        },
+                        "收藏/取消当前页书签 (⌘D)",
+                        is_bm,
+                        palette,
+                    )
                     .clicked()
-                {
-                    actions.push(ChromeAction::ToggleDualSpread);
-                }
+                    {
+                        actions.push(ChromeAction::ToggleBookmark);
+                    }
 
-                let is_bm = active_tab.is_some_and(|t| t.is_page_bookmarked(t.current_page));
-                if icon_button(
-                    ui,
-                    if is_bm {
-                        IconKind::BookmarkFilled
-                    } else {
-                        IconKind::Bookmark
-                    },
-                    "收藏/取消当前页书签 (⌘D)",
-                    is_bm,
-                    palette,
-                )
-                .clicked()
-                {
-                    actions.push(ChromeAction::ToggleBookmark);
-                }
+                    if icon_button(ui, IconKind::Search, "全文搜索 (⌘F)", search_open, palette)
+                        .clicked()
+                    {
+                        actions.push(ChromeAction::ToggleSearch);
+                    }
 
-                if icon_button(ui, IconKind::Search, "全文搜索 (⌘F)", search_open, palette)
+                    if icon_button(
+                        ui,
+                        IconKind::Sidebar,
+                        "缩略图 / 目录 / 书签笔记侧栏 (T)",
+                        sidebar_open,
+                        palette,
+                    )
                     .clicked()
-                {
-                    actions.push(ChromeAction::ToggleSearch);
-                }
-
-                if icon_button(
-                    ui,
-                    IconKind::Sidebar,
-                    "缩略图 / 目录 / 书签笔记侧栏 (T)",
-                    sidebar_open,
-                    palette,
-                )
-                .clicked()
-                {
-                    actions.push(ChromeAction::ToggleSidebar);
-                }
+                    {
+                        actions.push(ChromeAction::ToggleSidebar);
+                    }
+                });
             }
 
-            if icon_button(
-                ui,
-                IconKind::OpenFolder,
-                "打开 PDF 文件 (⌘O)",
-                false,
-                palette,
-            )
-            .clicked()
-            {
-                actions.push(ChromeAction::OpenFileDialog);
-            }
+            glass_ui::capsule(ui, palette, true, |ui| {
+                if icon_button(
+                    ui,
+                    IconKind::OpenFolder,
+                    "打开 PDF 文件 (⌘O)",
+                    false,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::OpenFileDialog);
+                }
+            });
         });
     });
 
@@ -326,9 +310,9 @@ pub fn show_bottom_floating_pill(
         )
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            floating_card_frame(palette, 20, Margin::symmetric(12, 5)).show(ui, |ui| {
+            floating_glass(ui, palette, 22.0, Margin::symmetric(8, 4), |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
 
                     // Prev page
                     if small_pill_icon(ui, IconKind::ChevronLeft, "上一页 (←)", false, palette)
@@ -402,6 +386,7 @@ pub fn show_bottom_floating_pill(
                         RichText::new(zoom_text)
                             .size(12.0)
                             .monospace()
+                            .strong()
                             .color(palette.text_primary),
                         |ui| {
                             ui.set_min_width(120.0);
@@ -545,7 +530,7 @@ pub fn show_bottom_floating_pill(
     actions
 }
 
-/// Subtle 2.5px reading progress hairline at the bottom edge of the viewport.
+/// Reading progress: a hairline of light along the bottom edge of the viewport.
 pub fn paint_bottom_progress_bar(
     ctx: &egui::Context,
     viewport_rect: Rect,
@@ -558,17 +543,26 @@ pub fn paint_bottom_progress_bar(
         egui::Order::Foreground,
         egui::Id::unique("yejian_progress_hairline"),
     ));
-    let bar_h = 2.5;
+    let bar_h = 3.0;
     let track = Rect::from_min_max(
-        pos2(viewport_rect.left(), viewport_rect.bottom() - bar_h),
-        viewport_rect.max,
+        pos2(
+            viewport_rect.left() + 18.0,
+            viewport_rect.bottom() - bar_h - 5.0,
+        ),
+        pos2(viewport_rect.right() - 18.0, viewport_rect.bottom() - 5.0),
     );
-    painter.rect_filled(track, CornerRadius::ZERO, palette.divider);
+    painter.rect_filled(track, CornerRadius::same(2), palette.divider);
     let fill = Rect::from_min_max(
         track.min,
         pos2(track.left() + track.width() * ratio, track.max.y),
     );
-    painter.rect_filled(fill, CornerRadius::ZERO, YEJIAN_SEAL_BG);
+    painter.rect_filled(fill, CornerRadius::same(2), palette.accent);
+    // A soft glow at the head of the line.
+    painter.circle_filled(
+        pos2(fill.right(), fill.center().y),
+        4.0,
+        palette.accent.gamma_multiply(0.35),
+    );
 }
 
 /// Floating Focus Timer / Pomodoro & Live Session Reading Stats Card (bottom-left of viewport).
@@ -583,16 +577,19 @@ pub fn show_focus_timer_hud(
         return;
     }
 
-    let pos = pos2(
-        viewport_rect.left() + 18.0,
-        (viewport_rect.bottom() - 164.0).max(56.0),
-    );
+    let screen = ctx.content_rect();
     egui::Area::new(egui::Id::unique("yejian_focus_timer_hud"))
-        .fixed_pos(pos)
+        .anchor(
+            Align2::LEFT_BOTTOM,
+            vec2(
+                viewport_rect.left() - screen.left() + 18.0,
+                viewport_rect.bottom() - screen.bottom() - 22.0,
+            ),
+        )
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            floating_card_frame(palette, 12, Margin::same(12)).show(ui, |ui| {
-                ui.set_width(232.0);
+            floating_glass(ui, palette, 22.0, Margin::same(14), |ui| {
+                ui.set_width(236.0);
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                     paint_icon(ui.painter(), ir, IconKind::Timer, palette.accent_warm);
@@ -607,14 +604,7 @@ pub fn show_focus_timer_hud(
                         .color(palette.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                        paint_icon(
-                            ui.painter(),
-                            cr.shrink(3.5),
-                            IconKind::Close,
-                            palette.text_muted,
-                        );
-                        if cresp.clicked() {
+                        if glass_ui::close_button(ui, "关闭", palette).clicked() {
                             timer.visible = false;
                         }
                     });
@@ -627,54 +617,71 @@ pub fn show_focus_timer_hud(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{mins:02}:{rem:02}"))
-                            .size(24.0)
+                            .size(30.0)
                             .monospace()
                             .strong()
                             .color(palette.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button(if timer.running { "暂停" } else { "开始" })
-                            .clicked()
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if glass_ui::chip(
+                            ui,
+                            None,
+                            if timer.running { "暂停" } else { "开始" },
+                            !timer.running,
+                            palette,
+                            26.0,
+                        )
+                        .clicked()
                         {
                             timer.running = !timer.running;
                             timer.last_tick = timer.running.then(std::time::Instant::now);
                         }
-                        if ui.small_button("重置").clicked() {
+                        if glass_ui::chip(ui, None, "重置", false, palette, 26.0).clicked() {
                             timer.accumulated_secs = 0.0;
                             timer.last_tick = timer.running.then(std::time::Instant::now);
                         }
                     });
                 });
 
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    for (label, mode, target) in [
-                        ("25m", true, 25 * 60),
-                        ("45m", true, 45 * 60),
-                        ("正计时", false, 0),
-                    ] {
-                        let active = timer.pomodoro_mode == mode
-                            && (!mode || timer.pomodoro_target_secs == target);
-                        if ui
-                            .selectable_label(active, RichText::new(label).size(11.0))
-                            .clicked()
-                        {
-                            timer.pomodoro_mode = mode;
-                            if mode {
-                                timer.pomodoro_target_secs = target;
-                            }
-                            timer.accumulated_secs = 0.0;
-                            timer.last_tick = timer.running.then(std::time::Instant::now);
-                        }
-                    }
-                });
-
                 ui.add_space(6.0);
-                let sep = ui.allocate_space(vec2(ui.available_width(), 1.0)).1;
-                ui.painter()
-                    .rect_filled(sep, CornerRadius::ZERO, palette.divider);
-                ui.add_space(5.0);
+                let modes = [
+                    ("25 分钟", true, 25 * 60),
+                    ("45 分钟", true, 45 * 60),
+                    ("正计时", false, 0),
+                ];
+                let current = modes
+                    .iter()
+                    .position(|(_, mode, target)| {
+                        timer.pomodoro_mode == *mode
+                            && (!*mode || timer.pomodoro_target_secs == *target)
+                    })
+                    .unwrap_or(0);
+                let segs: Vec<glass_ui::Seg<'_>> = modes
+                    .iter()
+                    .map(|(l, _, _)| glass_ui::Seg::text(l))
+                    .collect();
+                if let Some(i) = glass_ui::segmented(
+                    ui,
+                    "yejian_timer_modes",
+                    &segs,
+                    current,
+                    palette,
+                    28.0,
+                    true,
+                ) {
+                    let (_, mode, target) = modes[i];
+                    timer.pomodoro_mode = mode;
+                    if mode {
+                        timer.pomodoro_target_secs = target;
+                    }
+                    timer.accumulated_secs = 0.0;
+                    timer.last_tick = timer.running.then(std::time::Instant::now);
+                }
+
+                ui.add_space(8.0);
+                glass_ui::hdivider(ui, palette);
+                ui.add_space(6.0);
 
                 // Live session stats & ETA
                 let elapsed = tab.session_start_instant.elapsed().as_secs();
@@ -723,33 +730,13 @@ fn small_pill_icon(
     active: bool,
     palette: &YejianPalette,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(25.0), Sense::click());
-    if active {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(7), palette.card_active);
-        ui.painter().rect_stroke(
-            rect.shrink(0.5),
-            CornerRadius::same(7),
-            Stroke::new(1.0, palette.border_subtle),
-            StrokeKind::Inside,
-        );
-    } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(7), palette.card_hover);
-    }
-    let fg = if active || resp.hovered() {
-        palette.text_primary
-    } else {
-        palette.text_secondary
-    };
-    paint_icon(ui.painter(), rect.shrink(5.5), icon, fg);
-    resp.on_hover_text(tooltip)
+    glass_ui::icon_button(ui, icon, tooltip, active, palette, 30.0)
 }
 
 fn pill_divider(ui: &mut Ui, palette: &YejianPalette) {
-    let (r, _) = ui.allocate_exact_size(vec2(1.0, 15.0), Sense::hover());
-    ui.painter()
-        .rect_filled(r, CornerRadius::ZERO, palette.divider);
+    ui.add_space(3.0);
+    glass_ui::vdivider(ui, palette, 16.0);
+    ui.add_space(3.0);
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {
@@ -761,6 +748,3 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
         format!("{head}…")
     }
 }
-
-#[allow(dead_code)]
-fn _keep_font_import(_: FontId) {}

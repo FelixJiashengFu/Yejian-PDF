@@ -169,6 +169,28 @@ pub fn compute_visible_tiles(
     visible
 }
 
+/// Width of the frosted backdrop copy that glass samples (upscaled bilinearly on the GPU).
+pub const FROST_BACKDROP_WIDTH: u32 = 240;
+
+/// Build the frosted copy of the scene backdrop that Liquid Glass samples: shrunk to
+/// [`FROST_BACKDROP_WIDTH`], blurred (σ ≈ 3.2 px there, ~20 pt on screen) and saturated
+/// ×1.35 like a CSS `backdrop-filter: blur() saturate()`.
+pub fn make_frost_backdrop(src: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = src.dimensions();
+    let tw = FROST_BACKDROP_WIDTH.min(w.max(1));
+    let th = ((h as f32 / w.max(1) as f32) * tw as f32).round().max(1.0) as u32;
+    let small = image::imageops::thumbnail(src, tw, th);
+    let mut out = image::imageops::blur(&small, 3.2);
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+        let grey = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        let sat = |c: f32| (grey + (c - grey) * 1.35).clamp(0.0, 255.0) as u8;
+        px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
+    }
+    out
+}
+
 /// Stable 64-bit FNV-1a signature for [`ThemeRenderOptions`] so cache keys invalidate cleanly
 /// whenever paper-ink, Smart Image Preservation, adaptive diagram, contrast, gamma, or sharpen changes.
 pub fn theme_signature(opts: &ThemeRenderOptions) -> u64 {

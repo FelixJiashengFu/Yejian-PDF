@@ -1,0 +1,677 @@
+//! Liquid Glass widgets for Yejian PDF, one interaction each, after the kit's components:
+//! `card` (GlassCard: hold), `icon_button` / `chip` / `button` (GlassButton: press),
+//! `capsule` (GlassButtonGroup: share), `segmented` (GlassTabs: travel), `switch` (Switch: flip)
+//! and `slider` (RangeSlider: slide). Glass buttons keep at least 8 pt between them.
+
+use std::ops::RangeInclusive;
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, InnerResponse, Margin, Rect, Response, Sense, Shape, Ui,
+    Vec2, pos2, vec2,
+};
+
+use crate::glass::{Glass, Surface, mix, press_light, spring, springs};
+use crate::icons::{IconKind, paint_icon};
+use crate::style::YejianPalette;
+
+/// Paint `add` on top of `glass`. The glass is laid beneath the content through a placeholder
+/// shape, so it always fits what was drawn.
+pub fn card<R>(
+    ui: &mut Ui,
+    glass: Glass,
+    margin: impl Into<Margin>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    let idx = ui.painter().add(Shape::Noop);
+    let inner = egui::Frame::new().inner_margin(margin).show(ui, add);
+    let rect = inner.response.rect;
+    ui.painter().set(idx, glass.shape(ui.ctx(), rect));
+    inner
+}
+
+/// An inner glass section inside a glass panel: a thin layer of clear lens glass.
+pub fn section<R>(
+    ui: &mut Ui,
+    palette: &YejianPalette,
+    margin: impl Into<Margin>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    let glass = palette
+        .glass(Surface::Lens)
+        .radius(14.0)
+        .elevation(0.0)
+        .opacity(if palette.is_dark { 0.42 } else { 0.62 });
+    card(ui, glass, margin, add)
+}
+
+/// A glass capsule holding a row of controls (GlassButtonGroup: the controls share one glass).
+pub fn capsule<R>(
+    ui: &mut Ui,
+    palette: &YejianPalette,
+    frost: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
+    let idx = ui.painter().add(Shape::Noop);
+    let inner = egui::Frame::new()
+        .inner_margin(Margin::symmetric(4, 3))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add(ui)
+        });
+    let rect = inner.response.rect;
+    let glass = palette
+        .glass(Surface::Float)
+        .radius(rect.height() * 0.5)
+        .frost(frost)
+        .elevation(0.75);
+    ui.painter().set(idx, glass.shape(ui.ctx(), rect));
+    inner
+}
+
+/// Hover / press wobble shared by glass buttons: (scale x, scale y, shown 0..1).
+fn wobble(ui: &Ui, resp: &Response, visible: bool) -> (f32, f32, f32) {
+    let ctx = ui.ctx();
+    let id = resp.id;
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let target = if pressed {
+        0.92
+    } else if hovered {
+        1.05
+    } else {
+        1.0
+    };
+    let (px, py) = if pressed {
+        (springs::PRESS, springs::PRESS)
+    } else {
+        (springs::HOVER_X, springs::HOVER_Y)
+    };
+    let sx = spring(ctx, id.with("glass_sx"), target, px);
+    let sy = spring(ctx, id.with("glass_sy"), target, py);
+    let shown = spring(
+        ctx,
+        id.with("glass_shown"),
+        if visible || hovered || pressed {
+            1.0
+        } else {
+            0.0
+        },
+        springs::SLIDE,
+    )
+    .clamp(0.0, 1.0);
+    (sx, sy, shown)
+}
+
+fn scaled(rect: Rect, sx: f32, sy: f32) -> Rect {
+    Rect::from_center_size(rect.center(), vec2(rect.width() * sx, rect.height() * sy))
+}
+
+/// Round icon button. A glass lens grows under it on hover (wobbling like a drop), stays while
+/// `active`, squeezes on press and lights from where it was pressed.
+pub fn icon_button(
+    ui: &mut Ui,
+    icon: IconKind,
+    tooltip: &str,
+    active: bool,
+    palette: &YejianPalette,
+    size: f32,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (sx, sy, shown) = wobble(ui, &resp, active);
+        let (light, at) = press_light(ui.ctx(), &resp);
+        if shown > 0.01 {
+            let grow = 0.78 + 0.22 * shown;
+            let lens = scaled(rect.shrink(1.0), sx * grow, sy * grow);
+            let glass = palette
+                .glass(Surface::Lens)
+                .radius(lens.height() * 0.5)
+                .opacity(shown * if active { 1.0 } else { 0.6 })
+                .elevation(if active { 0.7 } else { 0.0 })
+                .hover(if resp.hovered() { 1.0 } else { 0.0 })
+                .lit(light, at);
+            ui.painter().add(glass.shape(ui.ctx(), lens));
+        }
+        let fg = if active || resp.hovered() {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        let icon_rect = Rect::from_center_size(
+            rect.center(),
+            Vec2::splat(size * 0.5 * (1.0 + (sx - 1.0) * 0.6)),
+        );
+        paint_icon(ui.painter(), icon_rect, icon, fg);
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Capsule chip / pill with optional icon. `active` turns it into tinted accent glass.
+pub fn chip(
+    ui: &mut Ui,
+    icon: Option<IconKind>,
+    label: &str,
+    active: bool,
+    palette: &YejianPalette,
+    height: f32,
+) -> Response {
+    let font = FontId::proportional((height * 0.46).clamp(11.0, 13.5));
+    let fg = if active {
+        palette.accent_fg
+    } else {
+        palette.text_primary
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let icon_w = if icon.is_some() {
+        height * 0.5 + 5.0
+    } else {
+        0.0
+    };
+    let pad = (height * 0.45).clamp(9.0, 14.0);
+    let width = pad * 2.0 + icon_w + galley.size().x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (sx, sy, _) = wobble(ui, &resp, true);
+        let (light, at) = press_light(ui.ctx(), &resp);
+        let body = scaled(rect, sx, sy);
+        let mut glass = palette
+            .glass(Surface::Lens)
+            .radius(body.height() * 0.5)
+            .hover(if resp.hovered() { 1.0 } else { 0.0 })
+            .lit(light, at);
+        if active {
+            glass = glass.tint(palette.accent).elevation(0.8);
+        } else {
+            glass = glass
+                .opacity(if resp.hovered() { 0.85 } else { 0.55 })
+                .elevation(0.0);
+        }
+        ui.painter().add(glass.shape(ui.ctx(), body));
+        let mut x = body.left() + pad * sx;
+        if let Some(icon) = icon {
+            let ir = Rect::from_center_size(
+                pos2(x + height * 0.25, body.center().y),
+                Vec2::splat(height * 0.5),
+            );
+            paint_icon(ui.painter(), ir, icon, fg);
+            x += icon_w;
+        }
+        ui.painter()
+            .galley(pos2(x, body.center().y - galley.size().y * 0.5), galley, fg);
+    }
+    resp
+}
+
+/// Selectable capsule: a raised clear lens when selected, a faint lens on hover otherwise.
+pub fn lens_chip(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    palette: &YejianPalette,
+    height: f32,
+) -> Response {
+    let font = FontId::proportional((height * 0.46).clamp(11.0, 13.5));
+    let fg = if selected {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let pad = (height * 0.45).clamp(9.0, 14.0);
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(galley.size().x + pad * 2.0, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (sx, sy, shown) = wobble(ui, &resp, selected);
+        let (light, at) = press_light(ui.ctx(), &resp);
+        if shown > 0.01 {
+            let body = scaled(rect, sx, sy);
+            let glass = palette
+                .glass(Surface::Lens)
+                .radius(body.height() * 0.5)
+                .opacity(shown * if selected { 1.0 } else { 0.5 })
+                .elevation(if selected { 0.7 } else { 0.0 })
+                .lit(light, at);
+            ui.painter().add(glass.shape(ui.ctx(), body));
+        }
+        let c = if resp.hovered() {
+            palette.text_primary
+        } else {
+            fg
+        };
+        ui.painter().galley(
+            pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            c,
+        );
+    }
+    resp
+}
+
+/// Text button on glass. `primary` is tinted accent glass, otherwise clear glass.
+pub fn button(ui: &mut Ui, label: &str, primary: bool, palette: &YejianPalette) -> Response {
+    chip(ui, None, label, primary, palette, 30.0)
+}
+
+/// One option of a [`segmented`] control.
+#[derive(Clone, Copy)]
+pub struct Seg<'a> {
+    pub icon: Option<IconKind>,
+    pub label: &'a str,
+    pub badge: Option<&'a str>,
+}
+
+impl<'a> Seg<'a> {
+    pub fn text(label: &'a str) -> Self {
+        Self {
+            icon: None,
+            label,
+            badge: None,
+        }
+    }
+
+    pub fn icon(icon: IconKind, label: &'a str) -> Self {
+        Self {
+            icon: Some(icon),
+            label,
+            badge: None,
+        }
+    }
+
+    pub fn badge(mut self, b: &'a str) -> Self {
+        self.badge = Some(b);
+        self
+    }
+}
+
+/// Segmented control (GlassTabs: travel). A glass lens slides between options on a spring,
+/// stretching as it travels. Returns the option clicked this frame.
+pub fn segmented(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    items: &[Seg<'_>],
+    selected: usize,
+    palette: &YejianPalette,
+    height: f32,
+    fill_width: bool,
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let id = ui.make_persistent_id(id_salt);
+    let ctx = ui.ctx().clone();
+    let inset = 3.0;
+    let font = FontId::proportional((height * 0.44).clamp(11.0, 13.5));
+    let badge_font = FontId::proportional((height * 0.32).clamp(9.0, 10.5));
+    let icon_s = (height * 0.46).round();
+
+    let natural: Vec<f32> = items
+        .iter()
+        .map(|it| {
+            let g = ui
+                .painter()
+                .layout_no_wrap(it.label.to_string(), font.clone(), Color32::WHITE);
+            let mut w = g.size().x + 22.0;
+            if it.icon.is_some() {
+                w += icon_s + 5.0;
+            }
+            if let Some(b) = it.badge {
+                let bg =
+                    ui.painter()
+                        .layout_no_wrap(b.to_string(), badge_font.clone(), Color32::WHITE);
+                w += bg.size().x + 4.0;
+            }
+            w
+        })
+        .collect();
+    let natural_total: f32 = natural.iter().sum::<f32>() + inset * 2.0;
+    let total_w = if fill_width {
+        ui.available_width().max(natural_total)
+    } else {
+        natural_total
+    };
+    let (outer, _) = ui.allocate_exact_size(vec2(total_w, height), Sense::hover());
+    if !ui.is_rect_visible(outer) {
+        return None;
+    }
+
+    // Widths: natural, or shared out evenly when filling the row.
+    let widths: Vec<f32> = if fill_width {
+        let free = total_w - inset * 2.0;
+        let even = free / items.len() as f32;
+        if natural.iter().all(|w| *w <= even) {
+            vec![even; items.len()]
+        } else {
+            let extra = (free - natural.iter().sum::<f32>()) / items.len() as f32;
+            natural.iter().map(|w| w + extra).collect()
+        }
+    } else {
+        natural
+    };
+    let mut rects = Vec::with_capacity(items.len());
+    let mut x = outer.left() + inset;
+    for w in &widths {
+        rects.push(Rect::from_min_size(
+            pos2(x, outer.top() + inset),
+            vec2(*w, height - inset * 2.0),
+        ));
+        x += w;
+    }
+
+    // Well.
+    ui.painter().add(
+        palette
+            .glass(Surface::Well)
+            .radius(height * 0.5)
+            .shape(&ctx, outer),
+    );
+
+    let mut clicked = None;
+    let mut responses = Vec::with_capacity(items.len());
+    for (i, r) in rects.iter().enumerate() {
+        let resp = ui.interact(*r, id.with(("seg", i)), Sense::click());
+        if resp.clicked() && i != selected {
+            clicked = Some(i);
+        }
+        responses.push(resp);
+    }
+    let shown_sel = clicked.unwrap_or(selected).min(items.len() - 1);
+
+    // Hover hint under a non-selected option.
+    for (i, resp) in responses.iter().enumerate() {
+        let h = spring(
+            &ctx,
+            resp.id.with("seg_hover"),
+            if resp.hovered() && i != shown_sel {
+                1.0
+            } else {
+                0.0
+            },
+            springs::SLIDE,
+        )
+        .clamp(0.0, 1.0);
+        if h > 0.01 {
+            let r = rects[i];
+            ui.painter().add(
+                palette
+                    .glass(Surface::Lens)
+                    .radius(r.height() * 0.5)
+                    .opacity(0.28 * h)
+                    .elevation(0.0)
+                    .shape(&ctx, r),
+            );
+        }
+    }
+
+    // The lens: travels on SPRINGS.slide, stretches with its speed, squeezes when pressed.
+    let target = rects[shown_sel];
+    let lx = spring(&ctx, id.with("lens_x"), target.left(), springs::SLIDE);
+    let lw = spring(&ctx, id.with("lens_w"), target.width(), springs::SLIDE);
+    let travel = ((lx - target.left()).abs() / target.width().max(1.0)).min(1.0);
+    let pressed = responses[shown_sel].is_pointer_button_down_on();
+    let squeeze = spring(
+        &ctx,
+        id.with("lens_press"),
+        if pressed { 1.0 } else { 0.0 },
+        springs::PRESS,
+    );
+    let lens = Rect::from_min_size(pos2(lx, target.top()), vec2(lw, target.height()))
+        .expand2(vec2(4.0 * travel, -1.5 * travel - 1.0 * squeeze));
+    let (light, at) = press_light(&ctx, &responses[shown_sel]);
+    ui.painter().add(
+        palette
+            .glass(Surface::Lens)
+            .radius(lens.height() * 0.5)
+            .elevation(0.7)
+            .lit(light, at)
+            .shape(&ctx, lens),
+    );
+
+    // Labels.
+    for (i, it) in items.iter().enumerate() {
+        let r = rects[i];
+        let active = i == shown_sel;
+        let fg = if active || responses[i].hovered() {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        let g = ui
+            .painter()
+            .layout_no_wrap(it.label.to_string(), font.clone(), fg);
+        let bg = it.badge.map(|b| {
+            ui.painter()
+                .layout_no_wrap(b.to_string(), badge_font.clone(), palette.text_muted)
+        });
+        let mut content_w = g.size().x;
+        if it.icon.is_some() {
+            content_w += icon_s + 5.0;
+        }
+        if let Some(b) = &bg {
+            content_w += b.size().x + 4.0;
+        }
+        let mut x = r.center().x - content_w * 0.5;
+        if let Some(icon) = it.icon {
+            paint_icon(
+                ui.painter(),
+                Rect::from_center_size(pos2(x + icon_s * 0.5, r.center().y), Vec2::splat(icon_s)),
+                icon,
+                fg,
+            );
+            x += icon_s + 5.0;
+        }
+        ui.painter()
+            .galley(pos2(x, r.center().y - g.size().y * 0.5), g.clone(), fg);
+        x += g.size().x + 4.0;
+        if let Some(b) = bg {
+            ui.painter().galley(
+                pos2(x, r.center().y - b.size().y * 0.5 + 1.0),
+                b,
+                palette.text_muted,
+            );
+        }
+        if responses[i].hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+
+    clicked
+}
+
+/// Glass switch (Switch: flip). The thumb is a glass lens that swells while held.
+pub fn switch(ui: &mut Ui, on: &mut bool, palette: &YejianPalette) -> Response {
+    let size = vec2(44.0, 26.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let ctx = ui.ctx().clone();
+        let t = spring(
+            &ctx,
+            resp.id.with("switch_t"),
+            if *on { 1.0 } else { 0.0 },
+            springs::SLIDE,
+        );
+        let held = spring(
+            &ctx,
+            resp.id.with("switch_held"),
+            if resp.is_pointer_button_down_on() {
+                1.0
+            } else {
+                0.0
+            },
+            springs::PRESS,
+        );
+        let track = mix(palette.track, palette.accent, t.clamp(0.0, 1.0));
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same((size.y * 0.5) as u8), track);
+        ui.painter().add(
+            palette
+                .glass(Surface::Well)
+                .radius(size.y * 0.5)
+                .opacity(0.9)
+                .shape(&ctx, rect),
+        );
+        let th = size.y - 4.0;
+        let tw = th + 6.0 + 8.0 * held;
+        let x0 = rect.left() + 2.0;
+        let x1 = rect.right() - 2.0 - tw;
+        let x = x0 + (x1 - x0) * t;
+        let thumb = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(tw, th)).expand(2.5 * held);
+        let (light, at) = press_light(&ctx, &resp);
+        let glass = Glass::new(Surface::Lens, false)
+            .radius(thumb.height() * 0.5)
+            .elevation(0.9)
+            .opacity(1.0 - 0.35 * held.clamp(0.0, 1.0))
+            .lit(light, at);
+        ui.painter().add(glass.shape(&ctx, thumb));
+    }
+    resp
+}
+
+/// Labelled switch row: label on the left, switch on the right.
+pub fn switch_row(
+    ui: &mut Ui,
+    on: &mut bool,
+    label: impl Into<egui::WidgetText>,
+    palette: &YejianPalette,
+) -> Response {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.add(egui::Label::new(label).wrap());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            out = Some(switch(ui, on, palette));
+        });
+    });
+    out.expect("switch row always shows its switch")
+}
+
+/// Glass range slider (RangeSlider: slide). The thumb is a glass capsule that follows the
+/// pointer on SPRINGS.drag and swells while hovered or dragged.
+pub fn slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    palette: &YejianPalette,
+) -> Response {
+    let height = 24.0;
+    let width = ui.available_width().max(80.0);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    let span = (hi - lo).max(1e-6);
+    let thumb_w = 30.0;
+    let thumb_h = 20.0;
+    let x0 = rect.left() + thumb_w * 0.5;
+    let x1 = rect.right() - thumb_w * 0.5;
+
+    if (resp.dragged() || resp.clicked() || resp.drag_started())
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let t = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        let nv = lo + t * span;
+        if (nv - *value).abs() > f32::EPSILON {
+            *value = nv;
+            resp.mark_changed();
+        }
+    }
+    if resp.has_focus() {
+        let step = span / 100.0;
+        let delta = ui.input(|i| {
+            let mut d = 0.0;
+            if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
+                d += step;
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
+                d -= step;
+            }
+            d
+        });
+        if delta != 0.0 {
+            *value = (*value + delta).clamp(lo, hi);
+            resp.mark_changed();
+        }
+    }
+
+    if ui.is_rect_visible(rect) {
+        let ctx = ui.ctx().clone();
+        let t = ((*value - lo) / span).clamp(0.0, 1.0);
+        let cx = spring(
+            &ctx,
+            resp.id.with("slider_x"),
+            x0 + (x1 - x0) * t,
+            springs::DRAG,
+        );
+        let active = resp.hovered() || resp.dragged();
+        let swell = spring(
+            &ctx,
+            resp.id.with("slider_swell"),
+            if resp.dragged() {
+                1.0
+            } else if active {
+                0.5
+            } else {
+                0.0
+            },
+            springs::HOVER_Y,
+        );
+        let track_h = 6.0;
+        let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 4.0, track_h));
+        ui.painter()
+            .rect_filled(track, CornerRadius::same(3), palette.track);
+        let fill = Rect::from_min_max(track.min, pos2(cx.max(track.left() + track_h), track.max.y));
+        ui.painter()
+            .rect_filled(fill, CornerRadius::same(3), palette.accent);
+        let thumb = Rect::from_center_size(
+            pos2(cx, rect.center().y),
+            vec2(thumb_w + 8.0 * swell, thumb_h + 4.0 * swell),
+        );
+        let (light, at) = press_light(&ctx, &resp);
+        let glass = Glass::new(Surface::Lens, false)
+            .radius(thumb.height() * 0.5)
+            .elevation(0.9)
+            .opacity(1.0 - 0.3 * swell.clamp(0.0, 1.0))
+            .lit(light, at);
+        ui.painter().add(glass.shape(&ctx, thumb));
+        if active {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+    resp
+}
+
+/// Thin hairline divider used inside glass groups.
+pub fn vdivider(ui: &mut Ui, palette: &YejianPalette, height: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(1.0, height), Sense::hover());
+    ui.painter()
+        .rect_filled(r, CornerRadius::ZERO, palette.divider);
+}
+
+/// A full-width hairline separator.
+pub fn hdivider(ui: &mut Ui, palette: &YejianPalette) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(r, CornerRadius::ZERO, palette.divider);
+}
+
+/// Small round close button used in panel and HUD headers.
+pub fn close_button(ui: &mut Ui, tooltip: &str, palette: &YejianPalette) -> Response {
+    icon_button(ui, IconKind::Close, tooltip, false, palette, 26.0)
+}
+
+/// The dimmed backdrop laid behind a modal glass dialog.
+pub fn scrim(palette: &YejianPalette) -> Color32 {
+    Color32::from_black_alpha(if palette.is_dark { 120 } else { 56 })
+}
+
+/// Paint a glass surface over `rect` on a painter whose clip is widened so the shadow shows.
+pub fn paint_resting_glass(ui: &Ui, glass: Glass, rect: Rect) {
+    let wide = ui.ctx().content_rect().expand(80.0);
+    ui.painter()
+        .clone()
+        .with_clip_rect(wide)
+        .add(glass.shape(ui.ctx(), rect));
+}

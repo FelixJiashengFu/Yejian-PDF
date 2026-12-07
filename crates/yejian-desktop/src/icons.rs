@@ -1,10 +1,10 @@
 //! Crisp custom vector icons rendered via `egui::Painter` — zero broken OS emoji glyphs.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
+use crate::glass::{Glass, Surface};
 use crate::style::{YEJIAN_SEAL_BG, YEJIAN_SEAL_BORDER, YEJIAN_SEAL_INK, YejianPalette};
 
 /// All vector icons used across Yejian PDF's toolbars, drawers, and modals.
@@ -42,25 +42,25 @@ pub enum IconKind {
     TextSelect,
 }
 
-/// Paint the iconic Yejian vermilion seal square (`页`).
+/// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
 pub fn draw_yejian_seal(painter: &egui::Painter, rect: Rect) {
-    let radius = (rect.width() * 0.22).clamp(3.0, 8.0);
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(radius.round() as u8),
-        YEJIAN_SEAL_BG,
-    );
+    let radius = (rect.width() * 0.3).clamp(3.0, 10.0);
+    let glass = Glass::new(Surface::Lens, false)
+        .radius(radius)
+        .tint(YEJIAN_SEAL_BG)
+        .elevation(0.8);
+    painter.add(glass.shape(painter.ctx(), rect));
     painter.rect_stroke(
-        rect.shrink(0.5),
-        CornerRadius::same(radius.round() as u8),
-        Stroke::new(1.0, YEJIAN_SEAL_BORDER),
+        rect.shrink(1.6),
+        CornerRadius::same((radius - 1.6).max(1.0).round() as u8),
+        Stroke::new(0.8, YEJIAN_SEAL_BORDER.gamma_multiply(0.55)),
         StrokeKind::Inside,
     );
     painter.text(
         rect.center() + vec2(0.0, -0.5),
         Align2::CENTER_CENTER,
         "页",
-        FontId::proportional(rect.height() * 0.62),
+        FontId::proportional(rect.height() * 0.6),
         YEJIAN_SEAL_INK,
     );
 }
@@ -334,7 +334,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
     }
 }
 
-/// Crisp icon-only toolbar button with subtle hover and active state.
+/// Icon-only toolbar button: a glass lens that grows on hover and stays while active.
 pub fn icon_button(
     ui: &mut Ui,
     icon: IconKind,
@@ -342,38 +342,10 @@ pub fn icon_button(
     active: bool,
     palette: &YejianPalette,
 ) -> Response {
-    let size = Vec2::splat(30.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let bg = if active {
-            palette.card_active
-        } else if resp.hovered() {
-            palette.card_hover
-        } else {
-            Color32::TRANSPARENT
-        };
-        if bg != Color32::TRANSPARENT {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
-        }
-        if active {
-            ui.painter().rect_stroke(
-                rect.shrink(0.5),
-                CornerRadius::same(8),
-                Stroke::new(1.0, palette.border_subtle),
-                StrokeKind::Inside,
-            );
-        }
-        let fg = if active || resp.hovered() {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        };
-        paint_icon(ui.painter(), rect.shrink(6.5), icon, fg);
-    }
-    resp.on_hover_text(tooltip)
+    crate::glass_ui::icon_button(ui, icon, tooltip, active, palette, 32.0)
 }
 
-/// Refined rounded pill button with icon + label (used for Yejian's signature `外观` pill).
+/// Capsule pill with icon + label (Yejian's signature `外观` pill); tinted glass when active.
 pub fn pill_button(
     ui: &mut Ui,
     icon: IconKind,
@@ -381,55 +353,5 @@ pub fn pill_button(
     active: bool,
     palette: &YejianPalette,
 ) -> Response {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(13.0),
-        if active {
-            palette.accent_pill_fg
-        } else {
-            palette.text_primary
-        },
-    );
-    let width = 12.0 + 15.0 + 6.0 + galley.size().x + 12.0;
-    let size = vec2(width.max(66.0), 30.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let (bg, fg, stroke) = if active {
-            (palette.accent_pill_bg, palette.accent_pill_fg, Stroke::NONE)
-        } else if resp.hovered() {
-            (
-                palette.card_hover,
-                palette.text_primary,
-                Stroke::new(1.0, palette.border_strong),
-            )
-        } else {
-            (
-                palette.card_bg,
-                palette.text_primary,
-                Stroke::new(1.0, palette.border_subtle),
-            )
-        };
-        ui.painter().rect_filled(rect, CornerRadius::same(15), bg);
-        if stroke != Stroke::NONE {
-            ui.painter().rect_stroke(
-                rect.shrink(0.5),
-                CornerRadius::same(15),
-                stroke,
-                StrokeKind::Inside,
-            );
-        }
-
-        let icon_rect =
-            Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(14.0));
-        paint_icon(ui.painter(), icon_rect, icon, fg);
-
-        let text_pos = pos2(
-            icon_rect.right() + 5.5,
-            rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter().galley(text_pos, galley, fg);
-    }
-
-    resp
+    crate::glass_ui::chip(ui, Some(icon), label, active, palette, 32.0)
 }
