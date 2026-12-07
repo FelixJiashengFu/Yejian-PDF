@@ -3,8 +3,6 @@ name: Release builds
 on:
   pull_request:
     branches: [main]
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -104,11 +102,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # A pushed v* tag turns the two tested ZIPs into a draft GitHub release.
-  # Release notes are written and the draft is published by hand.
+  # Running this workflow by hand on main turns the two tested ZIPs into a
+  # draft release for the workspace version. Publishing the draft creates
+  # the v<version> tag on the commit that was built.
   publish:
     name: Draft GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -121,27 +120,33 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Check ZIP names match the tag
+      - name: Read the version from the ZIP names
+        id: version
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
           ls -l dist
-          test -f "dist/Yejian-PDF-${version}-win-x64.zip"
-          test -f "dist/Yejian-PDF-${version}-mac-arm64.zip"
           test "$(ls dist | wc -l)" -eq 2
+          win=$(ls dist/Yejian-PDF-*-win-x64.zip)
+          version=${win#dist/Yejian-PDF-}
+          version=${version%-win-x64.zip}
+          test -f "dist/Yejian-PDF-${version}-mac-arm64.zip"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Write SHA256SUMS.txt
         working-directory: dist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          sha256sum "Yejian-PDF-${GITHUB_REF_NAME#v}-win-x64.zip" "Yejian-PDF-${GITHUB_REF_NAME#v}-mac-arm64.zip" > SHA256SUMS.txt
+          sha256sum "Yejian-PDF-${VERSION}-win-x64.zip" "Yejian-PDF-${VERSION}-mac-arm64.zip" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: >
-          gh release create "$GITHUB_REF_NAME" dist/*
+          gh release create "v${VERSION}" dist/*
           --repo "$GITHUB_REPOSITORY"
-          --draft --verify-tag
-          --title "页间 PDF ${GITHUB_REF_NAME#v}"
+          --draft --target "$GITHUB_SHA"
+          --title "页间 PDF ${VERSION}"
           --notes "Draft created by CI from ${GITHUB_SHA}. Release notes are added before publishing."
