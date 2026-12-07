@@ -16,13 +16,9 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="media/novel/dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="media/novel/light.png">
-  <img src="media/novel/light.png" alt="页间 PDF 双页阅读鲁迅《故乡》">
-</picture>
+<img src="media/novel/daynight.png" width="100%" alt="同一跨页的夜读与昼读：左半夜航背景配黑金纸墨，右半海盐背景配原色纸墨">
 
-<p align="center"><sub>鲁迅《故乡》，页间 PDF 2.0 实机截图。用 GitHub 深色主题打开本页，看到的是夜读；浅色主题看到的是昼读。</sub></p>
+<p align="center"><sub>鲁迅《故乡》，页间 PDF 2.0 实机截图。左半是夜读，右半是昼读，取自同一跨页的两张截图。</sub></p>
 
 ## 夜读 · 幽邃
 
@@ -36,13 +32,9 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
 
 ![海盐背景配原色纸墨，双页对开阅读《社戏》结尾](media/novel/light.png)
 
-## 同一页，昼与夜
+## 360 种搭配
 
-背景控制页面之外的环境，纸墨控制页面本身。两者独立选择，24 种背景乘 15 种纸墨，共 360 种搭配。下图左右两半取自同一跨页的两张实机截图，左边夜航与黑金，右边海盐与原色。
-
-![同一跨页的夜读与昼读拼接对比](media/novel/daynight.png)
-
-## 2.0 的阅读体验
+背景控制页面之外的环境，纸墨控制页面本身。两者独立选择，24 种背景乘 15 种纸墨，共 360 种搭配，可以按屏幕、光线和心情慢慢调。
 
 <table>
 <tr>
@@ -54,6 +46,8 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
 <td><sub><b>章节目录</b>：读取 PDF 自带书签，长篇按章节跳转。图为宣纸背景与羊皮纸纸墨。</sub></td>
 </tr>
 </table>
+
+## 2.0 的阅读体验
 
 - **高分屏阅读**。桌面端依据视口和屏幕像素密度渲染 PDF，单页尺寸超过 3,072 物理像素时改用 1,024 像素分块。支持 25%–500% 缩放、适宽和适页。
 - **24 种背景与 15 种纸墨**。背景可选本地图片并调整暗度和虚化。智能保图在纸墨换色时保留图像的色彩层次，查看要求颜色准确的图表时可切回「原色」。
@@ -67,7 +61,7 @@ Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MC
 
 截图里的书是鲁迅短篇小说集《呐喊》全 15 篇（含自序）。鲁迅于 1936 年去世，作品已进入公有领域。正文取自 [Ac-heron/luxun](https://github.com/Ac-heron/luxun) 的整理本，去掉了编者注释，用思源宋体（Noto Serif CJK SC，SIL OFL）排成 148×210 mm、153 页、带章节书签的 PDF，放在 [`media/demo/nahan-luxun.pdf`](media/demo/nahan-luxun.pdf)。
 
-所有画面都由桌面端自带的截图模式在 2 倍像素密度下输出，未经修图。「同一页，昼与夜」是同一跨页两张截图各取一半拼接。可以用下面的命令自己复现：
+所有画面都由桌面端自带的截图模式在 2 倍像素密度下输出，未经修图。页首的昼夜对比图是同一跨页两张截图各取一半拼接。可以用下面的命令自己复现：
 
 ```bash
 ./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 64 --dual --zoom 118 \
