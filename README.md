@@ -4,6 +4,8 @@
 
 # 页间 PDF
 
+**简体中文** · [English](README.en.md)
+
 **我做页间 PDF，就是为了让自己拥有纯粹、安静、专注的阅读体验。**
 
 Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS · 文件只在本机 · 附带 MCP 服务
