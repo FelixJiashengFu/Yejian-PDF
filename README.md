@@ -1,14 +1,51 @@
+<div align="center">
+
+<img src="crates/yejian-desktop/assets/icon.png" width="88" alt="页间 PDF 图标">
+
 # 页间 PDF
 
 **我做页间 PDF，就是为了让自己拥有纯粹、安静、专注的阅读体验。**
 
-页间 PDF 2.0 是用 Rust 重写的原生桌面阅读器和 MCP 服务。它在本机打开 PDF，让读者独立调节背景与纸墨，并在 Retina 等高分屏上按屏幕像素重绘页面。阅读长论文时，可以用章节目录、全文搜索和双页对开在正文与图表之间切换。
+Rust 原生桌面阅读器 · Windows / macOS · 文件只在本机 · 附带 MCP 服务
 
-![页间 PDF 2.0 的 macOS 双页阅读、章节目录与护眼纸墨](media/v2-rust-dual-sidebar.png)
-
-[下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-win-x64.zip) · [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.0.0/Yejian-PDF-2.0.0-mac-arm64.zip)
 
 [安装与构建](docs/INSTALL.zh-CN.md) · [阅读功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md)
+
+</div>
+
+<br>
+
+<img src="media/novel/daynight.png" width="100%" alt="同一跨页的夜读与昼读：左半夜航背景配黑金纸墨，右半海盐背景配原色纸墨">
+
+<p align="center"><sub>鲁迅《故乡》，页间 PDF 2.0 实机截图。左半是夜读，右半是昼读，取自同一跨页的两张截图。</sub></p>
+
+## 夜读 · 幽邃
+
+关掉顶灯以后，屏幕不该是一块发亮的白板。夜航背景压住四周，黑金纸墨把页面沉进暗处，只留字迹泛着暖光。星空、墨夜、松烟、夜紫这些深色组合都是为夜里读长文准备的。
+
+![夜航背景配黑金纸墨，双页对开阅读《故乡》开篇](media/novel/dark.png)
+
+## 昼读 · 明亮
+
+白天读书要的是通透。海盐背景是一层很淡的天青，原色纸墨保留纯白页面和墨黑字迹，像在窗边摊开一本新印的书。宣纸、雪白、晨曦、青瓷适合不同的光线。
+
+![海盐背景配原色纸墨，双页对开阅读《社戏》结尾](media/novel/light.png)
+
+## 360 种搭配
+
+背景控制页面之外的环境，纸墨控制页面本身。两者独立选择，24 种背景乘 15 种纸墨，共 360 种搭配，可以按屏幕、光线和心情慢慢调。
+
+<table>
+<tr>
+<td width="50%"><img src="media/novel/appearance.png" alt="外观面板：15 种纸墨与自定义纸墨"></td>
+<td width="50%"><img src="media/novel/toc.png" alt="真实 PDF 目录与羊皮纸纸墨"></td>
+</tr>
+<tr>
+<td><sub><b>外观面板</b>：背景、纸墨、清晰度分开调。图为星空背景与夜间纸墨。</sub></td>
+<td><sub><b>章节目录</b>：读取 PDF 自带书签，长篇按章节跳转。图为宣纸背景与羊皮纸纸墨。</sub></td>
+</tr>
+</table>
 
 ## 2.0 的阅读体验
 
@@ -17,7 +54,23 @@
 - **定位和整理**。支持文档标签、真实 PDF 目录、缩略图、全文及正则搜索、框选文字、书签、高亮、页内笔记和 Markdown 导出。
 - **阅读与 PDF 工具**。可用标尺、番茄钟和本地阅读统计，工具箱支持提取、拆分、合并、旋转及高分辨率图片导出。
 
-![页间 PDF 2.0 的夜间纸墨、智能保图与外观面板](media/v2-rust-dark-appearance.png)
+![全文搜索「希望」，命中项在《呐喊》自序中高亮](media/novel/search.png)
+
+<details>
+<summary>关于这些截图</summary>
+
+截图里的书是鲁迅短篇小说集《呐喊》全 15 篇（含自序）。鲁迅于 1936 年去世，作品已进入公有领域。正文取自 [Ac-heron/luxun](https://github.com/Ac-heron/luxun) 的整理本，去掉了编者注释，用思源宋体（Noto Serif CJK SC，SIL OFL）排成 148×210 mm、153 页、带章节书签的 PDF，放在 [`media/demo/nahan-luxun.pdf`](media/demo/nahan-luxun.pdf)。
+
+所有画面都由桌面端自带的截图模式在 2 倍像素密度下输出，未经修图。页首的昼夜对比图是同一跨页两张截图各取一半拼接。可以用下面的命令自己复现：
+
+```bash
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 64 --dual --zoom 118 \
+  --bg night_voyage --ink black_gold --window 1600x1000 --qa-screenshot dark.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 150 --dual --zoom 118 \
+  --bg sea_salt --ink original --window 1600x1000 --qa-screenshot light.png
+```
+
+</details>
 
 ## 从源码运行
 
