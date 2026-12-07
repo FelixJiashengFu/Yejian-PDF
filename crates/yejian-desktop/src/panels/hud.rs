@@ -25,6 +25,7 @@ pub enum ChromeAction {
     TogglePointerTool,
     ToggleFocusRuler,
     ToggleFocusTimer,
+    ToggleFocusFlight,
     ToggleToolkit,
     ToggleAppearance,
     ToggleFullscreen,
@@ -50,6 +51,8 @@ pub fn show_top_bar(
     search_open: bool,
     focus_ruler_open: bool,
     focus_timer_open: bool,
+    focus_flight_open: bool,
+    focus_flight_active: bool,
     toolkit_open: bool,
     fullscreen: bool,
     script_subtitle: bool,
@@ -225,6 +228,28 @@ pub fn show_top_bar(
                 .clicked()
                 {
                     actions.push(ChromeAction::ToggleToolkit);
+                }
+
+                if icon_button(
+                    ui,
+                    IconKind::Airplane,
+                    if focus_flight_active {
+                        crate::i18n::tr(
+                            "专注飞行中：查看实时航图与登机牌 (P)",
+                            "Focus Flight airborne: view route map & boarding pass (P)",
+                        )
+                    } else {
+                        crate::i18n::tr(
+                            "专注飞行：登机牌 / 航线地图 / 飞行护照 (P)",
+                            "Focus Flight: boarding pass / route map / passport (P)",
+                        )
+                    },
+                    focus_flight_open || focus_flight_active,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleFocusFlight);
                 }
 
                 if active_tab.is_some() {
@@ -616,15 +641,17 @@ pub fn paint_bottom_progress_bar(
 }
 
 /// Floating Focus Timer / Pomodoro & Live Session Reading Stats Card (bottom-left of viewport).
+/// Returns `true` if the user clicked the shortcut chip to open Focus Flight.
 pub fn show_focus_timer_hud(
     ctx: &egui::Context,
     timer: &mut FocusTimerState,
     tab: &DocumentTab,
     viewport_rect: Rect,
     palette: &YejianPalette,
-) {
+) -> bool {
+    let mut open_flight = false;
     if !timer.visible {
-        return;
+        return false;
     }
 
     let screen = ctx.content_rect();
@@ -786,8 +813,22 @@ pub fn show_focus_timer_hud(
                     .size(11.0)
                     .color(palette.text_muted),
                 );
+                ui.add_space(6.0);
+                if glass_ui::chip(
+                    ui,
+                    Some(IconKind::Airplane),
+                    crate::i18n::tr("专注飞行模式 (P)", "Focus Flight (P)"),
+                    false,
+                    palette,
+                    24.0,
+                )
+                .clicked()
+                {
+                    open_flight = true;
+                }
             });
         });
+    open_flight
 }
 
 fn small_pill_icon(

@@ -10,10 +10,15 @@ use eframe::egui::{
 use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
-    BACKGROUNDS, PAPER_INKS, PdfEngine, Polarity, RenderPageRequest, ThemeRenderOptions,
-    YejianDocument, render_background, resolve_paper_ink,
+    BACKGROUNDS, FlightLogState, PAPER_INKS, PdfEngine, Polarity, RenderPageRequest,
+    ThemeRenderOptions, YejianDocument, current_unix_secs_f64, find_airport, render_background,
+    resolve_paper_ink,
 };
 
+use crate::flight::{
+    FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
+    show_focus_flight_modal,
+};
 use crate::glass::{self, Surface};
 use crate::glass_ui::{self, Seg};
 use crate::i18n::{Lang, tr};
@@ -43,6 +48,8 @@ struct Settings {
     ink: String,
     /// Last page read, per document key.
     last_pages: HashMap<String, u32>,
+    /// Focus Flight passport, route defaults, and flight log.
+    flight_log: FlightLogState,
 }
 
 impl Default for Settings {
@@ -53,6 +60,7 @@ impl Default for Settings {
             background: "sea_salt".into(),
             ink: "original".into(),
             last_pages: HashMap::new(),
+            flight_log: FlightLogState::default(),
         }
     }
 }
@@ -83,6 +91,7 @@ pub struct DevArgs {
     pub ink: Option<String>,
     pub zoom: Option<f32>,
     pub appearance: bool,
+    pub flight: bool,
     pub window: Option<[f32; 2]>,
     pub screenshot: Option<PathBuf>,
 }
@@ -96,6 +105,7 @@ impl DevArgs {
             match a.as_str() {
                 "--sample" => out.sample = true,
                 "--appearance" => out.appearance = true,
+                "--flight" => out.flight = true,
                 "--page" => out.page = args.next().and_then(|v| v.parse().ok()),
                 "--lang" => out.lang = args.next().and_then(|v| Lang::parse(&v)),
                 "--bg" => out.background = args.next(),
@@ -149,6 +159,7 @@ pub struct WebReaderApp {
     backdrop: Option<Backdrop>,
     drawer_open: bool,
     drawer_tab: DrawerTab,
+    focus_flight: FocusFlightController,
     /// Zoom relative to the fitted page width.
     zoom: f32,
     /// Time of the last zoom change; sharp re-renders wait until zooming pauses.
@@ -182,6 +193,11 @@ impl WebReaderApp {
         }
         crate::i18n::set_lang(Lang::parse(&settings.lang).unwrap_or_default());
 
+        let mut focus_flight = FocusFlightController::from_log(settings.flight_log.clone());
+        if dev.flight {
+            focus_flight.open = true;
+        }
+
         let app = Self {
             settings,
             engine: PdfEngine::hayro_only(),
@@ -191,6 +207,7 @@ impl WebReaderApp {
             backdrop: None,
             drawer_open: dev.appearance,
             drawer_tab: DrawerTab::Backdrop,
+            focus_flight,
             zoom: dev.zoom.unwrap_or(1.0).clamp(MIN_ZOOM, MAX_ZOOM),
             zoom_changed_at: -10.0,
             zoom_anchor: None,
@@ -576,6 +593,22 @@ impl WebReaderApp {
                 }
                 glass_ui::capsule(ui, palette, true, |ui| {
                     ui.set_height(34.0);
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::Airplane,
+                        if self.focus_flight.is_flying() {
+                            tr("专注飞行中：查看航图", "Focus Flight airborne: view map")
+                        } else {
+                            tr("专注飞行：登机牌与护照", "Focus Flight: boarding pass & passport")
+                        },
+                        self.focus_flight.open || self.focus_flight.is_flying(),
+                        palette,
+                        30.0,
+                    )
+                    .clicked()
+                    {
+                        self.focus_flight.open = !self.focus_flight.open;
+                    }
                     if glass_ui::icon_button(
                         ui,
                         IconKind::OpenFolder,
@@ -987,24 +1020,80 @@ impl eframe::App for WebReaderApp {
                 self.show_top_bar(ui, &palette);
             });
         self.show_bottom_pill(&ctx, &palette);
+        if self.focus_flight.is_flying() {
+            if self.doc.is_some() {
+                self.focus_flight.note_page_visit(self.current_page);
+            }
+            if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
+                self.settings.flight_log = self.focus_flight.log.clone();
+                let city = find_airport(&rec.to_iata)
+                    .map(|a| if crate::i18n::is_en() { a.city_en } else { a.city_zh })
+                    .unwrap_or(rec.to_iata.as_str());
+                let msg = crate::trf!(
+                    "安全降落：{city} ({}) · +{:.0} km",
+                    "Landed in {city} ({}) · +{:.0} km",
+                    rec.to_iata,
+                    rec.distance_km
+                );
+                self.toast(&ctx, msg);
+            }
+            if self.focus_flight.is_running() {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        show_flight_mini_hud(&ctx, &mut self.focus_flight, screen, 0.0, &palette);
+        let flight_doc = self
+            .doc
+            .as_ref()
+            .map(|d| FlightDocContext {
+                doc_key: Some(d.doc.doc_key().to_string()),
+                doc_title: Some(d.doc.file_name().to_string()),
+                current_page: Some(self.current_page),
+            })
+            .unwrap_or_default();
+        for act in show_focus_flight_modal(&ctx, &mut self.focus_flight, &flight_doc, &palette) {
+            match act {
+                FlightUiAction::PersistLog => {
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                FlightUiAction::ExportMarkdown(md) => {
+                    ctx.copy_text(md);
+                    self.toast(
+                        &ctx,
+                        tr(
+                            "已复制 Markdown 飞行日志到剪贴板",
+                            "Copied Markdown flight log to clipboard",
+                        ),
+                    );
+                }
+                FlightUiAction::Toast(msg) => self.toast(&ctx, msg),
+            }
+        }
         if self.drawer_open && self.show_drawer(&ctx, &palette) {
             self.pages.retain(|_, t| t.ink == self.settings.ink);
         }
         self.show_toast(&ctx, &palette);
 
-        // Keyboard: arrows and Page Up/Down step pages.
-        let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
-        let (prev, next) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
-                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
-            )
-        });
-        if prev && self.current_page > 1 {
-            self.jump_to = Some(self.current_page - 1);
-        }
-        if next && self.current_page < total {
-            self.jump_to = Some(self.current_page + 1);
+        // Keyboard: arrows and Page Up/Down step pages; P toggles Focus Flight.
+        if !ctx.egui_wants_keyboard_input() && !self.focus_flight.open {
+            let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+            let (prev, next, toggle_flight) = ctx.input(|i| {
+                let no_cmd = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
+                (
+                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
+                    no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
+                )
+            });
+            if prev && self.current_page > 1 {
+                self.jump_to = Some(self.current_page - 1);
+            }
+            if next && self.current_page < total {
+                self.jump_to = Some(self.current_page + 1);
+            }
+            if toggle_flight {
+                self.focus_flight.open = true;
+            }
         }
         if let Some(d) = &self.doc {
             let key = d.doc.doc_key().to_string();
@@ -1017,6 +1106,8 @@ impl eframe::App for WebReaderApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.focus_flight.sync_prefs_to_log();
+        self.settings.flight_log = self.focus_flight.log.clone();
         // Keep the reading-position map from growing without bound.
         if self.settings.last_pages.len() > 200 {
             let keep: Vec<_> = self.settings.last_pages.keys().take(200).cloned().collect();

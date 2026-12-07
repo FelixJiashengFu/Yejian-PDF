@@ -73,7 +73,7 @@ The MCP interactive reader, `mcp/ui/reader.html`, draws the same glass with CSS 
 - **High-DPI rendering.** The desktop app renders PDFs for the viewport and the screen's pixel density; a single page larger than 3,072 physical pixels switches to 1,024-pixel tiles. Zoom from 25% to 500%, fit width and fit page.
 - **24 backgrounds and 15 inks.** Use a local image as the background and adjust its dimming and blur. Smart image preservation keeps the tonal range of images when the ink changes colour; switch back to "Original" for charts that need accurate colour.
 - **Find and organize.** Document tabs, real PDF tables of contents, thumbnails, full-text and regex search, box text selection, bookmarks, highlights, in-page notes and Markdown export.
-- **Reading and PDF tools.** A reading ruler, a Pomodoro timer and local reading statistics; the toolbox can extract, split, merge, rotate and export pages as high-resolution images.
+- **Reading and PDF tools.** A reading ruler, a Pomodoro timer, Focus Flight (boarding pass, offline great-circle route map, cabin seat picker, mystery destinations, passport stamps and flight log — press `P`) and local reading statistics; the toolbox can extract, split, merge, rotate and export pages as high-resolution images.
 
 ![Full-text search for “希望” (hope), with hits highlighted in the preface to Call to Arms](media/novel/search.png)
 
@@ -105,7 +105,7 @@ Open [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.git
 
 - **Opening files**: pick a PDF from the Files app, iCloud Drive or another app's storage, or drag one in from Split View. Files open on the device and are never uploaded.
 - **Zoom**: pinch with two fingers; the page stays anchored under your fingers. With a keyboard or trackpad, ⌘ + wheel and trackpad pinch work too.
-- **Reading position**: the last page of each book is kept in the browser and restored next time.
+- **Reading position**: the last page of each book and your Focus Flight passport log are kept in the browser and restored next time.
 - **Engine**: browsers have no PDFium, so the web reader renders with the pure-Rust Hayro engine.
 
 The source lives in [`crates/yejian-web`](crates/yejian-web); build it locally with `scripts/build_web.sh`. GitHub Actions publishes it whenever main changes.

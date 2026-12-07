@@ -4,6 +4,7 @@
 
 pub mod backend;
 pub mod error;
+pub mod focus_flight;
 pub mod html_export;
 pub mod presets;
 pub mod product;
@@ -21,6 +22,16 @@ pub use backend::{
     flatten_outline,
 };
 pub use error::{Result, YejianError};
+pub use focus_flight::{
+    AIRPORTS, Airport, CABIN_SEATS, CabinClass, CabinSeat, FlightLogState, FlightLogStore,
+    FlightLogSummary, FlightRecord, FlightStage, FlightTelemetry, FlyerTier, FocusTag,
+    NewFlightRecord, PassportStamp, WORLD_CONTINENTS, cabin_for_seat, compute_flight_telemetry,
+    current_flight_timestamp, current_unix_secs_f64, default_arrival_airport,
+    default_departure_airport, derive_gate_code, export_flight_log_markdown, find_airport,
+    find_seat, generate_flight_number, great_circle_distance_km, interpolate_great_circle,
+    recommended_focus_minutes, sample_great_circle_segments, screen_heading_radians,
+    suggest_destination_for_duration,
+};
 pub use html_export::{HtmlExportOptions, HtmlExportResult, export_interactive_reader_html};
 pub use presets::{
     AtmosphereKind, BACKGROUNDS, BackgroundGroup, BackgroundPreset, CustomBackgroundConfig,

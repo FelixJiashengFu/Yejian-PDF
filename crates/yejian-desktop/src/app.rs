@@ -14,10 +14,10 @@ use eframe::egui::{
 use image::RgbaImage;
 use yejian_core::{
     AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, DocumentMemory,
-    DocumentMemoryPatch, GlobalPreferencesPatch, HighlightColor, NewReadingSession, NormRect,
-    PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions, YejianError,
-    export_annotations_to_markdown, now_iso8601, resolve_background, resolve_paper_ink,
-    suggest_ui_polarity_for_image,
+    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor,
+    NewReadingSession, NormRect, PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions,
+    YejianError, current_unix_secs_f64, export_annotations_to_markdown, find_airport, now_iso8601,
+    resolve_background, resolve_paper_ink, suggest_ui_polarity_for_image,
 };
 
 use crate::cache::{
@@ -29,6 +29,10 @@ use crate::cli::{
 };
 use crate::panels::{
     appearance::{AppearanceAction, show_appearance_drawer},
+    flight::{
+        FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
+        show_focus_flight_modal,
+    },
     hud::{
         ChromeAction, paint_bottom_progress_bar, show_bottom_floating_pill, show_focus_timer_hud,
         show_top_bar,
@@ -73,6 +77,7 @@ pub struct YejianDesktopApp {
     memory_store: ReadingMemoryStore,
     annotation_store: AnnotationStore,
     stats_store: ReadingStatsStore,
+    flight_store: FlightLogStore,
 
     tabs: Vec<DocumentTab>,
     active_tab: usize,
@@ -92,6 +97,7 @@ pub struct YejianDesktopApp {
     focus_ruler_enabled: bool,
     focus_ruler_y: f32,
     focus_timer: FocusTimerState,
+    focus_flight: FocusFlightController,
     fullscreen: bool,
 
     page_jump_editing: bool,
@@ -144,7 +150,13 @@ impl YejianDesktopApp {
         let memory_store = ReadingMemoryStore::default_store();
         let annotation_store = AnnotationStore::default_store();
         let stats_store = ReadingStatsStore::default_store();
+        let flight_store = FlightLogStore::default_store();
         let qa_mode = cli.qa_screenshot.is_some();
+        let focus_flight = FocusFlightController::from_log(if qa_mode {
+            Default::default()
+        } else {
+            flight_store.load_state()
+        });
 
         // Load global saved appearance preferences (skipped if QA mode wants clean defaults first)
         let mut appearance = AppearanceState::default();
@@ -279,6 +291,7 @@ impl YejianDesktopApp {
             memory_store,
             annotation_store,
             stats_store,
+            flight_store,
             tabs: Vec::new(),
             active_tab: 0,
             next_doc_id: 1,
@@ -297,6 +310,7 @@ impl YejianDesktopApp {
                 visible: cli.focus_timer,
                 ..Default::default()
             },
+            focus_flight,
             fullscreen: false,
             page_jump_editing: false,
             page_jump_buf: String::new(),
@@ -383,6 +397,14 @@ impl YejianDesktopApp {
             InitialPanel::Toolkit => {
                 app.toolkit_modal.open = true;
             }
+            InitialPanel::Flight => {
+                app.focus_flight.open = true;
+            }
+        }
+
+        if cli.focus_flight {
+            let doc_ctx = app.active_flight_doc_ctx();
+            app.focus_flight.seed_demo_in_flight(&doc_ctx, 0.44);
         }
 
         // Trigger initial search query if supplied via CLI
@@ -398,6 +420,62 @@ impl YejianDesktopApp {
         }
 
         app
+    }
+
+    fn active_flight_doc_ctx(&self) -> FlightDocContext {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            FlightDocContext {
+                doc_key: Some(tab.doc.doc_key().to_string()),
+                doc_title: Some(tab.title()),
+                current_page: Some(tab.current_page),
+            }
+        } else {
+            FlightDocContext::default()
+        }
+    }
+
+    fn apply_flight_actions(&mut self, actions: Vec<FlightUiAction>) {
+        for act in actions {
+            match act {
+                FlightUiAction::PersistLog => {
+                    if !self.qa_mode {
+                        let _ = self.flight_store.save_state(&self.focus_flight.log);
+                    }
+                }
+                FlightUiAction::ExportMarkdown(md) => {
+                    if let Some(save_path) = rfd::FileDialog::new()
+                        .set_title(crate::i18n::tr(
+                            "导出专注飞行护照与日志",
+                            "Export Focus Flight passport & log",
+                        ))
+                        .add_filter("Markdown", &["md"])
+                        .set_file_name(crate::i18n::tr(
+                            "yejian-专注飞行日志.md",
+                            "yejian-focus-flight-log.md",
+                        ))
+                        .save_file()
+                    {
+                        match std::fs::write(&save_path, md.as_bytes()) {
+                            Ok(()) => self.push_toast(
+                                crate::trf!(
+                                    "已导出飞行日志至 {}",
+                                    "Flight log exported to {}",
+                                    save_path.display()
+                                ),
+                                false,
+                            ),
+                            Err(e) => self.push_toast(
+                                crate::trf!("导出失败：{e}", "Export failed: {e}"),
+                                true,
+                            ),
+                        }
+                    }
+                }
+                FlightUiAction::Toast(msg) => {
+                    self.push_toast(msg, false);
+                }
+            }
+        }
     }
 
     fn current_palette(&self) -> YejianPalette {
@@ -1127,6 +1205,8 @@ impl YejianDesktopApp {
         if esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
+            } else if self.focus_flight.open {
+                self.focus_flight.open = false;
             } else if self.toolkit_modal.open {
                 self.toolkit_modal.open = false;
             } else if self.page_jump_editing {
@@ -1158,7 +1238,11 @@ impl YejianDesktopApp {
             return;
         }
 
-        if wants_kb || self.password_modal.is_some() || self.toolkit_modal.open {
+        if wants_kb
+            || self.password_modal.is_some()
+            || self.toolkit_modal.open
+            || self.focus_flight.open
+        {
             return;
         }
 
@@ -1171,6 +1255,7 @@ impl YejianDesktopApp {
                 no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::F),
                 no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::R),
                 no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
+                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
                 no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
                 no_cmd
                     && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
@@ -1189,6 +1274,7 @@ impl YejianDesktopApp {
             k_f,
             k_r,
             k_shift_r,
+            k_p,
             k_prev,
             k_next,
             k_plus,
@@ -1200,6 +1286,9 @@ impl YejianDesktopApp {
 
         if k_b {
             self.appearance_open = !self.appearance_open;
+        }
+        if k_p {
+            self.focus_flight.open = !self.focus_flight.open;
         }
         if k_t && !self.tabs.is_empty() {
             self.sidebar_open = !self.sidebar_open;
@@ -1339,6 +1428,9 @@ impl YejianDesktopApp {
                 }
                 ChromeAction::ToggleFocusTimer => {
                     self.focus_timer.visible = !self.focus_timer.visible;
+                }
+                ChromeAction::ToggleFocusFlight => {
+                    self.focus_flight.open = !self.focus_flight.open;
                 }
                 ChromeAction::ToggleToolkit => {
                     self.toolkit_modal.open = !self.toolkit_modal.open;
@@ -1771,6 +1863,37 @@ impl eframe::App for YejianDesktopApp {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
+        if self.focus_flight.is_flying() {
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                self.focus_flight.note_page_visit(tab.current_page);
+            }
+            if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
+                if !self.qa_mode {
+                    let _ = self.flight_store.save_state(&self.focus_flight.log);
+                }
+                let city = find_airport(&rec.to_iata)
+                    .map(|a| {
+                        if crate::i18n::is_en() {
+                            a.city_en
+                        } else {
+                            a.city_zh
+                        }
+                    })
+                    .unwrap_or(rec.to_iata.as_str());
+                self.push_toast(
+                    crate::trf!(
+                        "安全降落：{city} ({}) · +{:.0} km",
+                        "Landed in {city} ({}) · +{:.0} km",
+                        rec.to_iata,
+                        rec.distance_km
+                    ),
+                    false,
+                );
+            }
+            if self.focus_flight.is_running() && !self.qa_mode {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
         if let Some(t) = &self.toast
             && t.created_at.elapsed() >= Duration::from_secs(4)
         {
@@ -1990,6 +2113,8 @@ impl eframe::App for YejianDesktopApp {
                                 search_open,
                                 self.focus_ruler_enabled,
                                 self.focus_timer.visible,
+                                self.focus_flight.open,
+                                self.focus_flight.is_flying(),
                                 self.toolkit_modal.open,
                                 self.fullscreen,
                                 self.appearance.script_subtitle,
@@ -2025,15 +2150,40 @@ impl eframe::App for YejianDesktopApp {
                 &mut self.page_jump_buf,
                 &palette,
             );
-            show_focus_timer_hud(
+            let open_flight = show_focus_timer_hud(
                 &ctx,
                 &mut self.focus_timer,
                 tab,
                 central_viewport_rect,
                 &palette,
             );
+            if open_flight {
+                self.focus_flight.open = true;
+            }
             self.apply_chrome_actions(&ctx, pill_actions);
         }
+
+        let mini_hud_offset = if self.focus_timer.visible && !self.tabs.is_empty() {
+            218.0
+        } else {
+            0.0
+        };
+        show_flight_mini_hud(
+            &ctx,
+            &mut self.focus_flight,
+            central_viewport_rect,
+            mini_hud_offset,
+            &palette,
+        );
+
+        let flight_doc_ctx = self.active_flight_doc_ctx();
+        let flight_actions = show_focus_flight_modal(
+            &ctx,
+            &mut self.focus_flight,
+            &flight_doc_ctx,
+            &palette,
+        );
+        self.apply_flight_actions(flight_actions);
 
         let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2121,6 +2271,8 @@ impl eframe::App for YejianDesktopApp {
             self.record_tab_session_and_memory(idx);
         }
         self.persist_global_preferences();
+        self.focus_flight.sync_prefs_to_log();
+        let _ = self.flight_store.save_state(&self.focus_flight.log);
     }
 }
 

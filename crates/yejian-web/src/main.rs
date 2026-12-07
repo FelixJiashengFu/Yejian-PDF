@@ -25,6 +25,9 @@ mod icons;
 #[path = "../../yejian-desktop/src/style.rs"]
 #[allow(dead_code)]
 mod style;
+#[path = "../../yejian-desktop/src/panels/flight.rs"]
+#[allow(dead_code)]
+mod flight;
 
 mod app;
 mod platform;
