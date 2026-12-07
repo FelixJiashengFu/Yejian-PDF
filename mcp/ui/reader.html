@@ -3232,7 +3232,7 @@
           const res = await this.request(
             'ui/initialize',
             {
-              appInfo: { name: 'Yejian PDF', version: '2.0.0' },
+              appInfo: { name: 'Yejian PDF', version: '2.1.0' },
               appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
               protocolVersion: '2026-01-26',
             },
@@ -3366,7 +3366,7 @@
             const result = await postMcp(connection, 'initialize', {
               protocolVersion: '2025-11-25',
               capabilities: {},
-              clientInfo: { name: 'Yejian PDF Reader', version: '2.0.0' },
+              clientInfo: { name: 'Yejian PDF Reader', version: '2.1.0' },
             });
             connection.protocolVersion = result.protocolVersion;
             await postMcp(connection, 'notifications/initialized', {}, true);

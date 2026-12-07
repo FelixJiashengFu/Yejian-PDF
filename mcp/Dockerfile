@@ -1,6 +1,6 @@
-# Multi-stage Rust build for Yejian PDF Native MCP Server (yejian-pdf-mcp v2.0.0)
+# Multi-stage Rust build for Yejian PDF Native MCP Server (yejian-pdf-mcp v2.1.0)
 # Build from repository root:
-#   docker build -f mcp/Dockerfile -t yejian-pdf-mcp:2.0.0 .
+#   docker build -f mcp/Dockerfile -t yejian-pdf-mcp:2.1.0 .
 # Or from mcp/ via docker compose:
 #   cd mcp && docker compose up -d --build
 

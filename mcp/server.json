@@ -3,7 +3,7 @@
   "name": "io.github.FelixJiashengFu/yejian-pdf-mcp",
   "title": "Yejian PDF (页间 PDF) Native Rust MCP Server",
   "description": "Read, search, and render PDFs in HiDPI with an interactive reader and a PDF toolkit.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "repository": {
     "url": "https://github.com/FelixJiashengFu/Yejian-PDF",
     "source": "github",
