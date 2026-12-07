@@ -20,8 +20,8 @@ jobs:
           - platform: win-x64
             runner: windows-2025
             pdfium_sha256: 7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f
-            release_lto: "false"
-            release_codegen_units: 16
+            release_lto: thin
+            release_codegen_units: 1
           - platform: mac-arm64
             runner: macos-15
             pdfium_sha256: c300f2e27aa33b08d68ca0170491a0d99197eea932f63b817d57745d0ab22ca0

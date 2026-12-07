@@ -1,4 +1,5 @@
 //! Entry point for **Yejian PDF (页间 PDF)** — Native Rust Retina/HiDPI Desktop PDF Reader.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod cache;
@@ -19,6 +20,16 @@ use yejian_core::YEJIAN_RUST_VERSION;
 
 use crate::app::YejianDesktopApp;
 use crate::cli::CliArgs;
+
+/// Load the Yejian PDF brand mark for the native window/taskbar icon.
+///
+/// The same artwork is embedded as a Windows executable resource by
+/// `build.rs` (so Explorer and the taskbar show it even before the window
+/// opens); this is the runtime copy eframe needs for the live window icon.
+fn load_app_icon() -> egui::IconData {
+    let bytes = include_bytes!("../assets/icon.png");
+    eframe::icon_data::from_png_bytes(bytes).expect("bundled assets/icon.png must decode")
+}
 
 fn main() -> eframe::Result<()> {
     let _ = tracing_subscriber::fmt()
@@ -73,7 +84,8 @@ fn main() -> eframe::Result<()> {
             .with_title("页间 PDF — Yejian PDF")
             .with_inner_size(initial_size)
             .with_min_inner_size([840.0, 560.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(load_app_icon()),
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             wgpu_setup: eframe::egui_wgpu::WgpuSetup::CreateNew(wgpu_setup),
             ..Default::default()

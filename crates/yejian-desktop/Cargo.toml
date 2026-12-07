@@ -23,3 +23,9 @@ tracing-subscriber.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # Enable the Linux window backends without pulling in eframe's optional GL renderer.
 egui-winit = { version = "0.38.0", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+# Embeds assets/icon.ico into yejian-pdf.exe (build.rs) so Explorer, the
+# taskbar, and the installer show the Yejian PDF icon instead of a generic
+# Rust binary icon.
+winresource = "0.1"
