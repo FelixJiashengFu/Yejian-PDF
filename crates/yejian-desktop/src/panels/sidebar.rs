@@ -58,9 +58,21 @@ pub fn show_sidebar_drawer(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let tabs = [
-            (SidebarTab::Thumbnails, IconKind::Thumbnails, "缩略图"),
-            (SidebarTab::Outline, IconKind::Outline, "目录"),
-            (SidebarTab::Bookmarks, IconKind::Bookmark, "笔记"),
+            (
+                SidebarTab::Thumbnails,
+                IconKind::Thumbnails,
+                crate::i18n::tr("缩略图", "Thumbnails"),
+            ),
+            (
+                SidebarTab::Outline,
+                IconKind::Outline,
+                crate::i18n::tr("目录", "Contents"),
+            ),
+            (
+                SidebarTab::Bookmarks,
+                IconKind::Bookmark,
+                crate::i18n::tr("笔记", "Notes"),
+            ),
         ];
         let current = tabs
             .iter()
@@ -82,7 +94,13 @@ pub fn show_sidebar_drawer(
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glass_ui::close_button(ui, "收起侧栏 (T)", palette).clicked() {
+            if glass_ui::close_button(
+                ui,
+                crate::i18n::tr("收起侧栏 (T)", "Hide sidebar (T)"),
+                palette,
+            )
+            .clicked()
+            {
                 actions.push(SidebarAction::Close);
             }
         });
@@ -282,14 +300,14 @@ fn show_outline_tab(
         ui.add_space(24.0);
         ui.vertical_centered(|ui| {
             ui.label(
-                RichText::new("此文档未包含嵌入目录")
+                RichText::new(crate::i18n::tr("此文档未包含嵌入目录", "This document has no embedded table of contents"))
                     .size(13.0)
                     .color(palette.text_secondary),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new(
-                    "可切换至「缩略图」快速浏览全部页面，\n或使用 ⌘D 在关键页面添加个人书签。",
+                    crate::i18n::tr("可切换至「缩略图」快速浏览全部页面，\n或使用 ⌘D 在关键页面添加个人书签。", "Switch to Thumbnails to browse every page,\nor press ⌘D to bookmark key pages."),
                 )
                 .size(11.5)
                 .color(palette.text_muted),
@@ -472,21 +490,38 @@ fn show_bookmarks_and_notes_tab(
     // Quick action bar: Bookmark current page + Export Markdown
     ui.horizontal(|ui| {
         let bm_label = if bookmarked_now {
-            format!("取消第 {} 页书签", tab.current_page)
+            crate::trf!(
+                "取消第 {} 页书签",
+                "Remove bookmark on page {}",
+                tab.current_page
+            )
         } else {
-            format!("+ 收藏第 {} 页", tab.current_page)
+            crate::trf!("+ 收藏第 {} 页", "+ Bookmark page {}", tab.current_page)
         };
         if glass_ui::chip(ui, None, &bm_label, !bookmarked_now, palette, 28.0)
-            .on_hover_text("快捷键：⌘D / Ctrl+D")
+            .on_hover_text(crate::i18n::tr(
+                "快捷键：⌘D / Ctrl+D",
+                "Shortcut: ⌘D / Ctrl+D",
+            ))
             .clicked()
         {
             actions.push(SidebarAction::ToggleBookmarkCurrentPage);
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glass_ui::chip(ui, None, "导出 MD", false, palette, 28.0)
-                .on_hover_text("将所有书签、高亮摘录与笔记导出为 Markdown")
-                .clicked()
+            if glass_ui::chip(
+                ui,
+                None,
+                crate::i18n::tr("导出 MD", "Export MD"),
+                false,
+                palette,
+                28.0,
+            )
+            .on_hover_text(crate::i18n::tr(
+                "将所有书签、高亮摘录与笔记导出为 Markdown",
+                "Export all bookmarks, highlights and notes as Markdown",
+            ))
+            .clicked()
             {
                 actions.push(SidebarAction::ExportMarkdownNotes);
             }
@@ -498,16 +533,23 @@ fn show_bookmarks_and_notes_tab(
     // Quick note composer for current page
     crate::glass_ui::section(ui, palette, Margin::same(8), |ui| {
         ui.label(
-            RichText::new(format!("为第 {} 页添加笔记", tab.current_page))
-                .size(11.5)
-                .color(palette.text_secondary),
+            RichText::new(crate::trf!(
+                "为第 {} 页添加笔记",
+                "Add a note to page {}",
+                tab.current_page
+            ))
+            .size(11.5)
+            .color(palette.text_secondary),
         );
         ui.add_space(4.0);
         ui.add(
             egui::TextEdit::multiline(&mut tab.new_note_draft)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY)
-                .hint_text("输入阅读批注或要点..."),
+                .hint_text(crate::i18n::tr(
+                    "输入阅读批注或要点...",
+                    "Write a note or key point...",
+                )),
         );
         ui.add_space(4.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -515,7 +557,9 @@ fn show_bookmarks_and_notes_tab(
             if ui
                 .add_enabled(
                     can_save,
-                    egui::Button::new(RichText::new("保存笔记").size(11.5)),
+                    egui::Button::new(
+                        RichText::new(crate::i18n::tr("保存笔记", "Save note")).size(11.5),
+                    ),
                 )
                 .clicked()
             {
@@ -539,17 +583,24 @@ fn show_bookmarks_and_notes_tab(
 
             // 1. Bookmarks
             ui.label(
-                RichText::new(format!("书签 ({})", tab.annotations.bookmarks.len()))
-                    .size(12.0)
-                    .strong()
-                    .color(palette.text_primary),
+                RichText::new(crate::trf!(
+                    "书签 ({})",
+                    "Bookmarks ({})",
+                    tab.annotations.bookmarks.len()
+                ))
+                .size(12.0)
+                .strong()
+                .color(palette.text_primary),
             );
             ui.add_space(4.0);
             if tab.annotations.bookmarks.is_empty() {
                 ui.label(
-                    RichText::new("暂无书签，按 ⌘D 可随时收藏当前页。")
-                        .size(11.0)
-                        .color(palette.text_muted),
+                    RichText::new(crate::i18n::tr(
+                        "暂无书签，按 ⌘D 可随时收藏当前页。",
+                        "No bookmarks yet. Press ⌘D to bookmark the current page.",
+                    ))
+                    .size(11.0)
+                    .color(palette.text_muted),
                 );
             } else {
                 for bm in tab.annotations.bookmarks.clone() {
@@ -581,7 +632,13 @@ fn show_bookmarks_and_notes_tab(
                                         IconKind::Trash,
                                         palette.text_muted,
                                     );
-                                    if dresp.on_hover_text("删除书签").clicked() {
+                                    if dresp
+                                        .on_hover_text(crate::i18n::tr(
+                                            "删除书签",
+                                            "Delete bookmark",
+                                        ))
+                                        .clicked()
+                                    {
                                         actions.push(SidebarAction::RemoveBookmark(bm.id));
                                     }
                                 },
@@ -596,17 +653,24 @@ fn show_bookmarks_and_notes_tab(
 
             // 2. Highlights
             ui.label(
-                RichText::new(format!("高亮摘录 ({})", tab.annotations.highlights.len()))
-                    .size(12.0)
-                    .strong()
-                    .color(palette.text_primary),
+                RichText::new(crate::trf!(
+                    "高亮摘录 ({})",
+                    "Highlights ({})",
+                    tab.annotations.highlights.len()
+                ))
+                .size(12.0)
+                .strong()
+                .color(palette.text_primary),
             );
             ui.add_space(4.0);
             if tab.annotations.highlights.is_empty() {
                 ui.label(
-                    RichText::new("在页面正文拖拽划词即可添加多色高亮与批注。")
-                        .size(11.0)
-                        .color(palette.text_muted),
+                    RichText::new(crate::i18n::tr(
+                        "在页面正文拖拽划词即可添加多色高亮与批注。",
+                        "Drag across text on a page to add colored highlights and comments.",
+                    ))
+                    .size(11.0)
+                    .color(palette.text_muted),
                 );
             } else {
                 for hl in tab.annotations.highlights.clone() {
@@ -619,10 +683,11 @@ fn show_bookmarks_and_notes_tab(
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!(
+                                        RichText::new(crate::trf!(
                                             "第 {} 页 · {}",
+                                            "Page {} · {}",
                                             hl.page,
-                                            hl.color.label_zh()
+                                            crate::i18n::highlight_label(hl.color)
                                         ))
                                         .size(11.0)
                                         .color(palette.text_secondary),
@@ -644,10 +709,19 @@ fn show_bookmarks_and_notes_tab(
                                         IconKind::Trash,
                                         palette.text_muted,
                                     );
-                                    if tresp.on_hover_text("删除高亮").clicked() {
+                                    if tresp
+                                        .on_hover_text(crate::i18n::tr(
+                                            "删除高亮",
+                                            "Delete highlight",
+                                        ))
+                                        .clicked()
+                                    {
                                         actions.push(SidebarAction::RemoveHighlight(hl.id.clone()));
                                     }
-                                    if ui.small_button("批注").clicked() {
+                                    if ui
+                                        .small_button(crate::i18n::tr("批注", "Comment"))
+                                        .clicked()
+                                    {
                                         if is_editing {
                                             tab.editing_highlight_id = None;
                                         } else {
@@ -669,7 +743,7 @@ fn show_bookmarks_and_notes_tab(
                             ui.add_space(4.0);
                             ui.text_edit_multiline(&mut tab.editing_highlight_note_draft);
                             ui.horizontal(|ui| {
-                                if ui.small_button("保存").clicked() {
+                                if ui.small_button(crate::i18n::tr("保存", "Save")).clicked() {
                                     let note_opt =
                                         if tab.editing_highlight_note_draft.trim().is_empty() {
                                             None
@@ -684,7 +758,7 @@ fn show_bookmarks_and_notes_tab(
                                     });
                                     tab.editing_highlight_id = None;
                                 }
-                                if ui.small_button("取消").clicked() {
+                                if ui.small_button(crate::i18n::tr("取消", "Cancel")).clicked() {
                                     tab.editing_highlight_id = None;
                                 }
                             });
@@ -693,7 +767,7 @@ fn show_bookmarks_and_notes_tab(
                         {
                             ui.add_space(3.0);
                             ui.label(
-                                RichText::new(format!("批注：{note}"))
+                                RichText::new(crate::trf!("批注：{note}", "Comment: {note}"))
                                     .size(11.0)
                                     .color(palette.accent_warm),
                             );
@@ -707,15 +781,19 @@ fn show_bookmarks_and_notes_tab(
 
             // 3. Page Notes
             ui.label(
-                RichText::new(format!("页面笔记 ({})", tab.annotations.notes.len()))
-                    .size(12.0)
-                    .strong()
-                    .color(palette.text_primary),
+                RichText::new(crate::trf!(
+                    "页面笔记 ({})",
+                    "Page notes ({})",
+                    tab.annotations.notes.len()
+                ))
+                .size(12.0)
+                .strong()
+                .color(palette.text_primary),
             );
             ui.add_space(4.0);
             if tab.annotations.notes.is_empty() {
                 ui.label(
-                    RichText::new("尚未添加笔记。")
+                    RichText::new(crate::i18n::tr("尚未添加笔记。", "No notes yet."))
                         .size(11.0)
                         .color(palette.text_muted),
                 );
@@ -727,9 +805,13 @@ fn show_bookmarks_and_notes_tab(
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new(format!("第 {} 页", note.page))
-                                            .size(11.0)
-                                            .color(palette.accent_warm),
+                                        RichText::new(crate::trf!(
+                                            "第 {} 页",
+                                            "Page {}",
+                                            note.page
+                                        ))
+                                        .size(11.0)
+                                        .color(palette.accent_warm),
                                     )
                                     .frame(false),
                                 )
@@ -748,11 +830,15 @@ fn show_bookmarks_and_notes_tab(
                                         IconKind::Trash,
                                         palette.text_muted,
                                     );
-                                    if tresp.on_hover_text("删除笔记").clicked() {
+                                    if tresp
+                                        .on_hover_text(crate::i18n::tr("删除笔记", "Delete note"))
+                                        .clicked()
+                                    {
                                         actions
                                             .push(SidebarAction::RemovePageNote(note.id.clone()));
                                     }
-                                    if ui.small_button("编辑").clicked() {
+                                    if ui.small_button(crate::i18n::tr("编辑", "Edit")).clicked()
+                                    {
                                         if is_editing {
                                             tab.editing_note_id = None;
                                         } else {
@@ -767,7 +853,7 @@ fn show_bookmarks_and_notes_tab(
                         if is_editing {
                             ui.text_edit_multiline(&mut tab.editing_note_draft);
                             ui.horizontal(|ui| {
-                                if ui.small_button("保存").clicked() {
+                                if ui.small_button(crate::i18n::tr("保存", "Save")).clicked() {
                                     let updated = tab.editing_note_draft.trim().to_string();
                                     if !updated.is_empty() {
                                         actions.push(SidebarAction::UpdatePageNote {
@@ -777,7 +863,7 @@ fn show_bookmarks_and_notes_tab(
                                     }
                                     tab.editing_note_id = None;
                                 }
-                                if ui.small_button("取消").clicked() {
+                                if ui.small_button(crate::i18n::tr("取消", "Cancel")).clicked() {
                                     tab.editing_note_id = None;
                                 }
                             });

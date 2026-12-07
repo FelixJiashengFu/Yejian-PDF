@@ -171,6 +171,14 @@ impl YejianDesktopApp {
             if let Some(tone) = prefs.ui_tone {
                 appearance.ui_tone = tone;
             }
+            appearance.language = prefs
+                .language
+                .as_deref()
+                .and_then(crate::i18n::Lang::parse)
+                .unwrap_or_else(crate::i18n::Lang::from_system);
+            if let Some(v) = prefs.script_subtitle {
+                appearance.script_subtitle = v;
+            }
             if let Some(pi) = prefs.preserve_images {
                 appearance.preserve_images = pi;
             }
@@ -198,6 +206,10 @@ impl YejianDesktopApp {
         }
 
         // Apply explicit CLI appearance overrides
+        if let Some(lang) = cli.language {
+            appearance.language = lang;
+        }
+        crate::i18n::set_lang(appearance.language);
         if let Some(bg_arg) = cli.background.as_deref() {
             match resolve_cli_background(bg_arg) {
                 Ok(bg_opt) => {
@@ -311,7 +323,10 @@ impl YejianDesktopApp {
 
         if app.engine.backend_kind() == BackendKind::HayroFallback && !app.qa_mode {
             app.push_toast(
-                "未检测到 libpdfium，已自动切换至纯 Rust Hayro 渲染引擎",
+                crate::i18n::tr(
+                    "未检测到 libpdfium，已自动切换至纯 Rust Hayro 渲染引擎",
+                    "libpdfium not found; switched to the pure-Rust Hayro engine",
+                ),
                 false,
             );
         }
@@ -408,8 +423,8 @@ impl YejianDesktopApp {
 
     fn open_file_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("打开 PDF 文档")
-            .add_filter("PDF 文档", &["pdf"])
+            .set_title(crate::i18n::tr("打开 PDF 文档", "Open PDF document"))
+            .add_filter(crate::i18n::tr("PDF 文档", "PDF document"), &["pdf"])
             .pick_file()
         {
             self.open_pdf_path(&path, None, false);
@@ -431,7 +446,13 @@ impl YejianDesktopApp {
                 self.active_tab = self.tabs.len() - 1;
             }
             Err(e) => {
-                self.push_toast(format!("打开内置示例文档失败：{e}"), true);
+                self.push_toast(
+                    crate::trf!(
+                        "打开内置示例文档失败：{e}",
+                        "Could not open the built-in sample: {e}"
+                    ),
+                    true,
+                );
             }
         }
     }
@@ -510,12 +531,21 @@ impl YejianDesktopApp {
                 self.password_modal = Some(PasswordModalState {
                     path: path.to_path_buf(),
                     password_input: String::new(),
-                    error_message: Some("密码不正确，请重新输入。".to_string()),
+                    error_message: Some(
+                        crate::i18n::tr(
+                            "密码不正确，请重新输入。",
+                            "Wrong password. Please try again.",
+                        )
+                        .to_string(),
+                    ),
                     focus_requested: true,
                 });
             }
             Err(e) => {
-                self.push_toast(format!("无法打开 PDF：{e}"), true);
+                self.push_toast(
+                    crate::trf!("无法打开 PDF：{e}", "Could not open PDF: {e}"),
+                    true,
+                );
             }
         }
     }
@@ -657,6 +687,8 @@ impl YejianDesktopApp {
             focus_ruler: Some(self.focus_ruler_enabled),
             window_width: None,
             window_height: None,
+            language: Some(self.appearance.language.id().to_string()),
+            script_subtitle: Some(self.appearance.script_subtitle),
         };
         let _ = self.memory_store.save_preferences(patch);
     }
@@ -776,14 +808,20 @@ impl YejianDesktopApp {
                 .remove_bookmark(&doc_key, &existing.id)
             {
                 tab.annotations.bookmarks.retain(|b| b.id != existing.id);
-                self.push_toast(format!("已取消第 {page} 页书签"), false);
+                self.push_toast(
+                    crate::trf!("已取消第 {page} 页书签", "Removed bookmark on page {page}"),
+                    false,
+                );
             }
         } else {
-            let title = format!("第 {page} 页");
+            let title = crate::trf!("第 {page} 页", "Page {page}");
             if let Ok(entry) = self.annotation_store.add_bookmark(&doc_key, page, title) {
                 tab.annotations.bookmarks.push(entry);
                 tab.annotations.bookmarks.sort_by_key(|b| b.page);
-                self.push_toast(format!("已收藏第 {page} 页书签"), false);
+                self.push_toast(
+                    crate::trf!("已收藏第 {page} 页书签", "Bookmarked page {page}"),
+                    false,
+                );
             }
         }
     }
@@ -798,14 +836,24 @@ impl YejianDesktopApp {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "notes".to_string());
         if let Some(save_path) = rfd::FileDialog::new()
-            .set_title("导出 Markdown 阅读笔记")
+            .set_title(crate::i18n::tr(
+                "导出 Markdown 阅读笔记",
+                "Export reading notes as Markdown",
+            ))
             .add_filter("Markdown", &["md"])
-            .set_file_name(format!("{stem}-笔记.md"))
+            .set_file_name(crate::trf!("{stem}-笔记.md", "{stem}-notes.md"))
             .save_file()
         {
             match std::fs::write(&save_path, md.as_bytes()) {
-                Ok(()) => self.push_toast(format!("已导出笔记至 {}", save_path.display()), false),
-                Err(e) => self.push_toast(format!("导出失败：{e}"), true),
+                Ok(()) => self.push_toast(
+                    crate::trf!(
+                        "已导出笔记至 {}",
+                        "Notes exported to {}",
+                        save_path.display()
+                    ),
+                    false,
+                ),
+                Err(e) => self.push_toast(crate::trf!("导出失败：{e}", "Export failed: {e}"), true),
             }
         }
     }
@@ -820,10 +868,19 @@ impl YejianDesktopApp {
                 self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
                 self.invalidate_background();
                 self.persist_global_preferences();
-                self.push_toast("已应用自定义背景图片", false);
+                self.push_toast(
+                    crate::i18n::tr("已应用自定义背景图片", "Custom background image applied"),
+                    false,
+                );
             }
             Err(e) => {
-                self.push_toast(format!("无法加载背景图片：{e}"), true);
+                self.push_toast(
+                    crate::trf!(
+                        "无法加载背景图片：{e}",
+                        "Could not load background image: {e}"
+                    ),
+                    true,
+                );
             }
         }
     }
@@ -1005,12 +1062,18 @@ impl YejianDesktopApp {
                             ToolkitOutcome::MultiOutput { title, .. } => {
                                 Some((title.clone(), false))
                             }
-                            ToolkitOutcome::ExportedImages { count, .. } => {
-                                Some((format!("已导出 {count} 张高清页面图片"), false))
-                            }
-                            ToolkitOutcome::Inspected(_) => {
-                                Some(("文档体检已完成".to_string(), false))
-                            }
+                            ToolkitOutcome::ExportedImages { count, .. } => Some((
+                                crate::trf!(
+                                    "已导出 {count} 张高清页面图片",
+                                    "Exported {count} high-resolution page images"
+                                ),
+                                false,
+                            )),
+                            ToolkitOutcome::Inspected(_) => Some((
+                                crate::i18n::tr("文档体检已完成", "Document inspection complete")
+                                    .to_string(),
+                                false,
+                            )),
                             ToolkitOutcome::Error(e) => Some((e.clone(), true)),
                         };
                         self.toolkit_modal.last_outcome = Some(outcome);
@@ -1184,6 +1247,34 @@ impl YejianDesktopApp {
         }
     }
 
+    /// Proportional zoom (wheel, trackpad or touch pinch) around `anchor`.
+    fn zoom_active_by(&mut self, factor: f32, anchor: egui::Vec2) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let base = match tab.zoom_mode {
+                ZoomMode::Custom(pct) => pct,
+                ZoomMode::FitWidth | ZoomMode::FitPage => tab.effective_zoom_pct,
+            };
+            let next = (base * factor).clamp(25.0, 500.0);
+            if (next - base).abs() < 0.01 {
+                return;
+            }
+            let ratio = next / base.max(1.0);
+            tab.zoom_anchor = Some(match tab.zoom_anchor {
+                // Several steps before the next frame compose around the same point.
+                Some(prev) => crate::state::ZoomAnchor {
+                    point: anchor,
+                    ratio: prev.ratio * ratio,
+                },
+                None => crate::state::ZoomAnchor {
+                    point: anchor,
+                    ratio,
+                },
+            });
+            tab.zoom_mode = ZoomMode::Custom(next);
+            tab.effective_zoom_pct = next;
+        }
+    }
+
     fn adjust_active_zoom(&mut self, delta_pct: f32) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let base = match tab.zoom_mode {
@@ -1308,10 +1399,20 @@ impl YejianDesktopApp {
                     self.persist_global_preferences();
                     self.persist_active_tab_memory();
                 }
+                AppearanceAction::InterfaceChanged => {
+                    crate::i18n::set_lang(self.appearance.language);
+                    self.persist_global_preferences();
+                }
                 AppearanceAction::PickCustomBgImage => {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_title("选择本地背景图片")
-                        .add_filter("图片文件", &["png", "jpg", "jpeg", "webp"])
+                        .set_title(crate::i18n::tr(
+                            "选择本地背景图片",
+                            "Choose a background image",
+                        ))
+                        .add_filter(
+                            crate::i18n::tr("图片文件", "Image files"),
+                            &["png", "jpg", "jpeg", "webp"],
+                        )
                         .pick_file()
                     {
                         self.load_custom_background_image(&path);
@@ -1332,7 +1433,13 @@ impl YejianDesktopApp {
                     self.invalidate_background();
                     self.invalidate_renders();
                     self.persist_global_preferences();
-                    self.push_toast("已恢复默认阅读外观", false);
+                    self.push_toast(
+                        crate::i18n::tr(
+                            "已恢复默认阅读外观",
+                            "Reading appearance reset to defaults",
+                        ),
+                        false,
+                    );
                 }
                 AppearanceAction::ApplyRecommendedPair { bg_id, ink_id } => {
                     self.appearance.custom_bg_image = None;
@@ -1373,7 +1480,10 @@ impl YejianDesktopApp {
                         if let Ok(entry) = self.annotation_store.add_note(&key, page, content, None)
                         {
                             tab.annotations.notes.push(entry);
-                            self.push_toast(format!("已保存第 {page} 页笔记"), false);
+                            self.push_toast(
+                                crate::trf!("已保存第 {page} 页笔记", "Saved note on page {page}"),
+                                false,
+                            );
                         }
                     }
                 }
@@ -1439,7 +1549,10 @@ impl YejianDesktopApp {
                 }
                 ViewportAction::CopyText(txt) => {
                     ctx.copy_text(txt);
-                    self.push_toast("已复制选中文本", false);
+                    self.push_toast(
+                        crate::i18n::tr("已复制选中文本", "Copied selected text"),
+                        false,
+                    );
                 }
                 ViewportAction::AddHighlight {
                     page,
@@ -1457,7 +1570,9 @@ impl YejianDesktopApp {
                         tab.new_note_draft = format!("「{quote}」\n");
                     }
                 }
-                ViewportAction::ZoomDelta(d) => self.adjust_active_zoom(d),
+                ViewportAction::ZoomBy { factor, anchor } => {
+                    self.zoom_active_by(factor, anchor);
+                }
             }
         }
     }
@@ -1476,7 +1591,14 @@ impl YejianDesktopApp {
                 .add_highlight(&key, page, color, quote, None, rects)
             {
                 tab.annotations.highlights.push(entry);
-                self.push_toast(format!("已添加{}高亮", color.label_zh()), false);
+                self.push_toast(
+                    crate::trf!(
+                        "已添加{}高亮",
+                        "Added {} highlight",
+                        crate::i18n::highlight_label(color)
+                    ),
+                    false,
+                );
             }
         }
     }
@@ -1870,6 +1992,7 @@ impl eframe::App for YejianDesktopApp {
                                 self.focus_timer.visible,
                                 self.toolkit_modal.open,
                                 self.fullscreen,
+                                self.appearance.script_subtitle,
                                 &palette,
                             );
                         });
@@ -1976,7 +2099,7 @@ impl eframe::App for YejianDesktopApp {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                "松开鼠标以打开 PDF 文档",
+                crate::i18n::tr("松开鼠标以打开 PDF 文档", "Release to open the PDF"),
                 egui::FontId::proportional(20.0),
                 Color32::WHITE,
             );

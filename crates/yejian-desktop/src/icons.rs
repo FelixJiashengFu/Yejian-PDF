@@ -1,7 +1,7 @@
 //! Crisp custom vector icons rendered via `egui::Painter` — zero broken OS emoji glyphs.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Rect, Response, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::glass::{Glass, Surface};
@@ -60,7 +60,7 @@ pub fn draw_yejian_seal(painter: &egui::Painter, rect: Rect) {
         rect.center() + vec2(0.0, -0.5),
         Align2::CENTER_CENTER,
         "页",
-        FontId::proportional(rect.height() * 0.6),
+        crate::style::kai(rect.height() * 0.66),
         YEJIAN_SEAL_INK,
     );
 }

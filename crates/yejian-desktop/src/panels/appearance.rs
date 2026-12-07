@@ -29,7 +29,12 @@ pub enum AppearanceAction {
     PickCustomBgImage,
     ClearCustomBgImage,
     ResetAll,
-    ApplyRecommendedPair { bg_id: String, ink_id: String },
+    /// Interface language or brand subtitle changed.
+    InterfaceChanged,
+    ApplyRecommendedPair {
+        bg_id: String,
+        ink_id: String,
+    },
 }
 
 /// Render the serene Yejian `阅读外观` right drawer.
@@ -69,19 +74,28 @@ pub fn show_appearance_drawer(
             });
             ui.add_space(2.0);
             ui.label(
-                RichText::new("阅读外观")
+                RichText::new(crate::i18n::tr("阅读外观", "Reading appearance"))
                     .size(22.0)
                     .strong()
                     .color(palette.text_primary),
             );
             ui.label(
-                RichText::new("背景与纸墨，各自成景。")
-                    .size(11.5)
-                    .color(palette.text_secondary),
+                RichText::new(crate::i18n::tr(
+                    "背景与纸墨，各自成景。",
+                    "Background and ink, each its own scene.",
+                ))
+                .size(11.5)
+                .color(palette.text_secondary),
             );
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-            if glass_ui::close_button(ui, "关闭外观面板 (B)", palette).clicked() {
+            if glass_ui::close_button(
+                ui,
+                crate::i18n::tr("关闭外观面板 (B)", "Close appearance panel (B)"),
+                palette,
+            )
+            .clicked()
+            {
                 actions.push(AppearanceAction::Close);
             }
         });
@@ -91,9 +105,18 @@ pub fn show_appearance_drawer(
 
     // Glass segmented tabs: 背景 24 | 纸墨 15 | 清晰
     let tabs = [
-        (AppearanceTab::Backgrounds, Seg::text("背景").badge("24")),
-        (AppearanceTab::PaperInks, Seg::text("纸墨").badge("15")),
-        (AppearanceTab::Clarity, Seg::text("清晰")),
+        (
+            AppearanceTab::Backgrounds,
+            Seg::text(crate::i18n::tr("背景", "Backdrop")).badge("24"),
+        ),
+        (
+            AppearanceTab::PaperInks,
+            Seg::text(crate::i18n::tr("纸墨", "Ink")).badge("15"),
+        ),
+        (
+            AppearanceTab::Clarity,
+            Seg::text(crate::i18n::tr("清晰", "Clarity")),
+        ),
     ];
     let current = tabs
         .iter()
@@ -156,18 +179,33 @@ pub fn show_appearance_drawer(
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!(
+            RichText::new(crate::trf!(
                 "当前 · {} / {}",
+                "Now · {} / {}",
                 appearance.background_display_name(),
-                appearance.paper_ink.name_zh
+                if crate::i18n::is_en() {
+                    &appearance.paper_ink.name_en
+                } else {
+                    &appearance.paper_ink.name_zh
+                }
             ))
             .size(11.5)
             .color(palette.text_secondary),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glass_ui::chip(ui, None, "恢复默认", false, palette, 26.0)
-                .on_hover_text("重置背景、纸墨与清晰度为默认设置")
-                .clicked()
+            if glass_ui::chip(
+                ui,
+                None,
+                crate::i18n::tr("恢复默认", "Reset"),
+                false,
+                palette,
+                26.0,
+            )
+            .on_hover_text(crate::i18n::tr(
+                "重置背景、纸墨与清晰度为默认设置",
+                "Reset backdrop, ink and clarity to defaults",
+            ))
+            .clicked()
             {
                 actions.push(AppearanceAction::ResetAll);
             }
@@ -189,11 +227,14 @@ fn show_backgrounds_tab(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
         for (filter, label) in [
-            (BgGroupFilter::All, "全部 24"),
-            (BgGroupFilter::Solid, "素色"),
-            (BgGroupFilter::Gradient, "渐变"),
-            (BgGroupFilter::Texture, "纹理"),
-            (BgGroupFilter::Atmosphere, "氛围"),
+            (BgGroupFilter::All, crate::i18n::tr("全部 24", "All 24")),
+            (BgGroupFilter::Solid, crate::i18n::tr("素色", "Solid")),
+            (BgGroupFilter::Gradient, crate::i18n::tr("渐变", "Gradient")),
+            (BgGroupFilter::Texture, crate::i18n::tr("纹理", "Texture")),
+            (
+                BgGroupFilter::Atmosphere,
+                crate::i18n::tr("氛围", "Ambient"),
+            ),
         ] {
             let active = *bg_filter == filter;
             if glass_ui::lens_chip(ui, label, active, palette, 26.0).clicked() {
@@ -246,7 +287,7 @@ fn show_backgrounds_tab(
                     paint_selection_ring(ui, rect, is_selected, resp.hovered(), palette);
                     ui.add_space(3.0);
                     ui.label(
-                        RichText::new(preset.name_zh)
+                        RichText::new(crate::i18n::tr(preset.name_zh, preset.name_en))
                             .size(11.5)
                             .color(if is_selected {
                                 palette.text_primary
@@ -254,7 +295,13 @@ fn show_backgrounds_tab(
                                 palette.text_secondary
                             }),
                     );
-                    if resp.on_hover_text(preset.description_zh).clicked() {
+                    if resp
+                        .on_hover_text(crate::i18n::tr(
+                            preset.description_zh,
+                            preset.description_en,
+                        ))
+                        .clicked()
+                    {
                         appearance.custom_bg_image = None;
                         appearance.custom_bg_path = None;
                         appearance.background_id = Some(preset.id.to_string());
@@ -270,7 +317,15 @@ fn show_backgrounds_tab(
     ui.horizontal(|ui| {
         let none_active =
             appearance.custom_bg_image.is_none() && appearance.background_id.is_none();
-        if glass_ui::lens_chip(ui, "纯素无背景", none_active, palette, 26.0).clicked() {
+        if glass_ui::lens_chip(
+            ui,
+            crate::i18n::tr("纯素无背景", "No backdrop"),
+            none_active,
+            palette,
+            26.0,
+        )
+        .clicked()
+        {
             appearance.custom_bg_image = None;
             appearance.custom_bg_path = None;
             appearance.background_id = None;
@@ -279,15 +334,29 @@ fn show_backgrounds_tab(
     });
 
     ui.add_space(10.0);
-    section_header(ui, "场景推荐搭配", "CURATED", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("场景推荐搭配", "Curated pairings"),
+        "CURATED",
+        palette,
+    );
     ui.add_space(5.0);
     let recs = recommend_themes(None);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for rec in recs {
-            let label = format!("{} + {}", rec.background_name_zh, rec.paper_ink_name_zh);
+            let label = format!(
+                "{} + {}",
+                crate::i18n::background_name(&rec.background_id, &rec.background_name_zh),
+                crate::i18n::paper_ink_name(&rec.paper_ink_id, &rec.paper_ink_name_zh)
+            );
+            let reason = if crate::i18n::is_en() {
+                &rec.reason_en
+            } else {
+                &rec.reason_zh
+            };
             if glass_ui::chip(ui, None, &label, false, palette, 26.0)
-                .on_hover_text(rec.reason_zh)
+                .on_hover_text(reason.as_str())
                 .clicked()
             {
                 actions.push(AppearanceAction::ApplyRecommendedPair {
@@ -299,17 +368,35 @@ fn show_backgrounds_tab(
     });
 
     ui.add_space(12.0);
-    section_header(ui, "自定义本地背景", "CUSTOM IMAGE", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("自定义本地背景", "Custom local backdrop"),
+        "CUSTOM IMAGE",
+        palette,
+    );
     ui.add_space(6.0);
 
     crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if glass_ui::button(ui, "选择本地图片…", true, palette).clicked() {
+            if glass_ui::button(
+                ui,
+                crate::i18n::tr("选择本地图片…", "Choose image…"),
+                true,
+                palette,
+            )
+            .clicked()
+            {
                 actions.push(AppearanceAction::PickCustomBgImage);
             }
             if appearance.custom_bg_image.is_some()
-                && glass_ui::button(ui, "清除图片", false, palette).clicked()
+                && glass_ui::button(
+                    ui,
+                    crate::i18n::tr("清除图片", "Clear image"),
+                    false,
+                    palette,
+                )
+                .clicked()
             {
                 actions.push(AppearanceAction::ClearCustomBgImage);
             }
@@ -321,7 +408,7 @@ fn show_backgrounds_tab(
                 .unwrap_or_else(|| p.display().to_string());
             ui.add_space(3.0);
             ui.label(
-                RichText::new(format!("已载入：{name}"))
+                RichText::new(crate::trf!("已载入：{name}", "Loaded: {name}"))
                     .size(11.0)
                     .color(palette.text_secondary),
             );
@@ -331,7 +418,7 @@ fn show_backgrounds_tab(
         // Dimming slider (0 - 60%)
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("背景调暗")
+                RichText::new(crate::i18n::tr("背景调暗", "Dim backdrop"))
                     .size(12.0)
                     .color(palette.text_secondary),
             );
@@ -351,7 +438,7 @@ fn show_backgrounds_tab(
         // Gaussian blur slider (0 - 16 px)
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("高斯模糊")
+                RichText::new(crate::i18n::tr("高斯模糊", "Gaussian blur"))
                     .size(12.0)
                     .color(palette.text_secondary),
             );
@@ -370,15 +457,15 @@ fn show_backgrounds_tab(
         ui.add_space(6.0);
         // UI tone override (Auto / Dark / Light)
         ui.label(
-            RichText::new("界面色调")
+            RichText::new(crate::i18n::tr("界面色调", "Interface tone"))
                 .size(12.0)
                 .color(palette.text_secondary),
         );
         ui.add_space(4.0);
         let tones = [
-            (UiTone::Auto, "自动"),
-            (UiTone::Light, "浅色"),
-            (UiTone::Dark, "深色"),
+            (UiTone::Auto, crate::i18n::tr("自动", "Auto")),
+            (UiTone::Light, crate::i18n::tr("浅色", "Light")),
+            (UiTone::Dark, crate::i18n::tr("深色", "Dark")),
         ];
         let current = tones
             .iter()
@@ -389,6 +476,48 @@ fn show_backgrounds_tab(
             glass_ui::segmented(ui, "yejian_ui_tone", &segs, current, palette, 30.0, true)
         {
             appearance.ui_tone = tones[i].0;
+        }
+
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(crate::i18n::tr("界面语言", "Language"))
+                .size(12.0)
+                .color(palette.text_secondary),
+        );
+        ui.add_space(4.0);
+        let langs = [
+            (crate::i18n::Lang::Zh, "简体中文"),
+            (crate::i18n::Lang::En, "English"),
+        ];
+        let current = langs
+            .iter()
+            .position(|(l, _)| *l == appearance.language)
+            .unwrap_or(0);
+        let segs: Vec<Seg<'_>> = langs.iter().map(|(_, l)| Seg::text(l)).collect();
+        if let Some(i) =
+            glass_ui::segmented(ui, "yejian_ui_lang", &segs, current, palette, 30.0, true)
+            && langs[i].0 != appearance.language
+        {
+            appearance.language = langs[i].0;
+            actions.push(AppearanceAction::InterfaceChanged);
+        }
+
+        ui.add_space(6.0);
+        if glass_ui::switch_row(
+            ui,
+            &mut appearance.script_subtitle,
+            RichText::new(crate::i18n::tr("品牌花体英文", "Script subtitle in brand"))
+                .size(12.0)
+                .color(palette.text_secondary),
+            palette,
+        )
+        .on_hover_text(crate::i18n::tr(
+            "左上角「页间」下方的花体 PDF Reader",
+            "The script “PDF Reader” under 页间 in the top-left capsule",
+        ))
+        .changed()
+        {
+            actions.push(AppearanceAction::InterfaceChanged);
         }
     });
 }
@@ -407,15 +536,18 @@ fn show_paper_inks_tab(
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(
-                    RichText::new("智能保图")
+                    RichText::new(crate::i18n::tr("智能保图", "Smart images"))
                         .size(12.5)
                         .strong()
                         .color(palette.text_primary),
                 );
                 ui.label(
-                    RichText::new("保护图表与照片原色")
-                        .size(11.0)
-                        .color(palette.text_secondary),
+                    RichText::new(crate::i18n::tr(
+                        "保护图表与照片原色",
+                        "Keep charts and photos in true color",
+                    ))
+                    .size(11.0)
+                    .color(palette.text_secondary),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -427,7 +559,12 @@ fn show_paper_inks_tab(
     });
 
     ui.add_space(10.0);
-    section_header(ui, "页面纸墨", "15 PRESETS", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("页面纸墨", "Page inks"),
+        "15 PRESETS",
+        palette,
+    );
     ui.add_space(6.0);
 
     // 3×5 Aa miniature page cards faithfully styled like `mac-paper-options.png`
@@ -503,7 +640,7 @@ fn show_paper_inks_tab(
 
                     ui.add_space(3.0);
                     ui.label(
-                        RichText::new(preset.name_zh)
+                        RichText::new(crate::i18n::tr(preset.name_zh, preset.name_en))
                             .size(11.5)
                             .color(if is_selected {
                                 palette.text_primary
@@ -512,9 +649,14 @@ fn show_paper_inks_tab(
                             }),
                     );
 
-                    let tip = match preset.caveat_zh {
-                        Some(cav) => format!("{}\n{}", preset.description_zh, cav),
-                        None => preset.description_zh.to_string(),
+                    let (desc, caveat) = if crate::i18n::is_en() {
+                        (preset.description_en, preset.caveat_en)
+                    } else {
+                        (preset.description_zh, preset.caveat_zh)
+                    };
+                    let tip = match caveat {
+                        Some(cav) => format!("{desc}\n{cav}"),
+                        None => desc.to_string(),
                     };
                     if resp.on_hover_text(tip).clicked()
                         && let Ok(resolved) = resolve_paper_ink(Some(preset.id), None, None)
@@ -529,7 +671,12 @@ fn show_paper_inks_tab(
     }
 
     ui.add_space(10.0);
-    section_header(ui, "自定义纸墨", "CUSTOM", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("自定义纸墨", "Custom ink"),
+        "CUSTOM",
+        palette,
+    );
     ui.add_space(6.0);
 
     // Large custom Aa preview banner (exact Yejian style)
@@ -544,7 +691,7 @@ fn show_paper_inks_tab(
     ui.painter().text(
         pos2(prev_rect.left() + 14.0, prev_rect.top() + 10.0),
         Align2::LEFT_TOP,
-        "Aa  静心阅读",
+        crate::i18n::tr("Aa  静心阅读", "Aa  Quiet reading"),
         FontId::proportional(18.0),
         ink_c,
     );
@@ -575,7 +722,7 @@ fn show_paper_inks_tab(
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("纸张")
+            RichText::new(crate::i18n::tr("纸张", "Paper"))
                 .size(12.0)
                 .color(palette.text_secondary),
         );
@@ -595,7 +742,7 @@ fn show_paper_inks_tab(
 
         ui.add_space(6.0);
         ui.label(
-            RichText::new("文字")
+            RichText::new(crate::i18n::tr("文字", "Text"))
                 .size(12.0)
                 .color(palette.text_secondary),
         );
@@ -636,28 +783,43 @@ fn show_clarity_tab(
     page_phys_px: [u32; 2],
     actions: &mut Vec<AppearanceAction>,
 ) {
-    section_header(ui, "超清渲染状态", "RETINA PIPELINE", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("超清渲染状态", "High-DPI rendering"),
+        "RETINA PIPELINE",
+        palette,
+    );
     ui.add_space(6.0);
 
     crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
         ui.label(
-            RichText::new(format!("渲染引擎：{} · DPR {:.2}×", backend_name, ppp))
-                .size(12.0)
-                .strong()
-                .color(palette.text_primary),
+            RichText::new(crate::trf!(
+                "渲染引擎：{} · DPR {:.2}×",
+                "Engine: {} · DPR {:.2}×",
+                backend_name,
+                ppp
+            ))
+            .size(12.0)
+            .strong()
+            .color(palette.text_primary),
         );
         ui.add_space(2.0);
         let mode_str = if tiled_active {
-            "渲染模式 · 1024×1024 分块"
+            crate::i18n::tr("渲染模式 · 1024×1024 分块", "Mode · 1024×1024 tiles")
         } else {
-            "模式：1:1 物理像素直出（零二次缩放模糊）"
+            crate::i18n::tr(
+                "模式：1:1 物理像素直出（零二次缩放模糊）",
+                "Mode: 1:1 physical pixels (no resampling blur)",
+            )
         };
         ui.label(RichText::new(mode_str).size(11.5).color(palette.success));
         if page_phys_px[0] > 0 {
             ui.label(
-                RichText::new(format!(
+                RichText::new(crate::trf!(
                     "当前页物理分辨率：{} × {} px",
-                    page_phys_px[0], page_phys_px[1]
+                    "Current page resolution: {} × {} px",
+                    page_phys_px[0],
+                    page_phys_px[1]
                 ))
                 .size(11.0)
                 .color(palette.text_secondary),
@@ -666,14 +828,23 @@ fn show_clarity_tab(
     });
 
     ui.add_space(12.0);
-    section_header(ui, "智能保图与图表护眼", "SMART IMAGES", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("智能保图与图表护眼", "Smart images & gentle charts"),
+        "SMART IMAGES",
+        palette,
+    );
     ui.add_space(6.0);
 
     crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
         if glass_ui::switch_row(
             ui,
             &mut appearance.preserve_images,
-            RichText::new("智能保图模式 (Preserve Images)").size(12.5),
+            RichText::new(crate::i18n::tr(
+                "智能保图模式 (Preserve Images)",
+                "Preserve images",
+            ))
+            .size(12.5),
             palette,
         )
         .changed()
@@ -681,7 +852,7 @@ fn show_clarity_tab(
             actions.push(AppearanceAction::ThemeChanged);
         }
         ui.label(
-                RichText::new("深色或双色主题下，自动检测嵌入插图与照片区域并保留原始色彩，文字与公式保持线性光锐利笔划。")
+                RichText::new(crate::i18n::tr("深色或双色主题下，自动检测嵌入插图与照片区域并保留原始色彩，文字与公式保持线性光锐利笔划。", "On dark or duotone themes, embedded figures and photos are detected and kept in their original colors, while text and formulas stay crisp."))
                     .size(11.0)
                     .color(palette.text_secondary),
             );
@@ -691,7 +862,7 @@ fn show_clarity_tab(
             if glass_ui::switch_row(
                 ui,
                 &mut appearance.smart_diagram_adaptive,
-                RichText::new("图表白底柔和融合 (Adaptive Diagram)").size(12.5),
+                RichText::new(crate::i18n::tr("图表白底柔和融合 (Adaptive Diagram)", "Adaptive diagrams")).size(12.5),
                 palette,
             )
             .changed()
@@ -700,7 +871,7 @@ fn show_clarity_tab(
             }
             ui.label(
                 RichText::new(
-                    "柔化论文折线图/柱状图的纯白底色以融入深色纸面，同时完整保留彩色数据线条。",
+                    crate::i18n::tr("柔化论文折线图/柱状图的纯白底色以融入深色纸面，同时完整保留彩色数据线条。", "Softens the white backgrounds of line and bar charts so they blend into dark paper, while keeping colored data lines intact."),
                 )
                 .size(11.0)
                 .color(palette.text_secondary),
@@ -709,13 +880,18 @@ fn show_clarity_tab(
     });
 
     ui.add_space(12.0);
-    section_header(ui, "字迹锐度与对比调节", "CLARITY TUNING", palette);
+    section_header(
+        ui,
+        crate::i18n::tr("字迹锐度与对比调节", "Text sharpness & contrast"),
+        "CLARITY TUNING",
+        palette,
+    );
     ui.add_space(6.0);
 
     crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
         if clarity_slider(
             ui,
-            "对比度 (Contrast)",
+            crate::i18n::tr("对比度 (Contrast)", "Contrast"),
             &mut appearance.contrast,
             0.70..=1.50,
             palette,
@@ -725,7 +901,7 @@ fn show_clarity_tab(
         ui.add_space(6.0);
         if clarity_slider(
             ui,
-            "伽马曲线 (Gamma)",
+            crate::i18n::tr("伽马曲线 (Gamma)", "Gamma"),
             &mut appearance.gamma,
             0.70..=1.40,
             palette,
@@ -735,7 +911,7 @@ fn show_clarity_tab(
         ui.add_space(6.0);
         if clarity_slider(
             ui,
-            "边缘锐化 (Sharpen)",
+            crate::i18n::tr("边缘锐化 (Sharpen)", "Sharpen"),
             &mut appearance.sharpen,
             0.00..=1.00,
             palette,
@@ -744,7 +920,14 @@ fn show_clarity_tab(
         }
 
         ui.add_space(8.0);
-        if glass_ui::button(ui, "重置清晰度参数", false, palette).clicked() {
+        if glass_ui::button(
+            ui,
+            crate::i18n::tr("重置清晰度参数", "Reset clarity"),
+            false,
+            palette,
+        )
+        .clicked()
+        {
             appearance.contrast = 1.0;
             appearance.gamma = 1.0;
             appearance.sharpen = 0.0;

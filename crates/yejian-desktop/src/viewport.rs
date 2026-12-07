@@ -46,7 +46,11 @@ pub enum ViewportAction {
         page: u32,
         quote: String,
     },
-    ZoomDelta(f32),
+    /// Proportional zoom around a point given relative to the viewport's top-left corner.
+    ZoomBy {
+        factor: f32,
+        anchor: egui::Vec2,
+    },
 }
 
 /// Shared references needed by the viewport during one frame.
@@ -159,23 +163,27 @@ pub fn show_pdf_viewport(
     //    shadows that spill onto the canvas stay visible.
     let _ = (res.bg_texture, res.bg_fallback_color);
 
-    // 2. Ctrl/Cmd + Wheel smooth zoom over viewport
-    let pointer_in_viewport = ui
-        .ctx()
-        .pointer_hover_pos()
-        .is_some_and(|p| viewport_rect.contains(p));
-    if pointer_in_viewport {
-        let zoom_scroll = ui.ctx().input(|i| {
-            if i.modifiers.command || i.modifiers.ctrl {
-                i.smooth_scroll_delta.y
-            } else {
-                0.0
-            }
+    // 2. Zoom gestures over the viewport, on every platform:
+    //    - Ctrl/Cmd + mouse wheel (Windows, Linux, macOS)
+    //    - trackpad pinch (macOS gesture events; Windows precision touchpads send Ctrl+wheel)
+    //    - two-finger pinch on a touchscreen (Windows touch, iPad / web)
+    //    egui folds all of these into one proportional factor per frame. The page under the
+    //    pointer, or under the centre of the pinch, stays put while it grows or shrinks.
+    let (zoom_factor, anchor) = ui.ctx().input(|i| {
+        let touch = i.multi_touch();
+        let anchor = touch
+            .as_ref()
+            .map(|t| t.center_pos)
+            .or_else(|| i.pointer.hover_pos());
+        (i.zoom_delta(), anchor)
+    });
+    if let Some(anchor) = anchor.filter(|p| viewport_rect.contains(*p))
+        && (zoom_factor - 1.0).abs() > 1e-4
+    {
+        actions.push(ViewportAction::ZoomBy {
+            factor: zoom_factor,
+            anchor: anchor - viewport_rect.min,
         });
-        if zoom_scroll.abs() > 0.5 {
-            let delta = if zoom_scroll > 0.0 { 10.0 } else { -10.0 };
-            actions.push(ViewportAction::ZoomDelta(delta));
-        }
     }
 
     // 3. Dispatch layout mode
@@ -256,8 +264,10 @@ fn render_continuous_layout(
     if let Some((target_page, ratio)) = tab.pending_scroll_to_page.take()
         && let Some(&(_, target_y, _, target_height)) = page_layouts.get(target_page as usize - 1)
     {
+        tab.zoom_anchor = None;
         scroll = scroll.vertical_scroll_offset((target_y - 20.0).max(0.0) + target_height * ratio);
     }
+    scroll = apply_zoom_anchor(scroll, tab);
 
     let scroll_out = scroll.show_viewport(ui, |ui, visible_local| {
         let (resp, painter) =
@@ -323,6 +333,7 @@ fn render_continuous_layout(
     });
 
     // Update current page & scroll ratio from viewport scroll
+    tab.last_scroll_offset = scroll_out.state.clamped_offset();
     let detected_page = scroll_out.inner;
     if detected_page != tab.current_page {
         tab.current_page = detected_page;
@@ -364,8 +375,10 @@ fn render_single_page_layout(
         .id_salt(("yejian_single_scroll", tab.id))
         .auto_shrink([false, false]);
     if let Some((_, ratio)) = tab.pending_scroll_to_page.take() {
+        tab.zoom_anchor = None;
         scroll = scroll.vertical_scroll_offset(exact_h * ratio);
     }
+    scroll = apply_zoom_anchor(scroll, tab);
 
     let scroll_out = scroll.show(ui, |ui| {
         let (resp, painter) =
@@ -403,6 +416,7 @@ fn render_single_page_layout(
 
         handle_canvas_pan(ui, &resp, tab.pointer_tool);
     });
+    tab.last_scroll_offset = scroll_out.state.clamped_offset();
     tab.scroll_ratio = (scroll_out.state.clamped_offset().y / exact_h).clamp(0.0, 1.0) as f64;
 }
 
@@ -458,8 +472,10 @@ fn render_dual_spread_layout(
         .id_salt(("yejian_dual_scroll", tab.id))
         .auto_shrink([false, false]);
     if let Some((_, ratio)) = tab.pending_scroll_to_page.take() {
+        tab.zoom_anchor = None;
         scroll = scroll.vertical_scroll_offset(spread_h * ratio);
     }
+    scroll = apply_zoom_anchor(scroll, tab);
 
     let scroll_out = scroll.show(ui, |ui| {
         let (resp, painter) =
@@ -539,6 +555,7 @@ fn render_dual_spread_layout(
 
         handle_canvas_pan(ui, &resp, tab.pointer_tool);
     });
+    tab.last_scroll_offset = scroll_out.state.clamped_offset();
     tab.scroll_ratio = (scroll_out.state.clamped_offset().y / spread_h).clamp(0.0, 1.0) as f64;
 }
 
@@ -863,8 +880,8 @@ fn draw_single_page_with_overlays(
                     Stroke::new(1.3, res.palette.accent_warm),
                 );
                 let tip = match &link.target {
-                    LinkTarget::InternalPage(p) => format!("跳转至第 {p} 页"),
-                    LinkTarget::Uri(u) => format!("打开链接: {u}"),
+                    LinkTarget::InternalPage(p) => crate::trf!("跳转至第 {p} 页", "Go to page {p}"),
+                    LinkTarget::Uri(u) => crate::trf!("打开链接: {u}", "Open link: {u}"),
                 };
                 egui::Tooltip::always_open(
                     ui.ctx().clone(),
@@ -1136,7 +1153,16 @@ fn render_selection_toolbar(
             floating_glass(ui, palette, 22.0, egui::Margin::symmetric(8, 5), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if glass_ui::chip(ui, None, "复制", false, palette, 28.0).clicked() {
+                    if glass_ui::chip(
+                        ui,
+                        None,
+                        crate::i18n::tr("复制", "Copy"),
+                        false,
+                        palette,
+                        28.0,
+                    )
+                    .clicked()
+                    {
                         actions.push(ViewportAction::CopyText(sel.quote.clone()));
                         tab.selection = None;
                     }
@@ -1168,7 +1194,11 @@ fn render_selection_toolbar(
                                 .shape(ui.ctx(), dot),
                         );
                         if resp
-                            .on_hover_text(format!("高亮：{}", color.label_zh()))
+                            .on_hover_text(crate::trf!(
+                                "高亮：{}",
+                                "Highlight: {}",
+                                crate::i18n::highlight_label(color)
+                            ))
                             .clicked()
                         {
                             tab.selected_highlight_color = color;
@@ -1182,14 +1212,29 @@ fn render_selection_toolbar(
                         }
                     }
                     glass_ui::vdivider(ui, palette, 16.0);
-                    if glass_ui::chip(ui, None, "记笔记", false, palette, 28.0).clicked() {
+                    if glass_ui::chip(
+                        ui,
+                        None,
+                        crate::i18n::tr("记笔记", "Note"),
+                        false,
+                        palette,
+                        28.0,
+                    )
+                    .clicked()
+                    {
                         actions.push(ViewportAction::StartNoteForQuote {
                             page: sel.page,
                             quote: sel.quote.clone(),
                         });
                         tab.selection = None;
                     }
-                    if glass_ui::close_button(ui, "取消选择 (Esc)", palette).clicked() {
+                    if glass_ui::close_button(
+                        ui,
+                        crate::i18n::tr("取消选择 (Esc)", "Clear selection (Esc)"),
+                        palette,
+                    )
+                    .clicked()
+                    {
                         tab.selection = None;
                     }
                 });
@@ -1255,7 +1300,7 @@ fn render_focus_ruler(ui: &Ui, viewport_rect: Rect, palette: &YejianPalette, rul
     painter.text(
         tag_rect.center(),
         egui::Align2::CENTER_CENTER,
-        "阅读尺 · R 关闭",
+        crate::i18n::tr("阅读尺 · R 关闭", "Reading ruler · R to close"),
         FontId::proportional(10.5),
         palette.text_secondary,
     );
@@ -1315,5 +1360,38 @@ mod tests {
             vp,
         );
         assert!((wfit - (1200.0 - 64.0)).abs() < 1.0);
+    }
+}
+
+/// Keep the point under the pointer (or pinch centre) fixed across a zoom step: the content
+/// coordinate under the anchor scales with the zoom, so the new offset is
+/// `(old_offset + anchor) * ratio - anchor`.
+fn apply_zoom_anchor(scroll: egui::ScrollArea, tab: &mut DocumentTab) -> egui::ScrollArea {
+    match tab.zoom_anchor.take() {
+        Some(a) => scroll.scroll_offset(anchored_offset(tab.last_scroll_offset, a.point, a.ratio)),
+        None => scroll,
+    }
+}
+
+fn anchored_offset(offset: egui::Vec2, point: egui::Vec2, ratio: f32) -> egui::Vec2 {
+    ((offset + point) * ratio - point).max(egui::Vec2::ZERO)
+}
+
+#[cfg(test)]
+mod zoom_anchor_tests {
+    use super::anchored_offset;
+    use eframe::egui::vec2;
+
+    #[test]
+    fn point_under_pointer_stays_put() {
+        // Content point under the pointer before: offset + point = (100+200, 50+300).
+        let next = anchored_offset(vec2(100.0, 50.0), vec2(200.0, 300.0), 2.0);
+        // After doubling, that content point is at (600, 700); minus the pointer gives the offset.
+        assert_eq!(next, vec2(400.0, 400.0));
+        // Zooming out near the top-left never scrolls past the start.
+        assert_eq!(
+            anchored_offset(vec2(0.0, 0.0), vec2(10.0, 10.0), 0.5),
+            vec2(0.0, 0.0)
+        );
     }
 }

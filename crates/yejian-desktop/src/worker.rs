@@ -774,7 +774,7 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             page_spec,
         } => match extract_pages(&input, &output, &page_spec) {
             Ok(summary) => ToolkitOutcome::SingleOutput {
-                title: format!("已提取页面（{}）", page_spec),
+                title: crate::trf!("已提取页面（{}）", "Extracted pages ({})", page_spec),
                 summary,
             },
             Err(e) => ToolkitOutcome::Error(e.to_string()),
@@ -785,7 +785,11 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             mode,
         } => match split_pdf(&input, &output_dir, mode) {
             Ok(summaries) => ToolkitOutcome::MultiOutput {
-                title: format!("已拆分为 {} 个 PDF 文件", summaries.len()),
+                title: crate::trf!(
+                    "已拆分为 {} 个 PDF 文件",
+                    "Split into {} PDF files",
+                    summaries.len()
+                ),
                 summaries,
             },
             Err(e) => ToolkitOutcome::Error(e.to_string()),
@@ -798,7 +802,11 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             let refs: Vec<&std::path::Path> = inputs.iter().map(PathBuf::as_path).collect();
             match merge_pdfs(&refs, &output, add_bookmarks) {
                 Ok(summary) => ToolkitOutcome::SingleOutput {
-                    title: format!("已合并 {} 个 PDF 文档", inputs.len()),
+                    title: crate::trf!(
+                        "已合并 {} 个 PDF 文档",
+                        "Merged {} PDF documents",
+                        inputs.len()
+                    ),
                     summary,
                 },
                 Err(e) => ToolkitOutcome::Error(e.to_string()),
@@ -811,7 +819,10 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             delta_degrees,
         } => match rotate_pages_and_save(&input, &output, page_spec.as_deref(), delta_degrees) {
             Ok(summary) => ToolkitOutcome::SingleOutput {
-                title: format!("已旋转 {delta_degrees}° 并保存"),
+                title: crate::trf!(
+                    "已旋转 {delta_degrees}° 并保存",
+                    "Rotated {delta_degrees}° and saved"
+                ),
                 summary,
             },
             Err(e) => ToolkitOutcome::Error(e.to_string()),
@@ -833,7 +844,10 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
                 Err(e) => return ToolkitOutcome::Error(e.to_string()),
             };
             if let Err(e) = std::fs::create_dir_all(&output_dir) {
-                return ToolkitOutcome::Error(format!("无法创建输出目录: {e}"));
+                return ToolkitOutcome::Error(crate::trf!(
+                    "无法创建输出目录: {e}",
+                    "Could not create output folder: {e}"
+                ));
             }
             let stem = std::path::Path::new(doc.file_name())
                 .file_stem()
@@ -855,8 +869,9 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
                             Ok(enc) => {
                                 let out_path = output_dir.join(format!("{stem}_p{p:03}.{ext}"));
                                 if let Err(e) = std::fs::write(&out_path, &enc.bytes) {
-                                    return ToolkitOutcome::Error(format!(
+                                    return ToolkitOutcome::Error(crate::trf!(
                                         "写入 {} 失败: {e}",
+                                        "Could not write {}: {e}",
                                         out_path.display()
                                     ));
                                 }

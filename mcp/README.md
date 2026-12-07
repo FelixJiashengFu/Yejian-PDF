@@ -1,4 +1,4 @@
-# 页间 PDF Native Rust Universal MCP Server (`yejian-pdf-mcp` v2.1.0)
+# 页间 PDF Native Rust Universal MCP Server (`yejian-pdf-mcp` v2.2.0)
 
 零 Node.js 运行时依赖的单二进制原生 Rust **页间 PDF（Yejian PDF）** 通用 MCP 服务与 PDF 工具箱（源码位于 [`crates/yejian-mcp/`](../crates/yejian-mcp) + [`crates/yejian-core/`](../crates/yejian-core)，MIT 开源）：
 

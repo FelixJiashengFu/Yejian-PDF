@@ -8,9 +8,11 @@
 
 **I built Yejian PDF so I could have a reading experience that is pure, quiet and focused.**
 
-Native Rust desktop reader · Liquid-glass interface · Windows / macOS · Files never leave your machine · Bundled MCP server
+Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad on the web · Files never leave your device · Bundled MCP server
 
-[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-mac-arm64.zip)
+[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.2.0/Yejian-PDF-2.2.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.2.0/Yejian-PDF-2.2.0-mac-arm64.zip)
+
+[**Open on iPad / in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
 [Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) <sub>(docs in Chinese)</sub>
 
@@ -97,6 +99,17 @@ Every image was produced by the desktop app's built-in screenshot mode at 2× pi
 
 </details>
 
+## iPad and the web
+
+Open [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/) in Safari on iPad and choose Share → Add to Home Screen: Yejian then starts from the Home Screen like an app and works offline. The web reader is the same Rust code as the desktop app — the same liquid-glass interface, Kaishu brand capsule, 24 backdrops and 15 inks — compiled to WebAssembly and running on your device.
+
+- **Opening files**: pick a PDF from the Files app, iCloud Drive or another app's storage, or drag one in from Split View. Files open on the device and are never uploaded.
+- **Zoom**: pinch with two fingers; the page stays anchored under your fingers. With a keyboard or trackpad, ⌘ + wheel and trackpad pinch work too.
+- **Reading position**: the last page of each book is kept in the browser and restored next time.
+- **Engine**: browsers have no PDFium, so the web reader renders with the pure-Rust Hayro engine.
+
+The source lives in [`crates/yejian-web`](crates/yejian-web); build it locally with `scripts/build_web.sh`. GitHub Actions publishes it whenever main changes.
+
 ## Run from source
 
 Run these from the repository root. The PDFium fetch script for Windows and platform notes are in [Install & build](docs/INSTALL.zh-CN.md) (Chinese).
@@ -120,6 +133,7 @@ Desktop reading and local MCP calls process files on your device. PDFium provide
 | --- | --- |
 | [`crates/yejian-core`](crates/yejian-core) | PDF engines, inks and rendering, search, toolbox, storage |
 | [`crates/yejian-desktop`](crates/yejian-desktop) | Native desktop app `yejian-pdf`; liquid glass lives in `glass.rs` (optics and springs) and `glass_ui.rs` (controls) |
+| [`crates/yejian-web`](crates/yejian-web) | iPad / browser reader (WebAssembly), sharing the desktop interface code |
 | [`crates/yejian-mcp`](crates/yejian-mcp) | MCP server and the `yejian-pdf-mcp` command line |
 | [`mcp`](mcp) | Interactive reader, client templates, Docker setup and bundled samples |
 

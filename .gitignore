@@ -7,6 +7,7 @@ Thumbs.db
 
 # Rust build artifacts & profiling
 /target
+/crates/yejian-web/target
 **/*.rs.bk
 *.profraw
 *.profdata
