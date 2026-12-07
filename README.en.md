@@ -1,0 +1,128 @@
+<div align="center">
+
+<img src="crates/yejian-desktop/assets/icon.png" width="88" alt="Yejian PDF icon">
+
+# Yejian PDF
+
+[简体中文](README.md) · **English**
+
+**I built Yejian PDF so I could have a reading experience that is pure, quiet and focused.**
+
+Native Rust desktop reader · Liquid-glass interface · Windows / macOS · Files never leave your machine · Bundled MCP server
+
+[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.1.0/Yejian-PDF-2.1.0-mac-arm64.zip)
+
+[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) <sub>(docs in Chinese)</sub>
+
+</div>
+
+<br>
+
+<img src="media/novel/daynight.png" width="100%" alt="The same spread read at night and by day: left half uses the Night Voyage background with Black Gold ink, right half uses Sea Salt with Original ink">
+
+<p align="center"><sub>Lu Xun's <i>My Old Home</i>, real screenshots from Yejian PDF. Left half is night reading, right half is day reading — two captures of the same spread.</sub></p>
+
+## Night reading · Deep
+
+Once the lights are off, the screen shouldn't be a glowing whiteboard. The Night Voyage background darkens everything around the page, and Black Gold ink sinks the page into the dark so only the text glows warmly. Starry Sky, Ink Night, Pine Soot and Night Violet are dark pairings made for long reads after dark.
+
+![Night Voyage background with Black Gold ink, two-page spread at the opening of My Old Home](media/novel/dark.png)
+
+## Day reading · Bright
+
+Daytime reading should feel clear and open. Sea Salt is a faint sky-blue background, and Original ink keeps a pure white page with ink-black text, like a freshly printed book opened by a window. Rice Paper, Snow White, Dawn and Celadon suit different kinds of light.
+
+![Sea Salt background with Original ink, two-page spread at the end of Village Opera](media/novel/light.png)
+
+## 360 combinations
+
+The background controls everything around the page; the ink controls the page itself. You pick them independently: 24 backgrounds × 15 inks gives 360 combinations to tune for your screen, your lighting and your mood.
+
+<table>
+<tr>
+<td width="50%"><img src="media/novel/appearance.png" alt="Appearance panel: 15 inks plus custom ink"></td>
+<td width="50%"><img src="media/novel/toc.png" alt="Real PDF table of contents with Parchment ink"></td>
+</tr>
+<tr>
+<td><sub><b>Appearance panel</b>: background, ink and sharpness are adjusted separately. Shown: Starry Sky background with Night ink.</sub></td>
+<td><sub><b>Table of contents</b>: reads the PDF's own bookmarks so long books jump by chapter. Shown: Rice Paper background with Parchment ink.</sub></td>
+</tr>
+</table>
+
+## Liquid glass
+
+The toolbar, sidebar, appearance panel and page-number pill are all glass floating over the background. At night it is dark glass that lets only the background's cool blue through; by day it turns into white glass that brightens along with the page. The interface follows whether the background is dark or light, or you can set it by hand in the appearance panel.
+
+![Close-up of the toolbar and page pill in dark and light glass](media/glass/detail.png)
+
+The optics follow [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass) (MIT), re-implemented with meshes in egui:
+
+- **Frost and refraction**: beneath the glass is a blurred, saturated copy of the background; near the edges, sampling is pulled toward the centre, giving a slight ring of refraction.
+- **Light**: a Fresnel highlight band around the edge and a top reflection; the outline is lit from the upper left, and the shaded side keeps 0.6 of its brightness.
+- **Feel**: buttons wobble gently like a water droplet on hover, shrink when pressed and light up from the point of the press; the selected lens in segmented controls springs over to the new option. Spring parameters are taken from the original library.
+- **No hard edges**: pages scrolling beneath the toolbar melt into the background, and the glass can cast its shadow onto the page.
+
+The MCP interactive reader, `mcp/ui/reader.html`, draws the same glass with CSS `backdrop-filter`. In Chromium-based hosts each pane also generates a displacement map at its own size to bend what's behind it; other browsers fall back to plain frosted glass.
+
+![Liquid-glass interface of the MCP interactive reader](media/glass/mcp-reader.jpg)
+
+## Reading in 2.0
+
+- **High-DPI rendering.** The desktop app renders PDFs for the viewport and the screen's pixel density; a single page larger than 3,072 physical pixels switches to 1,024-pixel tiles. Zoom from 25% to 500%, fit width and fit page.
+- **24 backgrounds and 15 inks.** Use a local image as the background and adjust its dimming and blur. Smart image preservation keeps the tonal range of images when the ink changes colour; switch back to "Original" for charts that need accurate colour.
+- **Find and organize.** Document tabs, real PDF tables of contents, thumbnails, full-text and regex search, box text selection, bookmarks, highlights, in-page notes and Markdown export.
+- **Reading and PDF tools.** A reading ruler, a Pomodoro timer and local reading statistics; the toolbox can extract, split, merge, rotate and export pages as high-resolution images.
+
+![Full-text search for “希望” (hope), with hits highlighted in the preface to Call to Arms](media/novel/search.png)
+
+<details>
+<summary>About these screenshots</summary>
+
+The book in the screenshots is Lu Xun's short-story collection <i>Call to Arms</i> (《呐喊》), all 15 stories plus the preface. Lu Xun died in 1936 and his works are in the public domain. The text comes from the edition compiled at [Ac-heron/luxun](https://github.com/Ac-heron/luxun) with editorial notes removed, typeset in Source Han Serif (Noto Serif CJK SC, SIL OFL) as a 148 × 210 mm, 153-page PDF with chapter bookmarks: [`media/demo/nahan-luxun.pdf`](media/demo/nahan-luxun.pdf).
+
+Every image was produced by the desktop app's built-in screenshot mode at 2× pixel density, with no retouching. The day/night comparison at the top joins one half each of two screenshots of the same spread. You can reproduce them yourself:
+
+```bash
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 64 --dual --zoom 118 \
+  --bg night_voyage --ink black_gold --window 1600x1000 --qa-screenshot dark.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 150 --dual --zoom 118 \
+  --bg sea_salt --ink original --window 1600x1000 --qa-screenshot light.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 74 --zoom 118 \
+  --bg starry_sky --ink night --panel appearance --window 1600x1000 --qa-screenshot appearance.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 79 --dual --zoom 105 \
+  --bg rice_paper --ink parchment --panel toc --window 1600x1000 --qa-screenshot toc.png
+./target/release/yejian-pdf media/demo/nahan-luxun.pdf --page 8 --zoom 130 \
+  --bg none --ink ink_gray --search 希望 --window 1600x1000 --qa-screenshot search.png
+```
+
+</details>
+
+## Run from source
+
+Run these from the repository root. The PDFium fetch script for Windows and platform notes are in [Install & build](docs/INSTALL.zh-CN.md) (Chinese).
+
+```bash
+./scripts/fetch-pdfium.sh
+cargo build --workspace --release --locked
+./target/release/yejian-pdf --sample
+./target/release/yejian-pdf-mcp doctor
+```
+
+Desktop reading and local MCP calls process files on your device. PDFium provides full support for text, tables of contents and encrypted documents; the pure-Rust Hayro engine can draw compatible documents when PDFium is missing. [Engines & features](docs/FEATURES.zh-CN.md) (Chinese)
+
+## Read PDFs over MCP
+
+`yejian-pdf-mcp` supports local stdio, Streamable HTTP and legacy SSE. The server offers 23 tools, 9 resources and 3 prompts, including an embedded HiDPI interactive reader. `print-config` provides 17 configuration templates, including Antigravity, Codex, Claude Code, Cursor, VS Code, Gemini CLI and Cherry Studio. See the client configuration notes for which interface and connection method each host supports. [MCP guide](mcp/README.md) (Chinese) · [Platform setup guide](mcp/configs/PLATFORMS.en.md)
+
+## Source and earlier releases
+
+| Path | Contents |
+| --- | --- |
+| [`crates/yejian-core`](crates/yejian-core) | PDF engines, inks and rendering, search, toolbox, storage |
+| [`crates/yejian-desktop`](crates/yejian-desktop) | Native desktop app `yejian-pdf`; liquid glass lives in `glass.rs` (optics and springs) and `glass_ui.rs` (controls) |
+| [`crates/yejian-mcp`](crates/yejian-mcp) | MCP server and the `yejian-pdf-mcp` command line |
+| [`mcp`](mcp) | Interactive reader, client templates, Docker setup and bundled samples |
+
+The Rust workspace source is MIT-licensed. The earlier v1.1.0 desktop installers and promotional materials keep their original release and rights notices. [Source licence](LICENSE)
+
+The v1.1.0 Windows x64 and macOS Universal installers, the intro video and the original screenshots are still on the old release page. [Earlier release](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v1.1.0) · [Old checksums](SHA256SUMS.txt) · [Old video script](docs/VIDEO-SCRIPT.zh-CN.md) (Chinese)
