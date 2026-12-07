@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-# Register Yejian PDF MCP Server in Claude Code
-claude mcp add yejian-pdf -- node /ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js
+# Register native Rust Yejian PDF MCP Server in Claude Code (zero Node.js required)
+claude mcp add yejian-pdf -- /ABS/PATH/TO/yejian-pdf-mcp

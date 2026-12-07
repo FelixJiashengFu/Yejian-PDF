@@ -1,0 +1,69 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/yejian-core",
+    "crates/yejian-desktop",
+    "crates/yejian-mcp",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/FelixJiashengFu/Yejian-PDF"
+
+[workspace.dependencies]
+yejian-core = { path = "crates/yejian-core" }
+
+# PDF engines & manipulation
+pdfium-render = { version = "0.9.7", features = ["image_latest", "thread_safe"] }
+hayro = { version = "0.9.0", features = ["embed-cmaps", "embed-fonts"] }
+lopdf = "0.48.0"
+
+# Imaging & high-DPI processing
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+
+# Desktop GUI (used by yejian-desktop)
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu", "default_fonts", "system_fonts", "accesskit", "clipboard", "links"] }
+egui = "0.38.0"
+egui_system_font_provider = "0.38.0"
+rfd = "0.18.0"
+
+# MCP server & async runtime (used by yejian-mcp)
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["full"] }
+futures = "0.3.34"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "stream"] }
+
+# Shared utilities
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.156"
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+rayon = "1.12.0"
+regex = "1.13.2"
+sha2 = "0.11.3"
+hex = "0.4.3"
+base64 = "0.22.1"
+url = "2.5.9"
+directories = "6.0.0"
+jiff = "1.1.0"
+uuid = { version = "1.29.3", features = ["v4"] }
+tempfile = "3.27.0"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

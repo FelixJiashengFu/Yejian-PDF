@@ -1,0 +1,6 @@
+/.git
+/.swarm-spec
+/target
+/vendor
+/mcp/node_modules
+/mcp/pdfs

@@ -1,0 +1,1236 @@
+//! Comprehensive unit & integration test suite for `yejian-core`.
+
+use std::fs;
+use std::path::PathBuf;
+
+use image::{Rgba, RgbaImage};
+use tempfile::TempDir;
+use yejian_core::*;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn sample_pdf_path() -> PathBuf {
+    repo_root()
+        .join("mcp")
+        .join("assets")
+        .join("sample-yejian.pdf")
+}
+
+// ============================================================================
+// 1. Presets & Product Metadata Parity
+// ============================================================================
+
+#[test]
+fn presets_exact_24_x_15_parity() {
+    assert_eq!(BACKGROUNDS.len(), 24);
+    assert_eq!(PAPER_INKS.len(), 15);
+    assert_eq!(PRESET_COMBINATIONS_COUNT, 360);
+
+    // 4 groups × 6 each
+    assert_eq!(
+        filter_backgrounds(Some(BackgroundGroup::Solid), None).len(),
+        6
+    );
+    assert_eq!(
+        filter_backgrounds(Some(BackgroundGroup::Gradient), None).len(),
+        6
+    );
+    assert_eq!(
+        filter_backgrounds(Some(BackgroundGroup::Texture), None).len(),
+        6
+    );
+    assert_eq!(
+        filter_backgrounds(Some(BackgroundGroup::Atmosphere), None).len(),
+        6
+    );
+
+    // Paper-ink mode distribution: 1 original, 1 night_color, 13 duotone
+    assert_eq!(
+        PAPER_INKS
+            .iter()
+            .filter(|p| p.mode == PaperInkMode::Original)
+            .count(),
+        1
+    );
+    assert_eq!(
+        PAPER_INKS
+            .iter()
+            .filter(|p| p.mode == PaperInkMode::NightColor)
+            .count(),
+        1
+    );
+    assert_eq!(
+        PAPER_INKS
+            .iter()
+            .filter(|p| p.mode == PaperInkMode::Duotone)
+            .count(),
+        13
+    );
+
+    // Background resolver parity
+    assert_eq!(resolve_background(None).unwrap().unwrap().id, "rice_paper");
+    assert!(resolve_background(Some("")).unwrap().is_none());
+    assert!(resolve_background(Some("NONE")).unwrap().is_none());
+    assert_eq!(
+        resolve_background(Some("星空")).unwrap().unwrap().id,
+        "starry_sky"
+    );
+    assert_eq!(
+        resolve_background(Some("Distant Mountain"))
+            .unwrap()
+            .unwrap()
+            .id,
+        "distant_mountain"
+    );
+    assert_eq!(
+        resolve_background(Some("wood-desk")).unwrap().unwrap().id,
+        "wood_desk"
+    );
+    assert!(resolve_background(Some("not_a_background")).is_err());
+
+    // Paper-ink resolver parity
+    assert_eq!(resolve_paper_ink(None, None, None).unwrap().id, "original");
+    assert_eq!(
+        resolve_paper_ink(Some("夜间彩色"), None, None)
+            .unwrap()
+            .mode,
+        PaperInkMode::NightColor
+    );
+    assert_eq!(
+        resolve_paper_ink(Some("Eye Care"), None, None).unwrap().id,
+        "eye_care"
+    );
+    let custom = resolve_paper_ink(Some("custom"), Some("#abc"), Some("123456")).unwrap();
+    assert!(custom.is_custom);
+    assert_eq!(custom.paper.hex, "#AABBCC");
+    assert_eq!(custom.ink.hex, "#123456");
+    assert_eq!(custom.polarity, Polarity::Light);
+    assert!(resolve_paper_ink(Some("nonexistent"), None, None).is_err());
+
+    // Recommendations
+    assert_eq!(recommend_themes(None).len(), 6);
+    let night_recs = recommend_themes(Some("夜间"));
+    assert!(night_recs.iter().any(|r| r.background_id == "starry_sky"));
+}
+
+#[test]
+fn product_metadata_and_release_checksums() {
+    assert_eq!(RELEASE_ASSETS.len(), 5);
+    assert_eq!(
+        RELEASE_ASSETS[0].sha256,
+        "cfb274eff896809e6ea36e5c4220ff1edfdc857d5b9600d6bd89221f30d02f74"
+    );
+    assert_eq!(
+        RELEASE_ASSETS[1].sha256,
+        "c52eb557ed163938ba976731db411008604e18c97345403331b70e10a1c6a5f6"
+    );
+    assert!(KEYBOARD_SHORTCUTS.len() >= 9);
+
+    let root = repo_root();
+    let doc = read_product_doc(DocKey::Checksums, Some(&root));
+    assert_eq!(doc.source, "repository");
+    assert!(doc.content.contains("Yejian-PDF-1.1.0-mac-universal.dmg"));
+
+    let fallback = read_product_doc(DocKey::Readme, None);
+    assert_eq!(fallback.source, "embedded");
+    assert_eq!(
+        fallback.content,
+        fs::read_to_string(root.join("README.md")).unwrap()
+    );
+
+    let srt = root
+        .join("media")
+        .join("Yejian-PDF-1.1.0-introduction-zh-CN.srt");
+    if srt.exists() {
+        let ver = verify_release_asset(&srt).unwrap();
+        assert_eq!(ver.file_name, "Yejian-PDF-1.1.0-introduction-zh-CN.srt");
+        assert_eq!(ver.actual_sha256.len(), 64);
+        assert!(verify_file_sha256(&srt, &ver.actual_sha256).unwrap());
+    }
+}
+
+// ============================================================================
+// 2. Theme Engine, Smart Image Preservation, Blur, Sharpen & 24 Backgrounds
+// ============================================================================
+
+#[test]
+fn theme_smart_image_preservation_and_clarity_controls() {
+    // Construct a synthetic 120x80 page:
+    // - White background (255,255,255)
+    // - Black text block at x=10..30, y=10..30
+    // - Colorful RGB figure inside image rect [60, 10, 110, 70]
+    let mut img = RgbaImage::from_pixel(120, 80, Rgba([255, 255, 255, 255]));
+    for y in 10..30 {
+        for x in 10..30 {
+            img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    for y in 10..70 {
+        for x in 60..110 {
+            img.put_pixel(x, y, Rgba([220, 40, 45, 255]));
+        }
+    }
+    let rects = vec![PixelRect::new(60, 10, 110, 70)];
+    let night = resolve_paper_ink(Some("night"), None, None).unwrap();
+
+    // Classic duotone recolors the red image into monochrome slate
+    let classic = apply_theme_to_image(&img, &ThemeRenderOptions::classic(night.clone()), &rects);
+    let classic_fig = classic.get_pixel(85, 40);
+    let classic_chroma = classic_fig[0].max(classic_fig[1]).max(classic_fig[2])
+        - classic_fig[0].min(classic_fig[1]).min(classic_fig[2]);
+    assert!(
+        classic_chroma < 20,
+        "classic duotone should be nearly monochrome"
+    );
+
+    // Smart image-preserving dark mode keeps the figure vividly red while dark-theming paper & text!
+    let mut smart_opts = ThemeRenderOptions::new(night.clone());
+    smart_opts.contrast = 1.15;
+    smart_opts.gamma = 0.95;
+    smart_opts.sharpen = 0.4;
+    let smart = apply_theme_to_image(&img, &smart_opts, &rects);
+
+    let bg_px = smart.get_pixel(2, 2);
+    assert!(
+        bg_px[0] < 40 && bg_px[1] < 40 && bg_px[2] < 50,
+        "paper should be dark: {bg_px:?}"
+    );
+    let txt_px = smart.get_pixel(20, 20);
+    assert!(
+        txt_px[0] > 180 && txt_px[1] > 180 && txt_px[2] > 180,
+        "ink should be light: {txt_px:?}"
+    );
+    let smart_fig = smart.get_pixel(85, 40);
+    assert!(
+        smart_fig[0] > 170 && smart_fig[1] < 60 && smart_fig[2] < 60,
+        "embedded red figure must preserve vivid hue in smart dark mode: {smart_fig:?}"
+    );
+
+    // Night Color preserves hue via true HSL lightness inversion (red stays reddish, NOT cyan!)
+    let night_color = resolve_paper_ink(Some("night_color"), None, None).unwrap();
+    let nc = apply_theme_to_image(&img, &ThemeRenderOptions::classic(night_color), &[]);
+    let nc_fig = nc.get_pixel(85, 40);
+    assert!(
+        nc_fig[0] > nc_fig[1] + 40 && nc_fig[0] > nc_fig[2] + 40,
+        "HSL night_color must preserve red hue (no 180° RGB invert): {nc_fig:?}"
+    );
+}
+
+#[test]
+fn real_gaussian_blur_and_all_24_backgrounds() {
+    // Step edge image: left half black, right half white
+    let mut edge = RgbaImage::new(64, 32);
+    for y in 0..32 {
+        for x in 0..64 {
+            let v = if x < 32 { 0 } else { 255 };
+            edge.put_pixel(x, y, Rgba([v, v, v, 255]));
+        }
+    }
+    let blurred = apply_gaussian_blur(&edge, 6.0);
+    let mid_left = blurred.get_pixel(30, 16)[0];
+    let mid_right = blurred.get_pixel(33, 16)[0];
+    assert!(
+        mid_left > 20 && mid_left < 180 && mid_right > 100 && mid_right < 245,
+        "real Gaussian blur must produce smooth transition across edge: left={mid_left}, right={mid_right}"
+    );
+
+    // Render all 24 backgrounds cleanly
+    for bg in BACKGROUNDS {
+        let rendered = render_background(160, 120, bg, 10.0, 2.0);
+        assert_eq!(rendered.dimensions(), (160, 120));
+    }
+
+    // Custom image background cover-resize + blur + dim
+    let custom = render_custom_background(200, 120, &edge, 20.0, 4.0).unwrap();
+    assert_eq!(custom.dimensions(), (200, 120));
+    let _pol = suggest_ui_polarity_for_image(&custom);
+}
+
+// ============================================================================
+// 3. PDFium Backend, Hayro Fallback, 6x Tiled Zoom, Outline, Links & Search
+// ============================================================================
+
+#[test]
+fn pdfium_sample_pdf_render_text_search_and_html_export() {
+    let engine =
+        PdfEngine::pdfium_only().expect("fetch PDFium with the platform script before testing");
+    assert_eq!(engine.backend_kind(), BackendKind::Pdfium);
+    assert_eq!(engine.backend_name(), "pdfium");
+
+    let doc = engine.open_file(&sample_pdf_path(), None).unwrap();
+    assert_eq!(doc.page_count(), 3);
+    let sz = doc.page_size_pt(1).unwrap();
+    assert!(sz.width > 100.0 && sz.height > 100.0);
+
+    // Render HiDPI 2x + rotation 90°
+    let bmp_0 = doc
+        .render_page(&RenderPageRequest::at_scale(1, 2.0))
+        .unwrap();
+    assert_eq!(bmp_0.backend, BackendKind::Pdfium);
+    assert!(bmp_0.width > 900);
+
+    let bmp_90 = doc
+        .render_page(&RenderPageRequest::at_scale(1, 2.0).with_rotation(PageRotation::Deg90))
+        .unwrap();
+    assert_eq!(bmp_90.width, bmp_0.height);
+    assert_eq!(bmp_90.height, bmp_0.width);
+
+    // Lossless PNG encode
+    let png = encode_image(&bmp_0.image, ImageOutputFormat::Png).unwrap();
+    assert_eq!(png.mime_type, "image/png");
+    assert_eq!(&png.bytes[0..8], b"\x89PNG\r\n\x1a\n");
+
+    // Text extraction + exact char/word bboxes
+    let p1_text = doc.extract_page_text(1).unwrap();
+    assert!(!p1_text.text.trim().is_empty());
+    assert!(!p1_text.chars.is_empty());
+    assert!(!p1_text.words.is_empty());
+
+    // Literal & regex search with highlight rects
+    let search_res = search_document(&doc, &SearchOptions::literal("yejian")).unwrap();
+    assert!(search_res.total_matches >= 1);
+    let first_hit = &search_res.matches[0];
+    assert!(!first_hit.snippets.is_empty());
+    assert!(!first_hit.highlights.is_empty());
+    for h in &first_hit.highlights {
+        assert!(h.rect_norm.width > 0.0 && h.rect_norm.height > 0.0);
+        assert!(h.rect_norm.x >= 0.0 && h.rect_norm.x <= 1.0);
+    }
+
+    let regex_res = search_document(&doc, &SearchOptions::regex_query(r"Yejian\s+PDF")).unwrap();
+    assert!(regex_res.is_regex);
+    assert!(regex_res.total_matches >= 1);
+
+    assert!(matches!(
+        search_document(&doc, &SearchOptions::regex_query("[unclosed")),
+        Err(YejianError::InvalidRegex { .. })
+    ));
+
+    // Offline interactive HTML export: lossless PNG, zero external URLs, no max-width clamp
+    let exported = export_interactive_reader_html(&doc, &HtmlExportOptions::default()).unwrap();
+    assert_eq!(exported.pages_exported, 3);
+    assert!(exported.html.contains("data:image/png;base64,"));
+    assert!(!exported.html.contains("<script src="));
+    assert!(!exported.html.contains("<link href="));
+    assert!(!exported.html.contains("max-width: 100%"));
+    assert!(exported.html.contains("starry_sky"));
+    assert!(exported.html.contains("night_color"));
+}
+
+#[test]
+fn pdfium_sample_tiled_6x_outline_links_images_and_smart_theme() {
+    let engine = PdfEngine::pdfium_only().unwrap();
+    let doc = engine.open_file(&sample_pdf_path(), None).unwrap();
+
+    // Outline / TOC tree
+    let outline = doc.outline().unwrap();
+    let flat = flatten_outline(&outline, 10);
+    let destinations: Vec<_> = flat.iter().filter_map(|item| item.page).collect();
+    assert_eq!(destinations, [1, 2, 3]);
+
+    assert!(
+        doc.page_links(1)
+            .unwrap()
+            .iter()
+            .any(|link| { link.target == LinkTarget::InternalPage(3) })
+    );
+
+    // High-res page render exceeding old 2000px cap (4x = ~2381x3163)
+    let hi = doc
+        .render_page(&RenderPageRequest::at_scale(1, 4.0))
+        .unwrap();
+    assert!(
+        hi.width > 2200 && hi.height > 3000,
+        "must NOT clamp at 2000px: got {}x{}",
+        hi.width,
+        hi.height
+    );
+
+    // 6x (432 DPI) tiled zoom render (1024x1024 viewport tile)
+    let tile_req = RenderTileRequest::new(1, 6.0, 300, 500, 1024, 1024);
+    let tile = doc.render_tile(&tile_req).unwrap();
+    assert_eq!((tile.width, tile.height), (1024, 1024));
+    assert!(tile.full_width > 3400 && tile.full_height > 4600);
+    // Verify tile actually contains non-white rendered text/ink pixels
+    let ink_pixels = tile
+        .image
+        .pixels()
+        .filter(|p| p[0] < 200 || p[1] < 200 || p[2] < 200)
+        .count();
+    assert!(
+        ink_pixels > 500,
+        "6x tile must contain crisp rendered text, ink_pixels={ink_pixels}"
+    );
+
+    // Rotated 90° tiled render
+    let tile_90 = doc
+        .render_tile(
+            &RenderTileRequest::new(1, 6.0, 200, 200, 512, 512).with_rotation(PageRotation::Deg90),
+        )
+        .unwrap();
+    assert_eq!((tile_90.width, tile_90.height), (512, 512));
+    assert_eq!(tile_90.full_width, tile.full_height);
+    assert_eq!(tile_90.full_height, tile.full_width);
+
+    // Compare paper and the first color patch inside the detected raster strip.
+    let bmp = doc
+        .render_page(&RenderPageRequest::at_scale(3, 2.0))
+        .unwrap();
+    assert_eq!(bmp.image_rects.len(), 1);
+    let image_rect = bmp.image_rects[0];
+    let red_x = image_rect.x0 + image_rect.width() / 8;
+    let red_y = image_rect.y0 + image_rect.height() / 2;
+    let night = resolve_paper_ink(Some("night"), None, None).unwrap();
+    let themed = apply_theme_to_image(
+        &bmp.image,
+        &ThemeRenderOptions::new(night),
+        &bmp.image_rects,
+    );
+    assert!(themed.get_pixel(4, 4)[0] < 45);
+    let preserved_red = themed.get_pixel(red_x, red_y);
+    assert!(preserved_red[0] > 165 && preserved_red[1] < 70 && preserved_red[2] < 75);
+
+    let res = search_document(&doc, &SearchOptions::regex_query(r"color\s+chart")).unwrap();
+    assert!(res.total_matches >= 1);
+    assert!(!res.matches[0].highlights.is_empty());
+}
+
+#[test]
+fn hayro_pure_rust_fallback_rendering_and_tiling() {
+    let engine = PdfEngine::hayro_only();
+    assert_eq!(engine.backend_kind(), BackendKind::HayroFallback);
+    assert_eq!(engine.backend_name(), "hayro-fallback");
+
+    let doc = engine.open_file(&sample_pdf_path(), None).unwrap();
+    assert_eq!(doc.page_count(), 3);
+
+    let page_bmp = doc
+        .render_page(&RenderPageRequest::at_scale(1, 2.0))
+        .unwrap();
+    assert_eq!(page_bmp.backend, BackendKind::HayroFallback);
+    assert!(page_bmp.width > 900);
+    let non_white = page_bmp
+        .image
+        .pixels()
+        .filter(|p| p[0] < 240 || p[1] < 240 || p[2] < 240)
+        .count();
+    assert!(non_white > 100);
+
+    // Hayro tiled render at 4x
+    let tile = doc
+        .render_tile(&RenderTileRequest::new(1, 4.0, 100, 100, 512, 512))
+        .unwrap();
+    assert_eq!((tile.width, tile.height), (512, 512));
+    assert_eq!(tile.backend, BackendKind::HayroFallback);
+}
+
+// ============================================================================
+// 4. lopdf Toolkit (Extract, Split, Merge, Rotate, Inspect Fonts, Checksums)
+// ============================================================================
+
+#[test]
+fn toolkit_extract_split_merge_rotate_and_inspect() {
+    assert_eq!(
+        parse_page_ranges("1-3,5,8-10", 10).unwrap(),
+        vec![1, 2, 3, 5, 8, 9, 10]
+    );
+    assert_eq!(parse_page_ranges("3-1", 5).unwrap(), vec![3, 2, 1]);
+    assert!(parse_page_ranges("0-2", 5).is_err());
+    assert!(parse_page_ranges("1-6", 5).is_err());
+
+    let tmp = TempDir::new().unwrap();
+    let sample = sample_pdf_path();
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+
+    // Extract pages 1 and 3
+    let extracted_path = tmp.path().join("extracted.pdf");
+    let ext = extract_pages(&sample, &extracted_path, "1,3").unwrap();
+    assert_eq!(ext.page_count, 2);
+    assert!(verify_file_sha256(&extracted_path, &ext.sha256).unwrap());
+    assert_eq!(
+        pdfium
+            .open_file(&extracted_path, None)
+            .unwrap()
+            .page_count(),
+        2
+    );
+
+    // Split into single pages
+    let split_dir = tmp.path().join("split");
+    let parts = split_pdf(&sample, &split_dir, SplitMode::SinglePages).unwrap();
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|p| p.page_count == 1));
+
+    // Merge sample (3p) + extracted (2p) = 5p with bookmarks
+    let merged_path = tmp.path().join("merged.pdf");
+    let merged = merge_pdfs(
+        &[sample.as_path(), extracted_path.as_path()],
+        &merged_path,
+        true,
+    )
+    .unwrap();
+    assert_eq!(merged.page_count, 5);
+    let merged_doc = pdfium.open_file(&merged_path, None).unwrap();
+    assert_eq!(merged_doc.page_count(), 5);
+    assert!(merged_doc.outline().unwrap().len() >= 2);
+
+    // Rotate page 1 by 90° and verify
+    let rotated_path = tmp.path().join("rotated.pdf");
+    let rot = rotate_pages_and_save(&sample, &rotated_path, Some("1"), 90).unwrap();
+    assert_eq!(rot.page_count, 3);
+    let rot_doc = pdfium.open_file(&rotated_path, None).unwrap();
+    let orig_sz = pdfium
+        .open_file(&sample, None)
+        .unwrap()
+        .page_size_pt(1)
+        .unwrap();
+    let rot_sz = rot_doc.page_size_pt(1).unwrap();
+    assert!((rot_sz.width - orig_sz.height).abs() < 1.0);
+
+    // Inspect fonts & metadata
+    let details = inspect_pdf_details(&sample).unwrap();
+    assert!(!details.is_encrypted);
+    assert!(!details.fonts.is_empty());
+    assert_eq!(details.sha256.len(), 64);
+}
+
+// ============================================================================
+// 5. Storage: Reading Memory v1.1.0 Compat, Annotations, Markdown Export & Stats
+// ============================================================================
+
+#[test]
+fn reading_memory_v110_compatibility_and_atomic_persistence() {
+    let tmp = TempDir::new().unwrap();
+    let legacy_json = r##"{
+  "version": 1,
+  "preferences": {
+    "background": "starry_sky",
+    "paperInk": "night",
+    "zoom": 120,
+    "dimPercent": 15,
+    "blurPx": 4,
+    "customPaperColor": "#FAF3E0",
+    "customInkColor": "#2B2118",
+    "updatedAt": "2026-12-06T00:00:00.000Z"
+  },
+  "documents": {
+    "thesis.pdf::1048576": {
+      "docKey": "thesis.pdf::1048576",
+      "fileName": "thesis.pdf",
+      "fileSizeBytes": 1048576,
+      "lastPage": 12,
+      "totalPages": 48,
+      "scrollRatio": 0.45,
+      "zoom": 125,
+      "background": "starry_sky",
+      "paperInk": "night",
+      "note": "Chapter 3 methodology",
+      "updatedAt": "2026-12-06T00:00:00.000Z"
+    }
+  }
+}"##;
+    fs::write(tmp.path().join("reading-memory.json"), legacy_json).unwrap();
+
+    let store = ReadingMemoryStore::new(tmp.path());
+    let prefs = store.get_preferences();
+    assert_eq!(prefs.background, "starry_sky");
+    assert_eq!(prefs.paper_ink, "night");
+    assert_eq!(prefs.zoom, 120);
+
+    let loaded = store.get_document("thesis.pdf::1048576").unwrap();
+    assert_eq!(loaded.last_page, 12);
+    assert_eq!(loaded.file_name, "thesis.pdf");
+    assert_eq!(loaded.file_size_bytes, 1_048_576);
+    assert_eq!(loaded.note.as_deref(), Some("Chapter 3 methodology"));
+
+    // Update & save second document, verify descending sort and clamping
+    store
+        .save_document(
+            "paper.pdf::2048",
+            DocumentMemoryPatch {
+                last_page: Some(5),
+                scroll_ratio: Some(1.5), // clamped to 1.0
+                preserve_images: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let paper = store.get_document("paper.pdf::2048").unwrap();
+    assert_eq!(paper.scroll_ratio, Some(1.0));
+    assert_eq!(paper.preserve_images, Some(true));
+
+    let list = store.list_documents();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].doc_key, "paper.pdf::2048");
+
+    assert!(store.delete_document("thesis.pdf::1048576").unwrap());
+    assert!(store.get_document("thesis.pdf::1048576").is_none());
+}
+
+#[test]
+fn concurrent_reading_memory_updates_keep_each_document() {
+    let temp = TempDir::new().unwrap();
+    let writers = 12;
+    let start = std::sync::Barrier::new(writers);
+    std::thread::scope(|scope| {
+        for index in 0..writers {
+            let store = ReadingMemoryStore::new(temp.path());
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                let key = make_doc_key(&format!("paper-{index}.pdf"), 100);
+                let document = store
+                    .save_document(
+                        &key,
+                        DocumentMemoryPatch {
+                            zoom: Some(320),
+                            scroll_ratio: Some(0.4),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(document.zoom, Some(320));
+                assert_eq!(document.scroll_ratio, Some(0.4));
+            });
+        }
+    });
+    assert_eq!(
+        ReadingMemoryStore::new(temp.path()).list_documents().len(),
+        writers
+    );
+}
+
+#[test]
+fn annotations_bookmarks_highlights_markdown_and_stats() {
+    let tmp = TempDir::new().unwrap();
+    let ann_store = AnnotationStore::new(tmp.path());
+    let doc_key = make_doc_key("quantum.pdf", 4096);
+
+    let bm = ann_store.add_bookmark(&doc_key, 3, "Key Theorem").unwrap();
+    let hl = ann_store
+        .add_highlight(
+            &doc_key,
+            3,
+            HighlightColor::Green,
+            "Quantum error correction threshold",
+            Some("Check Fig. 2 bounds".into()),
+            vec![NormRect {
+                x: 0.1,
+                y: 0.2,
+                width: 0.5,
+                height: 0.03,
+            }],
+        )
+        .unwrap();
+    let note = ann_store
+        .add_note(&doc_key, 5, "Compare with surface code baseline", None)
+        .unwrap();
+
+    let md = ann_store.export_notes_markdown(&doc_key, "quantum.pdf");
+    assert!(md.contains("Key Theorem"));
+    assert!(md.contains("Quantum error correction threshold"));
+    assert!(md.contains("Check Fig. 2 bounds"));
+    assert!(md.contains("Compare with surface code baseline"));
+    assert!(md.contains("#6BD39B"));
+
+    assert!(ann_store.remove_bookmark(&doc_key, &bm.id).unwrap());
+    assert!(ann_store.remove_highlight(&doc_key, &hl.id).unwrap());
+    assert!(ann_store.remove_note(&doc_key, &note.id).unwrap());
+
+    // Stats store
+    let stats_store = ReadingStatsStore::new(tmp.path());
+    stats_store
+        .record_session(NewReadingSession {
+            doc_key: doc_key.clone(),
+            file_name: "quantum.pdf".into(),
+            file_path: Some("/tmp/quantum.pdf".into()),
+            total_pages: 20,
+            started_at: now_iso8601(),
+            ended_at: now_iso8601(),
+            duration_secs: 600,
+            start_page: 1,
+            end_page: 5,
+            visited_pages: vec![1, 2, 3, 4, 5],
+        })
+        .unwrap();
+    let summary = stats_store.summary(10);
+    assert_eq!(summary.total_books, 1);
+    assert_eq!(summary.total_reading_secs, 600);
+    assert_eq!(summary.total_pages_read, 5);
+    assert!((summary.avg_pages_per_hour - 30.0).abs() < 0.01);
+}
+
+// ============================================================================
+// 6. Security Guards (Symlink Containment, SSRF, Redirects, %PDF-, Auth)
+// ============================================================================
+
+#[test]
+fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let secret = tmp.path().join("secret");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&secret).unwrap();
+
+    let inside_file = allowed.join("ok.pdf");
+    let secret_file = secret.join("private.pdf");
+    fs::write(&inside_file, b"%PDF-1.7\n").unwrap();
+    fs::write(&secret_file, b"%PDF-1.7\n").unwrap();
+
+    // Valid inside file and not-yet-created output inside allowed dir
+    assert!(resolve_safe_local_path(inside_file.to_str().unwrap(), &[allowed.clone()]).is_ok());
+    let new_out = allowed.join("sub").join("out.png");
+    assert!(resolve_safe_local_path(new_out.to_str().unwrap(), &[allowed.clone()]).is_ok());
+
+    // Traversal attack rejected
+    let traversal = allowed.join("..").join("secret").join("private.pdf");
+    assert!(matches!(
+        resolve_safe_local_path(traversal.to_str().unwrap(), &[allowed.clone()]),
+        Err(YejianError::PathDenied { .. })
+    ));
+
+    // Symlink escape rejected
+    #[cfg(unix)]
+    {
+        let link_path = allowed.join("escape-link.pdf");
+        std::os::unix::fs::symlink(&secret_file, &link_path).unwrap();
+        assert!(matches!(
+            resolve_safe_local_path(link_path.to_str().unwrap(), &[allowed.clone()]),
+            Err(YejianError::PathDenied { .. })
+        ));
+    }
+
+    // IPv4 & IPv6 private/reserved IP detection
+    assert!(is_private_or_reserved_ip_str("127.0.0.1"));
+    assert!(is_private_or_reserved_ip_str("169.254.169.254"));
+    assert!(is_private_or_reserved_ip_str("10.0.0.5"));
+    assert!(is_private_or_reserved_ip_str("100.64.1.1"));
+    assert!(is_private_or_reserved_ip_str("172.16.0.1"));
+    assert!(is_private_or_reserved_ip_str("192.168.1.20"));
+    assert!(is_private_or_reserved_ip_str("::1"));
+    assert!(is_private_or_reserved_ip_str("::ffff:127.0.0.1"));
+    assert!(is_private_or_reserved_ip_str("fc00::1"));
+    assert!(is_private_or_reserved_ip_str("fe80::1%en0"));
+    assert!(!is_private_or_reserved_ip_str("93.184.216.34"));
+
+    // Remote URL SSRF rules
+    assert!(validate_remote_pdf_url("file:///etc/passwd", false).is_err());
+    assert!(validate_remote_pdf_url("https://user:pass@example.com/a.pdf", false).is_err());
+    assert!(validate_remote_pdf_url("http://localhost:8080/a.pdf", false).is_err());
+    assert!(validate_remote_pdf_url("http://127.0.0.1:8080/a.pdf", false).is_err());
+    assert!(validate_remote_pdf_url("http://169.254.169.254/latest/meta-data", false).is_err());
+    assert!(validate_remote_pdf_url("http://[::1]/a.pdf", false).is_err());
+
+    let allowed_private = validate_remote_pdf_url("http://127.0.0.1:3333/a.pdf", true).unwrap();
+    assert_eq!(allowed_private.hostname, "127.0.0.1");
+
+    // Redirect hop validation: private target blocked & hop >= 5 blocked
+    let base = url::Url::parse("https://93.184.216.34/doc.pdf").unwrap();
+    assert!(validate_redirect_hop(&base, "http://127.0.0.1/secret", 0, false).is_err());
+    assert!(validate_redirect_hop(&base, "https://93.184.216.34/next.pdf", 5, false).is_err());
+    assert!(validate_redirect_hop(&base, "https://93.184.216.34/next.pdf", 0, false).is_ok());
+
+    // %PDF- magic header
+    assert!(validate_pdf_magic_header(b"%PDF-1.7\n...").is_ok());
+    assert!(validate_pdf_magic_header(b"\x00\x00junk%PDF-1.4\n").is_ok());
+    assert!(validate_pdf_magic_header(b"<html>not a pdf</html>").is_err());
+
+    // Constant-time string comparison
+    assert!(timing_safe_equal_strings(
+        "secret-token-123",
+        "secret-token-123"
+    ));
+    assert!(!timing_safe_equal_strings(
+        "secret-token-123",
+        "secret-token-124"
+    ));
+    assert!(!timing_safe_equal_strings("short", "much-longer-token"));
+}
+
+// ============================================================================
+// 7. Encrypted PDF Detection (Never Bypass), Scene/Thumbnail Grid & Auto Engine
+// ============================================================================
+
+#[test]
+fn encrypted_pdf_requires_password_and_unlocks_only_with_valid_secret() {
+    let tmp = TempDir::new().unwrap();
+    let enc_path = tmp.path().join("encrypted.pdf");
+
+    let mut doc = lopdf::Document::load(sample_pdf_path()).unwrap();
+    // Ensure /ID exists in trailer as required by standard PDF encryption handlers
+    if !doc.trailer.has(b"ID") {
+        let id_bytes = b"0123456789abcdef".to_vec();
+        doc.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::String(id_bytes.clone(), lopdf::StringFormat::Hexadecimal),
+                lopdf::Object::String(id_bytes, lopdf::StringFormat::Hexadecimal),
+            ]),
+        );
+    }
+    let state =
+        lopdf::encryption::EncryptionState::try_from(lopdf::encryption::EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner-password",
+            user_password: "yejian-user-pass",
+            key_length: 128,
+            permissions: lopdf::encryption::Permissions::PRINTABLE,
+        })
+        .unwrap();
+    doc.encrypt(&state).unwrap();
+    doc.save(&enc_path).unwrap();
+
+    // Detailed inspection detects encryption
+    let info = inspect_pdf_details(&enc_path).unwrap();
+    assert!(info.is_encrypted);
+
+    // PDFium requires password and rejects wrong password (never bypasses)
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    assert!(matches!(
+        pdfium.open_file(&enc_path, None),
+        Err(YejianError::PasswordRequired)
+    ));
+    assert!(matches!(
+        pdfium.open_file(&enc_path, Some("wrong-password")),
+        Err(YejianError::InvalidPassword)
+    ));
+    let opened = pdfium
+        .open_file(&enc_path, Some("yejian-user-pass"))
+        .unwrap();
+    assert_eq!(opened.page_count(), 3);
+    let unlocked_bmp = opened
+        .render_page(&RenderPageRequest::at_scale(1, 2.0))
+        .unwrap();
+    assert!(unlocked_bmp.width > 900);
+    let unlocked_text = opened.extract_page_text(1).unwrap();
+    assert!(!unlocked_text.text.trim().is_empty());
+
+    // Hayro fallback also requires password, rejects wrong password, and unlocks only with valid password
+    let hayro = PdfEngine::hayro_only();
+    assert!(matches!(
+        hayro.open_file(&enc_path, None),
+        Err(YejianError::PasswordRequired)
+    ));
+    assert!(matches!(
+        hayro.open_file(&enc_path, Some("wrong-password")),
+        Err(YejianError::InvalidPassword)
+    ));
+    let hayro_opened = hayro
+        .open_file(&enc_path, Some("yejian-user-pass"))
+        .unwrap();
+    assert_eq!(hayro_opened.page_count(), 3);
+    let hayro_bmp = hayro_opened
+        .render_page(&RenderPageRequest::at_scale(1, 1.5))
+        .unwrap();
+    assert!(hayro_bmp.width > 500);
+}
+
+#[test]
+fn auto_engine_scene_composition_thumbnail_grid_and_image_codecs() {
+    let engine = PdfEngine::auto();
+    assert_eq!(engine.backend_kind(), BackendKind::Pdfium);
+    assert!(engine.pdfium_library_path().is_some());
+
+    let doc = engine.open_file(&sample_pdf_path(), None).unwrap();
+    let p1 = doc
+        .render_page(&RenderPageRequest::at_width(1, 320))
+        .unwrap();
+    let p2 = doc
+        .render_page(&RenderPageRequest::at_width(2, 320))
+        .unwrap();
+
+    // Scene composition with starry_sky + blur + dim
+    let starry = resolve_background(Some("starry_sky")).unwrap().unwrap();
+    let scene = compose_page_on_scene(&p1.image, starry, 15.0, 3.0);
+    assert!(scene.width() > p1.width + 80);
+    assert!(scene.height() > p1.height + 80);
+
+    // Thumbnail contact sheet grid
+    let grid = compose_thumbnail_grid(&[(1, p1.image.clone()), (2, p2.image.clone())], 2, starry);
+    assert!(grid.width() >= p1.width * 2);
+
+    // PNG / JPEG / WebP encoding + SIMD Lanczos resize
+    let png = encode_image(&p1.image, ImageOutputFormat::Png).unwrap();
+    let jpg = encode_image(&p1.image, ImageOutputFormat::Jpeg).unwrap();
+    let webp = encode_image(&p1.image, ImageOutputFormat::Webp).unwrap();
+    assert_eq!(&png.bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&jpg.bytes[0..2], b"\xFF\xD8");
+    assert_eq!(&webp.bytes[0..4], b"RIFF");
+
+    let resized = resize_rgba_lanczos(&p1.image, 160, 220).unwrap();
+    assert_eq!(resized.dimensions(), (160, 220));
+}
+
+// ============================================================================
+// 8. Exhaustive Parity, Tile-vs-Full Alignment, Clarity, Toolkit & Edge Cases
+// ============================================================================
+
+#[test]
+fn all_24_backgrounds_and_15_paper_inks_resolve_zh_en_and_render_cleanly() {
+    for bg in BACKGROUNDS {
+        assert_eq!(resolve_background(Some(bg.id)).unwrap().unwrap().id, bg.id);
+        assert_eq!(
+            resolve_background(Some(bg.name_zh)).unwrap().unwrap().id,
+            bg.id
+        );
+        assert_eq!(
+            resolve_background(Some(bg.name_en)).unwrap().unwrap().id,
+            bg.id
+        );
+    }
+
+    // Synthetic crisp glyph + color figure image for testing all 15 paper-ink themes
+    let mut page = RgbaImage::from_pixel(64, 64, Rgba([255, 255, 255, 255]));
+    for y in 8..24 {
+        for x in 8..24 {
+            page.put_pixel(x, y, Rgba([10, 10, 10, 255]));
+        }
+    }
+    for y in 30..58 {
+        for x in 30..58 {
+            // Near-white margin at border, vivid blue plot curve inside
+            let c = if (36..52).contains(&x) && (36..52).contains(&y) {
+                Rgba([30, 90, 220, 255])
+            } else {
+                Rgba([250, 250, 250, 255])
+            };
+            page.put_pixel(x, y, c);
+        }
+    }
+    let rects = vec![PixelRect::new(30, 30, 58, 58)];
+
+    for ink in PAPER_INKS {
+        let r_id = resolve_paper_ink(Some(ink.id), None, None).unwrap();
+        let r_zh = resolve_paper_ink(Some(ink.name_zh), None, None).unwrap();
+        let r_en = resolve_paper_ink(Some(ink.name_en), None, None).unwrap();
+        assert_eq!(r_id.id, ink.id);
+        assert_eq!(r_zh.id, ink.id);
+        assert_eq!(r_en.id, ink.id);
+
+        let themed = apply_theme_to_image(&page, &ThemeRenderOptions::new(r_id), &rects);
+        assert_eq!(themed.dimensions(), (64, 64));
+    }
+
+    // Smart diagram adaptive mode: harmonizes near-white plot margin inside dark theme
+    // while preserving the vivid blue curve inside the same image rect.
+    let night = resolve_paper_ink(Some("night"), None, None).unwrap();
+    let mut adaptive = ThemeRenderOptions::new(night);
+    adaptive.smart_diagram_adaptive = true;
+    let out_adapt = apply_theme_to_image(&page, &adaptive, &rects);
+    let margin_px = out_adapt.get_pixel(33, 33);
+    let curve_px = out_adapt.get_pixel(44, 44);
+    assert!(
+        margin_px[0] < 60 && margin_px[1] < 60 && margin_px[2] < 70,
+        "adaptive mode should harmonize near-white plot margin to dark paper: {margin_px:?}"
+    );
+    assert!(
+        curve_px[2] > 160 && curve_px[0] < 60,
+        "adaptive mode must preserve vivid blue plot curve: {curve_px:?}"
+    );
+
+    // Contrast, gamma, and unsharp mask measurably affect tonal & edge response
+    let orig = resolve_paper_ink(Some("original"), None, None).unwrap();
+    let mut mid_img = RgbaImage::from_pixel(32, 32, Rgba([180, 180, 180, 255]));
+    for y in 8..24 {
+        for x in 8..24 {
+            mid_img.put_pixel(x, y, Rgba([80, 80, 80, 255]));
+        }
+    }
+    let mut hi_contrast = ThemeRenderOptions::new(orig.clone());
+    hi_contrast.contrast = 1.4;
+    let contrasted = apply_theme_to_image(&mid_img, &hi_contrast, &[]);
+    assert!(contrasted.get_pixel(2, 2)[0] > 180);
+    assert!(contrasted.get_pixel(16, 16)[0] < 80);
+
+    let mut gamma_dark = ThemeRenderOptions::new(orig);
+    gamma_dark.gamma = 1.35;
+    let gamma_out = apply_theme_to_image(&mid_img, &gamma_dark, &[]);
+    assert!(gamma_out.get_pixel(2, 2)[0] < 180);
+
+    // Unsharp mask boosts edge contrast without disturbing flat areas
+    let sharpened = apply_unsharp_mask(&mid_img, 0.8);
+    assert_eq!(
+        sharpened.get_pixel(1, 1)[0],
+        180,
+        "flat area should remain untouched"
+    );
+    assert!(
+        sharpened.get_pixel(7, 16)[0] > 180 && sharpened.get_pixel(8, 16)[0] < 80,
+        "edge pixels should gain crisp local contrast"
+    );
+
+    // Uniform solid image must remain invariant under Gaussian blur (no brightness drift)
+    let solid = RgbaImage::from_pixel(48, 48, Rgba([196, 112, 64, 255]));
+    let blurred_solid = apply_gaussian_blur(&solid, 10.0);
+    for px in blurred_solid.pixels() {
+        assert!((i16::from(px[0]) - 196).abs() <= 1, "drift in R: {px:?}");
+        assert!((i16::from(px[1]) - 112).abs() <= 1, "drift in G: {px:?}");
+        assert!((i16::from(px[2]) - 64).abs() <= 1, "drift in B: {px:?}");
+    }
+
+    // Dim overlay dims by exact percentage
+    let mut dim_img = RgbaImage::from_pixel(16, 16, Rgba([200, 100, 50, 255]));
+    apply_dim_overlay(&mut dim_img, 50.0);
+    assert_eq!(*dim_img.get_pixel(8, 8), Rgba([100, 50, 25, 255]));
+}
+
+#[test]
+fn tiled_render_matches_full_page_crop_across_all_rotations_pdfium_and_hayro() {
+    fn assert_tile_matches_full(doc: &YejianDocument, scale: f32) {
+        let rotations = [
+            PageRotation::Deg0,
+            PageRotation::Deg90,
+            PageRotation::Deg180,
+            PageRotation::Deg270,
+        ];
+        for rot in rotations {
+            let full = doc
+                .render_page(&RenderPageRequest::at_scale(1, scale).with_rotation(rot))
+                .unwrap();
+            let tx = full.width / 5;
+            let ty = full.height / 6;
+            let tw = (full.width / 2).min(420);
+            let th = (full.height / 2).min(420);
+            let tile = doc
+                .render_tile(&RenderTileRequest::new(1, scale, tx, ty, tw, th).with_rotation(rot))
+                .unwrap();
+            assert_eq!((tile.width, tile.height), (tw, th));
+            assert_eq!(
+                (tile.full_width, tile.full_height),
+                (full.width, full.height)
+            );
+
+            // Compare mean absolute channel difference between tile and cropped full render
+            let mut sum_diff: u64 = 0;
+            let mut count: u64 = 0;
+            for y in 0..th {
+                for x in 0..tw {
+                    let a = full.image.get_pixel(tx + x, ty + y);
+                    let b = tile.image.get_pixel(x, y);
+                    sum_diff += u64::from(a[0].abs_diff(b[0]))
+                        + u64::from(a[1].abs_diff(b[1]))
+                        + u64::from(a[2].abs_diff(b[2]));
+                    count += 3;
+                }
+            }
+            let mad = sum_diff as f64 / count as f64;
+            assert!(
+                mad < 4.0,
+                "backend={} rot={:?}: tile deviated from full-page crop (MAD={mad:.2})",
+                doc.backend_name(),
+                rot
+            );
+        }
+    }
+
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let sample_p = pdfium.open_file(&sample_pdf_path(), None).unwrap();
+    assert_tile_matches_full(&sample_p, 2.0);
+
+    // Also test render_page_themed and render_tile_themed convenience helpers
+    let night = resolve_paper_ink(Some("night"), None, None).unwrap();
+    let themed_page = sample_p
+        .render_page_themed(
+            &RenderPageRequest::at_scale(1, 2.0),
+            &ThemeRenderOptions::new(night.clone()),
+        )
+        .unwrap();
+    assert!(themed_page.image.get_pixel(4, 4)[0] < 45);
+    let themed_tile = sample_p
+        .render_tile_themed(
+            &RenderTileRequest::new(1, 4.0, 50, 50, 256, 256),
+            &ThemeRenderOptions::new(night),
+        )
+        .unwrap();
+    assert_eq!((themed_tile.width, themed_tile.height), (256, 256));
+    assert!(themed_tile.image.get_pixel(2, 2)[0] < 45);
+
+    // Pure-Rust Hayro fallback across all 4 rotations + metadata & text fallback
+    let hayro = PdfEngine::hayro_only();
+    let sample_h = hayro.open_file(&sample_pdf_path(), None).unwrap();
+    assert_tile_matches_full(&sample_h, 2.0);
+    let _meta = sample_h.metadata().unwrap();
+    let hayro_text = sample_h.extract_page_text(1).unwrap();
+    assert_eq!(hayro_text.page, 1);
+
+    // The fallback also draws the embedded raster strip in color.
+    let color_page = sample_h
+        .render_page(&RenderPageRequest::at_scale(3, 2.0))
+        .unwrap();
+    assert_eq!((color_page.width, color_page.height), (1190, 1684));
+    let red = color_page.image.get_pixel(200, 1190);
+    assert!(red[0] > red[1] + 100);
+}
+
+#[test]
+fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let doc = pdfium.open_file(&sample_pdf_path(), None).unwrap();
+
+    // PageOutOfRange enforcement
+    assert!(matches!(
+        doc.page_size_pt(0),
+        Err(YejianError::PageOutOfRange {
+            page: 0,
+            total_pages: 3
+        })
+    ));
+    assert!(matches!(
+        doc.page_size_pt(99),
+        Err(YejianError::PageOutOfRange {
+            page: 99,
+            total_pages: 3
+        })
+    ));
+
+    // Case-sensitive search, page range scoping, max_matches cap, and standalone search_page_text
+    let mut cs_opts = SearchOptions::literal("YEJIAN");
+    cs_opts.case_sensitive = true;
+    let cs_upper = search_document(&doc, &cs_opts).unwrap();
+    let mut ci_opts = SearchOptions::literal("YEJIAN");
+    ci_opts.case_sensitive = false;
+    let ci_res = search_document(&doc, &ci_opts).unwrap();
+    assert!(ci_res.total_matches >= cs_upper.total_matches);
+    assert!(ci_res.total_matches >= 1);
+
+    let mut ranged = SearchOptions::literal("Yejian");
+    ranged.start_page = Some(1);
+    ranged.end_page = Some(1);
+    ranged.max_matches = 1;
+    let ranged_res = search_document(&doc, &ranged).unwrap();
+    assert_eq!((ranged_res.searched_from, ranged_res.searched_to), (1, 1));
+    assert!(ranged_res.total_matches <= 1);
+
+    let p1 = doc.extract_page_text(1).unwrap();
+    assert!(
+        search_page_text(&p1, &SearchOptions::literal("Yejian"))
+            .unwrap()
+            .is_some()
+    );
+
+    // Toolkit: non-ascending / duplicate extraction + EveryNPages + Ranges split modes
+    let tmp = TempDir::new().unwrap();
+    let reordered = tmp.path().join("reordered.pdf");
+    let re_sum = extract_pages(&sample_pdf_path(), &reordered, "3,1,3").unwrap();
+    assert_eq!(re_sum.page_count, 3);
+    assert_eq!(pdfium.open_file(&reordered, None).unwrap().page_count(), 3);
+
+    let chunks_dir = tmp.path().join("chunks");
+    let chunks = split_pdf(&sample_pdf_path(), &chunks_dir, SplitMode::EveryNPages(2)).unwrap();
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].page_count, 2);
+    assert_eq!(chunks[1].page_count, 1);
+
+    let ranges_dir = tmp.path().join("ranges");
+    let range_parts = split_pdf(
+        &sample_pdf_path(),
+        &ranges_dir,
+        SplitMode::Ranges(vec!["1-2".into(), "2-3".into()]),
+    )
+    .unwrap();
+    assert_eq!(range_parts.len(), 2);
+    assert_eq!(range_parts[0].page_count, 2);
+    assert_eq!(range_parts[1].page_count, 2);
+
+    // Storage: save_preferences, update_highlight_note, update_note, multi-session BookReadingStats
+    let mem = ReadingMemoryStore::new(tmp.path());
+    let saved_prefs = mem
+        .save_preferences(GlobalPreferencesPatch {
+            background: Some("aurora".into()),
+            paper_ink: Some("ocean_night".into()),
+            zoom: Some(999),         // clamped to 500
+            dim_percent: Some(80.0), // clamped to 60.0
+            blur_px: Some(32.0),     // clamped to 16.0
+            preserve_images: Some(true),
+            contrast: Some(1.2),
+            gamma: Some(0.95),
+            sharpen: Some(0.35),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(saved_prefs.zoom, 500);
+    assert_eq!(saved_prefs.dim_percent, 60.0);
+    assert_eq!(saved_prefs.blur_px, 16.0);
+    assert_eq!(mem.get_preferences().background, "aurora");
+
+    let anns = AnnotationStore::new(tmp.path());
+    let dk = make_doc_key("notes.pdf", 1234);
+    let hl = anns
+        .add_highlight(&dk, 1, HighlightColor::Blue, "Original quote", None, vec![])
+        .unwrap();
+    let updated_hl = anns
+        .update_highlight_note(&dk, &hl.id, Some("Updated insight".into()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated_hl.note.as_deref(), Some("Updated insight"));
+
+    let note = anns.add_note(&dk, 2, "Draft note", None).unwrap();
+    let updated_note = anns
+        .update_note(&dk, &note.id, "Finalized note")
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated_note.content, "Finalized note");
+
+    let stats = ReadingStatsStore::new(tmp.path());
+    stats
+        .record_session(NewReadingSession {
+            doc_key: dk.clone(),
+            file_name: "notes.pdf".into(),
+            file_path: None,
+            total_pages: 10,
+            started_at: now_iso8601(),
+            ended_at: now_iso8601(),
+            duration_secs: 120,
+            start_page: 1,
+            end_page: 3,
+            visited_pages: vec![1, 2, 3],
+        })
+        .unwrap();
+    stats
+        .record_session(NewReadingSession {
+            doc_key: dk.clone(),
+            file_name: "notes.pdf".into(),
+            file_path: None,
+            total_pages: 10,
+            started_at: now_iso8601(),
+            ended_at: now_iso8601(),
+            duration_secs: 180,
+            start_page: 3,
+            end_page: 5,
+            visited_pages: vec![3, 4, 5],
+        })
+        .unwrap();
+    let book = stats.get_book_stats(&dk).unwrap();
+    assert_eq!(book.session_count, 2);
+    assert_eq!(book.pages_visited, vec![1, 2, 3, 4, 5]);
+    assert!((book.progress_ratio() - 0.5).abs() < 1e-5);
+    assert!((book.avg_secs_per_page() - 60.0).abs() < 1e-5);
+
+    // Security extra edge cases: parse_allowed_dirs, invalid hex color, NUL byte in path
+    let dirs = parse_allowed_dirs(" /tmp/a , /tmp/b ");
+    assert_eq!(dirs.len(), 2);
+    assert!(matches!(
+        normalize_hex_color("not-a-color"),
+        Err(YejianError::InvalidColor(_))
+    ));
+    assert!(matches!(
+        resolve_safe_local_path("/tmp/bad\0.pdf", &[]),
+        Err(YejianError::InvalidPath(_))
+    ));
+
+    // Offline HTML export safely escapes </script> and HTML tags in document filename
+    let raw_bytes = fs::read(sample_pdf_path()).unwrap();
+    let xss_doc = pdfium
+        .open_bytes(raw_bytes, "</script><img src=x onerror=alert(1)>.pdf", None)
+        .unwrap();
+    let html_res = export_interactive_reader_html(&xss_doc, &HtmlExportOptions::default()).unwrap();
+    assert!(!html_res.html.contains("</script><img"));
+    assert!(html_res.html.contains("function escHtml"));
+}

@@ -1,0 +1,1245 @@
+//! Comprehensive integration test suite for `yejian-mcp`:
+//! 1. Strict flat-schema audit across all 23 tools (zero $ref/anyOf/oneOf/allOf/nullable/array/object)
+//! 2. Full MCP protocol over stdio (duplex streams + real binary subprocess verifying zero stdout pollution)
+//! 3. All 9 core v1.1.0 tools + 4 new power tools + yejian_open_reader + 9 app-only tools (+ 3 aliases)
+//! 4. Crisp HiDPI PNG pixel verification (> 1100px wide, lossless PNG header)
+//! 5. Live Axum HTTP server: /health, /.well-known/mcp.json, CORS, API key auth (401 & 200),
+//!    Streamable HTTP (/mcp stateful + stateless + Accept normalization + DELETE),
+//!    and Legacy SSE (/sse + /messages round-trip)
+//! 6. Security enforcement (YEJIAN_ALLOWED_DIRS, SSRF, %PDF- magic header)
+//! 7. CLI helpers (doctor, print-config for all 17 platforms + all, toolkit)
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use futures::StreamExt as _;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+
+use yejian_mcp::assets::EMBEDDED_SAMPLE_PDF;
+use yejian_mcp::config::{HttpSessionMode, ServerConfig};
+use yejian_mcp::doctor::run_doctor_checks;
+use yejian_mcp::print_config::{ALL_PLATFORMS, build_config_snippet};
+use yejian_mcp::protocol::McpServer;
+use yejian_mcp::toolkit_cli::{ToolkitCommand, run_toolkit_command};
+use yejian_mcp::tools::TOOL_COUNT;
+use yejian_mcp::transport_http::start_http_server;
+use yejian_mcp::transport_stdio::run_stdio_with_streams;
+
+const FORBIDDEN_SCHEMA_KEYS: &[&str] = &[
+    "$ref",
+    "$defs",
+    "definitions",
+    "oneOf",
+    "anyOf",
+    "allOf",
+    "not",
+    "const",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "patternProperties",
+    "dependentSchemas",
+    "if",
+    "then",
+    "else",
+    "nullable",
+];
+
+fn assert_no_forbidden_keys(node: &Value, path_label: &str) {
+    match node {
+        Value::Object(map) => {
+            for (k, v) in map {
+                assert!(
+                    !FORBIDDEN_SCHEMA_KEYS.contains(&k.as_str()),
+                    "Forbidden JSON Schema keyword \"{k}\" found at {path_label}"
+                );
+                if k == "type" {
+                    assert!(
+                        !v.is_array(),
+                        "Array \"type\" ({v}) disallowed at {path_label}; avoid nullable types"
+                    );
+                }
+                assert_no_forbidden_keys(v, &format!("{path_label}.{k}"));
+            }
+        }
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                assert_no_forbidden_keys(item, &format!("{path_label}[{idx}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_valid_tool_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 40 {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+async fn rpc_call(server: &McpServer, id: i64, method: &str, params: Value) -> Value {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params
+    });
+    server
+        .handle_jsonrpc_value(req)
+        .await
+        .expect("request must yield a JSON-RPC response")
+}
+
+async fn call_tool_ok(server: &McpServer, name: &str, arguments: Value) -> Value {
+    let resp = rpc_call(
+        server,
+        1,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+    .await;
+    assert!(
+        resp.get("error").is_none(),
+        "tool {name} returned JSON-RPC error: {resp}"
+    );
+    let result = resp["result"].clone();
+    assert!(
+        result.get("isError").and_then(Value::as_bool) != Some(true),
+        "tool {name} returned isError=true: {result}"
+    );
+    result
+}
+
+// =============================================================================
+// 1. Strict Flat JSON Schema Audit Across ALL 23 Tools
+// =============================================================================
+#[tokio::test]
+async fn strict_flat_schema_and_capability_audit() {
+    let tmp = TempDir::new().unwrap();
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().to_path_buf()));
+
+    let resp = rpc_call(&server, 1, "tools/list", json!({})).await;
+    let tools = resp["result"]["tools"]
+        .as_array()
+        .expect("tools must be an array");
+    assert_eq!(tools.len(), TOOL_COUNT);
+    assert_eq!(tools.len(), 23);
+
+    let allowed_primitive_types: HashSet<&str> = ["string", "number", "integer", "boolean"]
+        .into_iter()
+        .collect();
+
+    let mut seen_names = HashSet::new();
+    let mut app_only_count = 0usize;
+
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name must be string");
+        assert!(
+            seen_names.insert(name.to_string()),
+            "Duplicate tool name: {name}"
+        );
+        assert!(
+            is_valid_tool_name(name),
+            "Tool name \"{name}\" fails ^[a-z][a-z0-9_]{{0,39}}$"
+        );
+
+        let desc = tool["description"]
+            .as_str()
+            .expect("tool description must be string");
+        assert!(
+            desc.len() > 10,
+            "Tool {name} description too short: \"{desc}\""
+        );
+
+        let schema = &tool["inputSchema"];
+        assert_eq!(
+            schema["type"].as_str(),
+            Some("object"),
+            "Tool {name} inputSchema.type must be \"object\""
+        );
+        assert_no_forbidden_keys(schema, name);
+
+        let props = schema["properties"]
+            .as_object()
+            .expect("inputSchema.properties must be an object");
+        for (prop_name, prop_schema) in props {
+            assert!(!prop_name.is_empty(), "Empty property name in {name}");
+            let p_type = prop_schema["type"]
+                .as_str()
+                .unwrap_or_else(|| panic!("Property {name}.{prop_name} missing string type"));
+            assert!(
+                allowed_primitive_types.contains(p_type),
+                "Property {name}.{prop_name} has disallowed type \"{p_type}\" (ONLY string/number/integer/boolean allowed)"
+            );
+            let p_desc = prop_schema["description"]
+                .as_str()
+                .unwrap_or_else(|| panic!("Property {name}.{prop_name} missing description"));
+            assert!(
+                p_desc.len() > 2,
+                "Property {name}.{prop_name} description too short"
+            );
+        }
+
+        if let Some(vis) = tool["_meta"]["ui"]["visibility"].as_array()
+            && vis.iter().any(|v| v.as_str() == Some("app"))
+        {
+            app_only_count += 1;
+            assert_eq!(
+                tool["_meta"]["ui"]["resourceUri"].as_str(),
+                Some("ui://yejian-pdf/reader.html")
+            );
+        }
+    }
+
+    assert_eq!(app_only_count, 9, "Expected 9 app-only tools");
+
+    // Verify yejian_open_reader Antigravity sidebar & aux_pane entrypoints
+    let open_reader = tools
+        .iter()
+        .find(|t| t["name"] == "yejian_open_reader")
+        .expect("yejian_open_reader missing");
+    assert_eq!(
+        open_reader["_meta"]["ui"]["resourceUri"].as_str(),
+        Some("ui://yejian-pdf/reader.html")
+    );
+    assert_eq!(
+        open_reader["_meta"]["com.google.antigravity/ui"]["entrypoints"],
+        json!([
+            { "type": "aux_pane", "title": "页间 PDF" },
+            { "type": "global", "title": "页间 PDF" }
+        ])
+    );
+
+    // Verify 9 resources & 3 prompts
+    let res_resp = rpc_call(&server, 2, "resources/list", json!({})).await;
+    assert_eq!(res_resp["result"]["resources"].as_array().unwrap().len(), 9);
+
+    let prompt_resp = rpc_call(&server, 3, "prompts/list", json!({})).await;
+    assert_eq!(
+        prompt_resp["result"]["prompts"].as_array().unwrap().len(),
+        3
+    );
+}
+
+// =============================================================================
+// 2. Comprehensive Tool, Resource & Prompt Parity + HiDPI Clarity Test
+// =============================================================================
+#[tokio::test]
+async fn full_tools_resources_prompts_and_hidpi_render_test() {
+    let tmp = TempDir::new().unwrap();
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().to_path_buf()));
+
+    // Resources read: embedded UI HTML & presets
+    let ui_res = rpc_call(
+        &server,
+        10,
+        "resources/read",
+        json!({ "uri": "ui://yejian-pdf/reader.html" }),
+    )
+    .await;
+    let ui_content = &ui_res["result"]["contents"][0];
+    assert_eq!(
+        ui_content["mimeType"].as_str(),
+        Some("text/html;profile=mcp-app")
+    );
+    assert_eq!(ui_content["_meta"]["ui"]["prefersBorder"], json!(false));
+    let ui_html = ui_content["text"].as_str().unwrap();
+    assert!(ui_html.contains("<!DOCTYPE html>"));
+    assert!(!ui_html.contains("<script src=\"http"));
+    assert!(!ui_html.contains("<link href=\"http"));
+
+    let bgs_res = rpc_call(
+        &server,
+        11,
+        "resources/read",
+        json!({ "uri": "yejian://presets/backgrounds" }),
+    )
+    .await;
+    let bgs: Value =
+        serde_json::from_str(bgs_res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bgs.as_array().unwrap().len(), 24);
+
+    let inks_res = rpc_call(
+        &server,
+        12,
+        "resources/read",
+        json!({ "uri": "yejian://presets/paper-inks" }),
+    )
+    .await;
+    let inks: Value =
+        serde_json::from_str(inks_res["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(inks.as_array().unwrap().len(), 15);
+
+    // Prompts get
+    let prompt_get = rpc_call(
+        &server,
+        13,
+        "prompts/get",
+        json!({ "name": "yejian_start_reading", "arguments": {} }),
+    )
+    .await;
+    assert!(
+        prompt_get["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("yejian_pdf_info")
+    );
+
+    // Core tool 1: yejian_list_themes
+    let themes = call_tool_ok(
+        &server,
+        "yejian_list_themes",
+        json!({ "group": "atmosphere" }),
+    )
+    .await;
+    let themes_json: Value =
+        serde_json::from_str(themes["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(themes_json["summary"]["presetCombinations"], json!(360));
+    assert_eq!(themes_json["backgrounds"].as_array().unwrap().len(), 6);
+
+    // Core tool 2: yejian_get_product_info
+    let prod = call_tool_ok(
+        &server,
+        "yejian_get_product_info",
+        json!({ "section": "downloads" }),
+    )
+    .await;
+    let prod_json: Value =
+        serde_json::from_str(prod["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prod_json["downloads"].as_array().unwrap().len(), 5);
+
+    // Core tool 3: yejian_pdf_info
+    let info = call_tool_ok(&server, "yejian_pdf_info", json!({ "use_sample": true })).await;
+    let info_json: Value =
+        serde_json::from_str(info["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info_json["pageCount"], json!(3));
+    assert!(info_json["backend"].as_str().is_some());
+    assert!(info_json["outlineCount"].as_u64().is_some());
+    let sample_doc_key = info_json["docKey"].as_str().unwrap().to_string();
+
+    // Core tool 4: yejian_read_pages
+    let read_res = call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "use_sample": true, "start_page": 1, "end_page": 2, "save_progress": true }),
+    )
+    .await;
+    let read_text = read_res["content"][0]["text"].as_str().unwrap();
+    assert!(read_text.contains("--- Page 1 ---"));
+    assert!(read_text.contains("--- Page 2 ---"));
+
+    // Core tool 5: yejian_search_pdf (literal & regex)
+    let search_res = call_tool_ok(
+        &server,
+        "yejian_search_pdf",
+        json!({ "use_sample": true, "query": "Yejian|Parchment", "regex": true }),
+    )
+    .await;
+    let search_json: Value =
+        serde_json::from_str(search_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(search_json["totalMatches"].as_u64().unwrap() >= 1);
+
+    // Core tool 6: yejian_render_page -> verify crisp HiDPI lossless PNG > 1100px wide!
+    let render_res = call_tool_ok(
+        &server,
+        "yejian_render_page",
+        json!({
+            "use_sample": true,
+            "page": 1,
+            "zoom": 100,
+            "dpr": 2.0,
+            "background": "星空",
+            "paper_ink": "羊皮纸",
+            "preserve_images": true,
+            "contrast": 1.05,
+            "sharpen": 0.15,
+            "save_progress": true
+        }),
+    )
+    .await;
+    assert_eq!(render_res["content"].as_array().unwrap().len(), 2);
+    assert_eq!(render_res["content"][1]["type"], json!("image"));
+    assert_eq!(render_res["content"][1]["mimeType"], json!("image/png"));
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(render_res["content"][1]["data"].as_str().unwrap())
+        .expect("valid base64 PNG");
+    assert_eq!(
+        &png_bytes[0..8],
+        b"\x89PNG\r\n\x1a\n",
+        "Must be lossless PNG"
+    );
+    let decoded = image::load_from_memory(&png_bytes).expect("valid PNG image");
+    assert!(
+        decoded.width() > 1100,
+        "Expected crisp HiDPI PNG width > 1100px, got {}x{}",
+        decoded.width(),
+        decoded.height()
+    );
+
+    // Core tool 7: yejian_render_thumbnails
+    let thumbs_res = call_tool_ok(
+        &server,
+        "yejian_render_thumbnails",
+        json!({ "use_sample": true, "columns": 3, "dpr": 1.5 }),
+    )
+    .await;
+    assert_eq!(thumbs_res["content"][1]["mimeType"], json!("image/png"));
+
+    // Core tool 8: yejian_reading_memory
+    let mem_list = call_tool_ok(
+        &server,
+        "yejian_reading_memory",
+        json!({ "action": "list" }),
+    )
+    .await;
+    let mem_json: Value =
+        serde_json::from_str(mem_list["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(mem_json["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(mem_json["documents"][0]["paperInk"], json!("parchment"));
+
+    // Core tool 9: yejian_export_reader_html
+    let html_res = call_tool_ok(
+        &server,
+        "yejian_export_reader_html",
+        json!({ "use_sample": true, "start_page": 1, "end_page": 1, "background": "starry_sky", "paper_ink": "night" }),
+    )
+    .await;
+    let exported_html = html_res["content"][0]["text"].as_str().unwrap();
+    assert!(exported_html.contains("<!DOCTYPE html>"));
+    assert!(exported_html.contains("data:image/png;base64,"));
+    assert!(!exported_html.contains("<script src=\"http"));
+
+    // New tool 10: yejian_get_outline
+    let outline_res =
+        call_tool_ok(&server, "yejian_get_outline", json!({ "use_sample": true })).await;
+    let outline_json: Value =
+        serde_json::from_str(outline_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(outline_json["pageCount"], json!(3));
+
+    // New tool 11: yejian_bookmarks_notes
+    let _bm = call_tool_ok(
+        &server,
+        "yejian_bookmarks_notes",
+        json!({ "action": "add_bookmark", "doc_key": sample_doc_key, "page": 2, "title": "Shortcuts" }),
+    )
+    .await;
+    let _hl = call_tool_ok(
+        &server,
+        "yejian_bookmarks_notes",
+        json!({ "action": "add_highlight", "doc_key": sample_doc_key, "page": 1, "color": "blue", "quote": "Yejian PDF", "note": "Great clarity" }),
+    )
+    .await;
+    let _nt = call_tool_ok(
+        &server,
+        "yejian_bookmarks_notes",
+        json!({ "action": "add_note", "doc_key": sample_doc_key, "page": 2, "note": "Check 2x Retina" }),
+    )
+    .await;
+    let md = call_tool_ok(
+        &server,
+        "yejian_bookmarks_notes",
+        json!({ "action": "export_markdown", "doc_key": sample_doc_key }),
+    )
+    .await;
+    let md_json: Value = serde_json::from_str(md["content"][0]["text"].as_str().unwrap()).unwrap();
+    let md_text = md_json["markdown"].as_str().unwrap();
+    assert!(md_text.contains("Shortcuts"));
+    assert!(md_text.contains("Great clarity"));
+    assert!(md_text.contains("Check 2x Retina"));
+
+    // New tool 12: yejian_pdf_toolkit (inspect, extract, split, merge, rotate)
+    let sample_path = tmp.path().join("sample.pdf");
+    fs::write(&sample_path, EMBEDDED_SAMPLE_PDF).unwrap();
+    let extracted_path = tmp.path().join("extracted.pdf");
+    let rotated_path = tmp.path().join("rotated.pdf");
+    let merged_path = tmp.path().join("merged.pdf");
+    let split_dir = tmp.path().join("split_out");
+
+    let insp = call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({ "action": "inspect", "file_path": sample_path.to_str().unwrap() }),
+    )
+    .await;
+    let insp_json: Value =
+        serde_json::from_str(insp["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(insp_json["pageCount"], json!(3));
+
+    let ext = call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({
+            "action": "extract",
+            "file_path": sample_path.to_str().unwrap(),
+            "output_path": extracted_path.to_str().unwrap(),
+            "pages": "1,3"
+        }),
+    )
+    .await;
+    let ext_json: Value =
+        serde_json::from_str(ext["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ext_json["pageCount"], json!(2));
+
+    let rot = call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({
+            "action": "rotate",
+            "file_path": extracted_path.to_str().unwrap(),
+            "output_path": rotated_path.to_str().unwrap(),
+            "degrees": 90
+        }),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(rot["content"][0]["text"].as_str().unwrap()).unwrap()["pageCount"],
+        json!(2)
+    );
+
+    let mrg = call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({
+            "action": "merge",
+            "file_paths": format!("{}, {}", extracted_path.display(), rotated_path.display()),
+            "output_path": merged_path.to_str().unwrap()
+        }),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(mrg["content"][0]["text"].as_str().unwrap()).unwrap()["pageCount"],
+        json!(4)
+    );
+
+    let spl = call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({
+            "action": "split",
+            "file_path": sample_path.to_str().unwrap(),
+            "output_dir": split_dir.to_str().unwrap(),
+            "split_mode": "single"
+        }),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(spl["content"][0]["text"].as_str().unwrap()).unwrap()["fileCount"],
+        json!(3)
+    );
+
+    // New tool 13: yejian_reading_stats
+    let _rec = call_tool_ok(
+        &server,
+        "yejian_reading_stats",
+        json!({
+            "action": "record_session",
+            "doc_key": sample_doc_key,
+            "file_name": "sample-yejian.pdf",
+            "total_pages": 3,
+            "duration_secs": 300,
+            "start_page": 1,
+            "end_page": 3
+        }),
+    )
+    .await;
+    let stats_sum = call_tool_ok(
+        &server,
+        "yejian_reading_stats",
+        json!({ "action": "summary" }),
+    )
+    .await;
+    let stats_json: Value =
+        serde_json::from_str(stats_sum["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(stats_json["summary"]["totalBooks"], json!(1));
+    assert_eq!(stats_json["summary"]["totalReadingSecs"], json!(300));
+
+    // MCP App entrypoint & ALL app-only tools + aliases
+    let open_res = call_tool_ok(&server, "yejian_open_reader", json!({})).await;
+    assert_eq!(
+        open_res["structuredContent"]["initialUseSample"],
+        json!(true)
+    );
+
+    let boot = call_tool_ok(&server, "yejian_app_bootstrap", json!({})).await;
+    assert!(boot["structuredContent"]["preferences"].is_object());
+
+    let opened = call_tool_ok(
+        &server,
+        "yejian_app_open_document",
+        json!({ "use_sample": true }),
+    )
+    .await;
+    let doc_id = opened["structuredContent"]["docId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(opened["structuredContent"]["pageCount"], json!(3));
+
+    let app_render = call_tool_ok(
+        &server,
+        "yejian_app_render_page",
+        json!({
+            "doc_id": doc_id,
+            "page": 1,
+            "zoom": 100,
+            "dpr": 2.0,
+            "target_width": 1280,
+            "paper_ink": "night",
+            "preserve_images": true,
+            "contrast": 1.1,
+            "sharpen": 0.2,
+            "rotation": 90,
+            "format": "png"
+        }),
+    )
+    .await;
+    let sc = &app_render["structuredContent"];
+    assert_eq!(sc["themeApplied"], json!(true));
+    assert_eq!(sc["rotationApplied"], json!(true));
+    assert_eq!(sc["mimeType"], json!("image/png"));
+    assert!(
+        sc["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    assert!(sc["width"].as_u64().unwrap() >= 1200);
+
+    let app_thumbs = call_tool_ok(
+        &server,
+        "yejian_app_render_thumbnails",
+        json!({ "doc_id": doc_id, "start_page": 1, "end_page": 3, "dpr": 2.0 }),
+    )
+    .await;
+    assert_eq!(
+        app_thumbs["structuredContent"]["thumbnails"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let app_search = call_tool_ok(
+        &server,
+        "yejian_app_search",
+        json!({ "doc_id": doc_id, "query": "Parchment" }),
+    )
+    .await;
+    assert!(
+        app_search["structuredContent"]["totalMatches"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+
+    let app_save = call_tool_ok(
+        &server,
+        "yejian_app_save_memory",
+        json!({
+            "doc_key": sample_doc_key,
+            "file_name": "sample-yejian.pdf",
+            "last_page": 2,
+            "zoom": 150,
+            "background": "starry_sky",
+            "paper_ink": "night",
+            "preserve_images": true,
+            "contrast": 1.1,
+            "sharpen": 0.25
+        }),
+    )
+    .await;
+    assert_eq!(app_save["structuredContent"]["saved"], json!(true));
+
+    let app_outline = call_tool_ok(
+        &server,
+        "yejian_app_get_outline",
+        json!({ "doc_id": doc_id }),
+    )
+    .await;
+    assert!(app_outline["structuredContent"]["outline"].is_array());
+
+    // reader.html-style save_note & page-based remove_bookmark / delete_note
+    let app_note = call_tool_ok(
+        &server,
+        "yejian_app_bookmarks_notes",
+        json!({ "action": "save_note", "doc_key": sample_doc_key, "page": 2, "note": "Updated note" }),
+    )
+    .await;
+    assert_eq!(app_note["structuredContent"]["saved"], json!(true));
+
+    let del_bm = call_tool_ok(
+        &server,
+        "yejian_app_bookmarks_notes",
+        json!({ "action": "remove_bookmark", "doc_key": sample_doc_key, "page": 2 }),
+    )
+    .await;
+    assert_eq!(del_bm["structuredContent"]["removed"], json!(true));
+
+    let del_nt = call_tool_ok(
+        &server,
+        "yejian_app_bookmarks_notes",
+        json!({ "action": "delete_note", "doc_key": sample_doc_key, "page": 2 }),
+    )
+    .await;
+    assert_eq!(del_nt["structuredContent"]["removed"], json!(true));
+
+    let app_read = call_tool_ok(
+        &server,
+        "yejian_app_read_pages",
+        json!({ "doc_id": doc_id, "start_page": 1, "end_page": 1, "max_chars": 2000 }),
+    )
+    .await;
+    assert!(
+        !app_read["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// =============================================================================
+// 3. Stdio Transport E2E (In-Process Stream + Real Binary Subprocess)
+// =============================================================================
+#[tokio::test]
+async fn stdio_transport_in_process_and_subprocess() {
+    let tmp = TempDir::new().unwrap();
+    let server = Arc::new(McpServer::new(ServerConfig::for_testing(
+        tmp.path().to_path_buf(),
+    )));
+
+    // Part A: in-process duplex stream test
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        "\n"
+    );
+    let mut out = Vec::new();
+    run_stdio_with_streams(server, input.as_bytes(), &mut out)
+        .await
+        .unwrap();
+    let stdout_str = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = stdout_str.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "Notification must NOT produce a response line"
+    );
+    let r1: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(r1["id"], json!(1));
+    assert_eq!(r1["result"]["serverInfo"]["name"], json!("yejian-pdf-mcp"));
+    let r2: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(r2["result"]["tools"].as_array().unwrap().len(), 23);
+
+    // Part B: real binary subprocess over stdio pipes (proves zero stdout pollution!)
+    let bin_path = env!("CARGO_BIN_EXE_yejian-pdf-mcp");
+    let mut child = Command::new(bin_path)
+        .args(["--transport", "stdio", "--data-dir"])
+        .arg(tmp.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn yejian-pdf-mcp binary");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout).lines();
+
+    stdin
+        .write_all(
+            br#"{"jsonrpc":"2.0","id":100,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"sub","version":"1.0"}}}"#,
+        )
+        .await
+        .unwrap();
+    stdin.write_all(b"\n").await.unwrap();
+    stdin
+        .write_all(br#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"yejian_list_themes","arguments":{"group":"solid"}}}"#)
+        .await
+        .unwrap();
+    stdin.write_all(b"\n").await.unwrap();
+    stdin.flush().await.unwrap();
+    drop(stdin);
+
+    let line1 = tokio::time::timeout(Duration::from_secs(10), reader.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("initialize response on stdout");
+    let parsed1: Value =
+        serde_json::from_str(&line1).expect("stdout line 1 must be pure valid JSON-RPC");
+    assert_eq!(parsed1["id"], json!(100));
+
+    let line2 = tokio::time::timeout(Duration::from_secs(10), reader.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("tools/call response on stdout");
+    let parsed2: Value =
+        serde_json::from_str(&line2).expect("stdout line 2 must be pure valid JSON-RPC");
+    assert_eq!(parsed2["id"], json!(101));
+    assert!(
+        parsed2["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("rice_paper")
+    );
+
+    let status = child.wait().await.unwrap();
+    assert!(status.success());
+}
+
+// =============================================================================
+// 4. Live HTTP Server: Health, Discovery, CORS, Auth, Streamable HTTP & Legacy SSE
+// =============================================================================
+#[tokio::test]
+async fn live_http_streamable_sse_and_auth_test() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.port = 0;
+    cfg.api_key = Some("super-secret-yejian-key".to_string());
+    cfg.http_mode = HttpSessionMode::Auto;
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    async fn read_json(resp: reqwest::Response) -> Value {
+        let bytes = resp.bytes().await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn post_json(client: &reqwest::Client, url: String, body: &Value) -> reqwest::RequestBuilder {
+        client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .body(serde_json::to_vec(body).unwrap())
+    }
+
+    // 1. Unauthenticated /health & /.well-known/mcp.json
+    let health = client.get(format!("{base}/health")).send().await.unwrap();
+    assert_eq!(health.status(), 200);
+    let health_json = read_json(health).await;
+    assert_eq!(health_json["status"], json!("ok"));
+    assert_eq!(health_json["counts"]["tools"], json!(23));
+    assert_eq!(health_json["counts"]["resources"], json!(9));
+    assert_eq!(health_json["authRequired"], json!(true));
+    assert_eq!(health_json["transports"], json!(["streamable-http", "sse"]));
+
+    let disc = client
+        .get(format!("{base}/.well-known/mcp.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disc.status(), 200);
+    let disc_json = read_json(disc).await;
+    assert_eq!(disc_json["transports"]["streamableHttp"], json!("/mcp"));
+    assert_eq!(disc_json["auth"]["type"], json!("bearer_or_api_key"));
+
+    // 2. CORS preflight OPTIONS
+    let opts_resp = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/mcp"))
+        .header("Origin", "http://localhost:8080")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opts_resp.status(), 204);
+    assert_eq!(
+        opts_resp.headers()["access-control-allow-origin"],
+        "http://localhost:8080"
+    );
+    assert!(
+        opts_resp
+            .headers()
+            .get("access-control-expose-headers")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("Mcp-Session-Id")
+    );
+    let origin_denied = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/mcp"))
+        .header("Origin", "https://unconfigured.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(origin_denied.status(), 403);
+
+    let unsupported_version = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+    )
+    .header("MCP-Protocol-Version", "2099-01-01")
+    .header("X-API-Key", "super-secret-yejian-key")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(unsupported_version.status(), 400);
+
+    // 3. Unauthorized 401 on missing / wrong token
+    let unauth = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(unauth.status(), 401);
+    let unauth_body = read_json(unauth).await;
+    assert_eq!(unauth_body["error"]["code"], json!(-32001));
+
+    let wrong = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .header("Authorization", "Bearer wrong-token")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(wrong.status(), 401);
+
+    // 4. Stateless POST /mcp with ONLY Accept: application/json + X-API-Key (Chinese gateway simulation)
+    let stateless_resp = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/list", "params": {} }),
+    )
+    .header("Accept", "application/json")
+    .header("X-API-Key", "super-secret-yejian-key")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(stateless_resp.status(), 200);
+    let stateless_json = read_json(stateless_resp).await;
+    assert_eq!(
+        stateless_json["result"]["tools"].as_array().unwrap().len(),
+        23
+    );
+
+    // 5. Stateful Streamable HTTP lifecycle (initialize -> call -> DELETE -> 404)
+    let init_resp = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "http-test", "version": "1.0" }
+            }
+        }),
+    )
+    .header("Authorization", "Bearer super-secret-yejian-key")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(init_resp.status(), 200);
+    let sid = init_resp
+        .headers()
+        .get("mcp-session-id")
+        .expect("initialize must return Mcp-Session-Id")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let call_resp = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "yejian_pdf_info", "arguments": { "use_sample": true } }
+        }),
+    )
+    .header("Authorization", "Bearer super-secret-yejian-key")
+    .header("Mcp-Session-Id", &sid)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(call_resp.status(), 200);
+    let call_json = read_json(call_resp).await;
+    assert!(
+        call_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sample-yejian.pdf")
+    );
+
+    let del_resp = client
+        .delete(format!("{base}/mcp"))
+        .header("Authorization", "Bearer super-secret-yejian-key")
+        .header("Mcp-Session-Id", &sid)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+
+    let after_del = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "ping", "params": {} }),
+    )
+    .header("Authorization", "Bearer super-secret-yejian-key")
+    .header("Mcp-Session-Id", &sid)
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(after_del.status(), 404);
+
+    // 6. Legacy SSE (/sse?api_key=... -> endpoint event -> POST /messages -> message event)
+    let sse_resp = client
+        .get(format!("{base}/sse?api_key=super-secret-yejian-key"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), 200);
+
+    let mut stream = sse_resp.bytes_stream();
+    let mut sse_buf = String::new();
+    let endpoint_path = loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE endpoint timeout")
+            .expect("SSE stream ended early")
+            .expect("SSE chunk ok");
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        if let Some(pos) = sse_buf.find("\n\n") {
+            let block = sse_buf[..pos].to_string();
+            sse_buf = sse_buf[pos + 2..].to_string();
+            let mut ev_name = "";
+            let mut ev_data = "";
+            for line in block.lines() {
+                if let Some(v) = line.strip_prefix("event:") {
+                    ev_name = v.trim();
+                } else if let Some(v) = line.strip_prefix("data:") {
+                    ev_data = v.trim();
+                }
+            }
+            if ev_name == "endpoint" && !ev_data.is_empty() {
+                break ev_data.to_string();
+            }
+        }
+    };
+    assert!(
+        endpoint_path.starts_with("/messages?sessionId=")
+            && endpoint_path.contains("api_key=super-secret-yejian-key"),
+        "Unexpected SSE endpoint event: {endpoint_path}"
+    );
+
+    let post_msg = post_json(
+        &client,
+        format!("{base}{endpoint_path}"),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "tools/call",
+            "params": { "name": "yejian_list_themes", "arguments": { "group": "gradient" } }
+        }),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(post_msg.status(), 202);
+
+    let sse_reply = loop {
+        if let Some(pos) = sse_buf.find("\n\n") {
+            let block = sse_buf[..pos].to_string();
+            sse_buf = sse_buf[pos + 2..].to_string();
+            let mut ev_name = "";
+            let mut ev_data = "";
+            for line in block.lines() {
+                if let Some(v) = line.strip_prefix("event:") {
+                    ev_name = v.trim();
+                } else if let Some(v) = line.strip_prefix("data:") {
+                    ev_data = v.trim();
+                }
+            }
+            if ev_name == "message" && !ev_data.is_empty() {
+                break ev_data.to_string();
+            }
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE message timeout")
+            .expect("SSE stream ended before message")
+            .expect("SSE chunk ok");
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+    };
+
+    let sse_json: Value = serde_json::from_str(&sse_reply).expect("valid JSON-RPC over SSE");
+    assert_eq!(sse_json["id"], json!(77));
+    assert!(
+        sse_json["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("night_voyage")
+    );
+
+    drop(stream);
+    running.shutdown().await;
+}
+
+// =============================================================================
+// 5. Security Guardrails (YEJIAN_ALLOWED_DIRS, SSRF, %PDF- magic header)
+// =============================================================================
+#[tokio::test]
+async fn security_guardrails_test() {
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let forbidden = tmp.path().join("forbidden");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&forbidden).unwrap();
+
+    let outside_pdf = forbidden.join("secret.pdf");
+    fs::write(&outside_pdf, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    let bad_pdf = allowed.join("not-a-pdf.pdf");
+    fs::write(&bad_pdf, b"<html>not a pdf</html>").unwrap();
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("data"));
+    cfg.allowed_dirs = vec![allowed.clone()];
+    let server = McpServer::new(cfg);
+
+    // Path outside YEJIAN_ALLOWED_DIRS blocked cleanly (isError: true, never panics)
+    let denied = rpc_call(
+        &server,
+        1,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "file_path": outside_pdf.to_str().unwrap() }
+        }),
+    )
+    .await;
+    assert_eq!(denied["result"]["isError"], json!(true));
+
+    // Invalid %PDF- header rejected
+    let invalid_hdr = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "file_path": bad_pdf.to_str().unwrap() }
+        }),
+    )
+    .await;
+    assert_eq!(invalid_hdr["result"]["isError"], json!(true));
+
+    // SSRF localhost & cloud metadata blocked
+    for blocked_url in [
+        "http://127.0.0.1:9999/secret.pdf",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+    ] {
+        let ssrf = rpc_call(
+            &server,
+            3,
+            "tools/call",
+            json!({
+                "name": "yejian_pdf_info",
+                "arguments": { "pdf_url": blocked_url }
+            }),
+        )
+        .await;
+        assert_eq!(
+            ssrf["result"]["isError"],
+            json!(true),
+            "URL {blocked_url} must be blocked"
+        );
+    }
+}
+
+// =============================================================================
+// 6. CLI Doctor, Print-Config (all 17 platforms + all), and Native Toolkit CLI
+// =============================================================================
+#[test]
+fn cli_doctor_print_config_and_toolkit_test() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+
+    // Doctor checks
+    let report = run_doctor_checks(&cfg);
+    assert!(report.all_ok, "Doctor checks failed: {:?}", report.checks);
+
+    // print-config for all 17 platforms + all
+    assert_eq!(ALL_PLATFORMS.len(), 17);
+    for platform in ALL_PLATFORMS {
+        let snippet = build_config_snippet(platform, Some("/usr/local/bin/yejian-pdf-mcp"))
+            .unwrap_or_else(|e| panic!("print-config failed for {platform}: {e}"));
+        assert!(
+            snippet.contains("yejian-pdf-mcp"),
+            "Snippet for {platform} missing native binary reference"
+        );
+        assert!(
+            !snippet.contains("dist/cli.js"),
+            "Snippet for {platform} still references legacy Node dist/cli.js"
+        );
+    }
+    let all_out = build_config_snippet("all", Some("/usr/local/bin/yejian-pdf-mcp")).unwrap();
+    assert!(all_out.contains("===== antigravity ====="));
+    assert!(all_out.contains("===== cherry-studio ====="));
+
+    // Native toolkit CLI commands
+    let pdf_path = tmp.path().join("cli-sample.pdf");
+    fs::write(&pdf_path, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    let insp_out = run_toolkit_command(ToolkitCommand::Inspect {
+        input: pdf_path.clone(),
+    })
+    .unwrap();
+    let insp_json: Value = serde_json::from_str(&insp_out).unwrap();
+    assert_eq!(insp_json["pageCount"], json!(3));
+    let expected_sha = insp_json["sha256"].as_str().unwrap().to_string();
+
+    let verify_out = run_toolkit_command(ToolkitCommand::VerifySha256 {
+        input: pdf_path.clone(),
+        expected: Some(expected_sha),
+    })
+    .unwrap();
+    let verify_json: Value = serde_json::from_str(&verify_out).unwrap();
+    assert_eq!(verify_json["verified"], json!(true));
+
+    let rendered_png = tmp.path().join("cli-render.png");
+    let render_out = run_toolkit_command(ToolkitCommand::Render {
+        input: pdf_path,
+        output: rendered_png.clone(),
+        page: 1,
+        zoom: 100,
+        dpr: 2.0,
+        background: "rice_paper".to_string(),
+        paper_ink: "eye_care".to_string(),
+        preserve_images: true,
+        rotation: 0,
+        password: None,
+    })
+    .unwrap();
+    let render_json: Value = serde_json::from_str(&render_out).unwrap();
+    assert!(Path::new(&rendered_png).is_file());
+    assert!(render_json["width"].as_u64().unwrap() > 1100);
+}

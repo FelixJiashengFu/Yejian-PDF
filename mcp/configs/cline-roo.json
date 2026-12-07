@@ -1,13 +1,15 @@
 {
   "mcpServers": {
     "yejian-pdf": {
-      "command": "node",
-      "args": ["/ABS/PATH/TO/Yejian-PDF/mcp/dist/cli.js"],
+      "command": "/ABS/PATH/TO/yejian-pdf-mcp",
+      "args": [],
       "disabled": false,
       "autoApprove": [
         "yejian_list_themes",
         "yejian_get_product_info",
-        "yejian_pdf_info"
+        "yejian_pdf_info",
+        "yejian_get_outline",
+        "yejian_reading_stats"
       ]
     }
   }

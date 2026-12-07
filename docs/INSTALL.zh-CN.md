@@ -1,33 +1,57 @@
-# 下载与安装
+# 页间 PDF 2.0 · 安装与构建
 
-从 [v1.1.0 Releases](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v1.1.0) 下载。安装包以 Releases 附件分发，仓库文件列表主要放产品说明和截图。
+2.0 的桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。本地交付的 Apple Silicon 试用包包含「页间 PDF.app」、MCP 命令行和 PDFium。解压后可从 Finder 双击应用，或直接运行包内程序。当前构建使用临时签名，未经 Apple 公证。
 
-## Windows x64
+## 从源码构建
 
-下载 `Yejian-PDF-1.1.0-win-x64.exe`，在 64 位 Intel / AMD Windows 电脑上按安装向导完成安装。启动“页间 PDF”，点击“打开 PDF”或把 PDF 拖入窗口。
+本次构建使用 Rust 1.100.0。首次构建需要下载 Cargo 依赖。获取 PDFium 后再运行工作区测试，便于覆盖双引擎和加密 PDF。
 
-本次发布的 EXE 未包含可验证的 Authenticode 数字签名。请核对下载来源和 SHA-256；如系统阻止安装，遵循系统及设备管理员的信任判断。本说明不要求关闭安全防护。
+**macOS / Linux**
 
-## macOS
+```bash
+./scripts/fetch-pdfium.sh
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+./target/release/yejian-pdf --sample
+./target/release/yejian-pdf-mcp doctor
+```
 
-下载 `Yejian-PDF-1.1.0-mac-universal.dmg`，打开磁盘映像，将应用拖到 Applications（应用程序）目录后启动；若映像内的布局不同，以映像内实际安装提示为准。
+**Windows PowerShell**
 
-Universal 是提供文件的命名标识。本次未在 Mac 实机测试，也未核实架构、签名、公证或最低系统版本；如系统显示阻止或不兼容提示，请保留完整提示并反馈，勿将未核实的兼容性当作保证。
+```powershell
+.\scripts\fetch-pdfium.ps1
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+.\target\release\yejian-pdf.exe --sample
+.\target\release\yejian-pdf-mcp.exe doctor
+```
 
-## 文件大小与完整性
+取库脚本按架构下载 PDFium `chromium/8193`。从仓库运行时会自动发现 `vendor/pdfium`。分发二进制时，可以把对应平台的 `libpdfium.dylib`、`libpdfium.so` 或 `pdfium.dll` 放在二进制旁边，或使用 `YEJIAN_PDFIUM_LIB_DIR` 指定目录。 [PDFium 发布页](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8193)
 
-| 文件 | 精确字节数 | 大小（MiB） |
-| --- | ---: | ---: |
-| Windows 安装包 | 123,178,711 | 117.47 |
-| Mac 安装包 | 227,246,463 | 216.72 |
+只运行本地 MCP 服务时，可以用 `cargo build --locked --release -p yejian-mcp` 单独构建，无需构建桌面端。 [MCP 配置](../mcp/README.md)
 
-1 MiB = 1,048,576 字节。完整 SHA-256 值见仓库根目录的 `SHA256SUMS.txt`，发布页也提供同一文件。校验值用于确认下载文件与发布文件一致，不代替代码签名或安全审计。
+## 学习与验收
 
-## 第一次阅读
+桌面端可用 `--sample` 打开仓库内三页样例。样例包含可搜索文字、目录、内部链接、矢量图与嵌入位图。2× 屏幕上可以使用以下命令重新检查 320% 分块渲染。
 
-1. 打开 PDF，或选择内置“阅读示例”。
-2. 按 B 进入外观设置；背景和纸墨分别选择。
-3. 按 T 使用逐页缩略图，按 F 切换全屏。
-4. 再次打开同一份未改名、大小未变的文件时，软件会尝试恢复本机保存的阅读位置。
+```bash
+./target/release/yejian-pdf --sample --zoom 320 --qa-screenshot /tmp/yejian-retina.png
+```
 
-遇到问题时，可在本仓库 Issues 说明系统、版本、操作步骤和错误提示。请优先使用可公开的示例文档复现。
+内置示例的生成器位于 `mcp/scripts/generate-sample-pdf.mjs`。修改示例时可在 `mcp/` 中用 `npm install --no-save --no-package-lock pdf-lib@1.17.1` 安装生成依赖，再运行 `node scripts/generate-sample-pdf.mjs`。日常构建和运行读取已经入库的样例。
+
+## 阅读数据
+
+桌面端与本地 MCP 默认共享同一目录。可用 `YEJIAN_DATA_DIR` 指向独立位置，方便验证或迁移。
+
+| 系统 | 默认目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/Yejian-PDF-MCP` |
+| Windows | `%LOCALAPPDATA%\Yejian-PDF-MCP` |
+| Linux | `$XDG_DATA_HOME/yejian-pdf-mcp` 或 `~/.local/share/yejian-pdf-mcp` |
+
+迁移时在程序退出后复制 `reading-memory.json`、`annotations.json` 和 `reading-stats.json`。原有 MCP `reading-memory.json` 可以继续读取，文件名与字节数仍是标识。
+
+## 历史 v1.1.0 安装包
+
+旧版 Releases 提供 Windows x64 EXE（117.47 MiB）与 macOS Universal DMG（216.72 MiB）。 [v1.1.0 下载](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v1.1.0) · [SHA-256 校验值](../SHA256SUMS.txt)
