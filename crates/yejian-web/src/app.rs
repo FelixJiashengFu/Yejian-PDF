@@ -27,7 +27,7 @@ use crate::ink::{InkEvent, InkMode, InkState};
 use crate::platform::{self, Inbox};
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, floating_glass,
-    hex_to_color32, kai, script,
+    hex_to_color32, kai,
 };
 
 const TOP_BAR_H: f32 = 58.0;
@@ -172,6 +172,7 @@ pub struct WebReaderApp {
     drawer_open: bool,
     drawer_tab: DrawerTab,
     focus_flight: FocusFlightController,
+    sound: crate::sound::Soundscape,
     /// Zoom relative to the fitted page width.
     zoom: f32,
     /// Time of the last zoom change; sharp re-renders wait until zooming pauses.
@@ -223,6 +224,7 @@ impl WebReaderApp {
             drawer_open: dev.appearance,
             drawer_tab: DrawerTab::Backdrop,
             focus_flight,
+            sound: Default::default(),
             zoom: dev.zoom.unwrap_or(1.0).clamp(MIN_ZOOM, MAX_ZOOM),
             zoom_changed_at: -10.0,
             zoom_anchor: None,
@@ -664,7 +666,7 @@ impl WebReaderApp {
                     tr("收起品牌条", "Fold the brand bar")
                 };
                 let mut toggled = seal_resp.on_hover_text(tip).clicked();
-                if self.settings.brand_collapsed {
+                if self.settings.brand_collapsed || ui.ctx().content_rect().width() < 370.0 {
                     ui.add_space(3.0);
                     if toggled {
                         self.settings.brand_collapsed = false;
@@ -682,7 +684,9 @@ impl WebReaderApp {
                 if toggled {
                     self.settings.brand_collapsed = true;
                 }
-                if let Some(doc) = &self.doc {
+                if let Some(doc) = &self.doc
+                    && !narrow
+                {
                     ui.add_space(6.0);
                     glass_ui::vdivider(ui, palette, 18.0);
                     ui.add_space(6.0);
@@ -726,7 +730,10 @@ impl WebReaderApp {
                         if self.focus_flight.is_flying() {
                             tr("专注飞行中：查看航图", "Focus Flight airborne: view map")
                         } else {
-                            tr("专注飞行：登机牌与护照", "Focus Flight: boarding pass & passport")
+                            tr(
+                                "专注飞行：登机牌与护照",
+                                "Focus Flight: boarding pass & passport",
+                            )
                         },
                         self.focus_flight.open || self.focus_flight.is_flying(),
                         palette,
@@ -760,6 +767,8 @@ impl WebReaderApp {
         let Some(doc) = &self.doc else { return };
         let total = doc.doc.page_count();
         let screen = ctx.content_rect();
+        let small = screen.width() < 385.0;
+        let button_size = if small { 27.0 } else { 34.0 };
         egui::Area::new(egui::Id::unique("yejian-web-bottom"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0))
@@ -767,9 +776,10 @@ impl WebReaderApp {
             .show(ctx, |ui| {
                 floating_glass(ui, palette, 22.0, Margin::symmetric(8, 5), |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().item_spacing.x = if small { 2.0 } else { 4.0 };
                         let b = |ui: &mut egui::Ui, icon, tip: &str| {
-                            glass_ui::icon_button(ui, icon, tip, false, palette, 34.0).clicked()
+                            glass_ui::icon_button(ui, icon, tip, false, palette, button_size)
+                                .clicked()
                         };
                         if b(ui, IconKind::ChevronLeft, tr("上一页", "Previous page"))
                             && self.current_page > 1
@@ -796,7 +806,7 @@ impl WebReaderApp {
                             ),
                             self.ink.active(),
                             palette,
-                            34.0,
+                            button_size,
                         )
                         .clicked()
                         {
@@ -828,77 +838,32 @@ impl WebReaderApp {
 
     fn show_welcome(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) {
         let avail = ui.available_rect_before_wrap();
-        let card_w = (avail.width() - 32.0).min(460.0);
-        let area = Rect::from_center_size(avail.center(), vec2(card_w, 420.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            glass_ui::card(
-                ui,
-                palette.glass(Surface::Panel).radius(28.0),
-                Margin::symmetric(28, 26),
-                |ui| {
-                    ui.set_width(card_w - 56.0);
-                    ui.vertical_centered(|ui| {
-                        let (seal, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
-                        draw_yejian_seal(ui.painter(), seal);
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            let w = brand_word_width(ui, self.settings.script_subtitle, 30.0);
-                            ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
-                            crate::icons::brand_lockup(ui, palette, self.settings.script_subtitle, 30.0);
-                        });
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(tr(
-                                "静心阅读 · 在 iPad 与浏览器里",
-                                "Quiet reading, on iPad and in the browser",
-                            ))
-                            .font(kai(16.0))
-                            .color(palette.text_secondary),
-                        );
-                        ui.add_space(18.0);
-                        if glass_ui::chip(
-                            ui,
-                            Some(IconKind::OpenFolder),
-                            tr("打开 PDF", "Open a PDF"),
-                            true,
-                            palette,
-                            42.0,
-                        )
-                        .clicked()
-                        {
+        let width = (avail.width() - 32.0).clamp(240.0, 768.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(((avail.height() - width/3.0 - 144.0) * 0.5).max(TOP_BAR_H + 8.0));
+                ui.allocate_ui_with_layout(vec2(width,0.0),egui::Layout::top_down(egui::Align::Min), |ui| {
+                    use crate::style::art::{StartAction, frontispiece};
+                    match frontispiece(ui, width, palette) {
+                        Some(StartAction::Open) => {
                             self.loading = true;
                             platform::pick_pdf(&self.inbox, ui.ctx());
                         }
-                        ui.add_space(8.0);
-                        if glass_ui::chip(
-                            ui,
-                            None,
-                            tr("打开示例：鲁迅《呐喊》", "Open the sample: Lu Xun, Call to Arms"),
-                            false,
-                            palette,
-                            36.0,
-                        )
-                        .clicked()
-                        {
+                        Some(StartAction::Sample) => {
                             self.loading = true;
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new(tr(
-                                "文件只在本机打开，不会上传。\n在 iPad 上：分享 → 添加到主屏幕，即可像 App 一样离线使用。",
-                                "Files open on this device and are never uploaded.\nOn iPad: Share → Add to Home Screen to use it like an app, offline.",
-                            ))
-                            .size(12.0)
-                            .color(palette.text_muted),
-                        );
-                        if self.loading {
-                            ui.add_space(8.0);
-                            ui.spinner();
-                        }
-                    });
-                },
-            );
+                        Some(StartAction::Flight) => self.focus_flight.open_boarding(),
+                        None => {}
+                    }
+                });
+                ui.add_space(14.0);
+                ui.label(RichText::new(tr(
+                    "文件只在本机打开，不会上传。\niPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
+                    "Files stay on this device.\nOn iPad, use Share → Add to Home Screen for offline reading."
+                )).size(12.5).color(palette.text_secondary));
+                if self.loading { ui.spinner(); }
+            });
         });
     }
 
@@ -1163,6 +1128,7 @@ impl eframe::App for WebReaderApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_incoming(&ctx);
+        let previous_page = self.current_page;
         let palette = self.palette();
         apply_palette_to_context(&ctx, &palette);
 
@@ -1213,7 +1179,13 @@ impl eframe::App for WebReaderApp {
             if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
                 self.settings.flight_log = self.focus_flight.log.clone();
                 let city = find_airport(&rec.to_iata)
-                    .map(|a| if crate::i18n::is_en() { a.city_en } else { a.city_zh })
+                    .map(|a| {
+                        if crate::i18n::is_en() {
+                            a.city_en
+                        } else {
+                            a.city_zh
+                        }
+                    })
                     .unwrap_or(rec.to_iata.as_str());
                 let msg = crate::trf!(
                     "安全降落：{city} ({}) · +{:.0} km",
@@ -1227,7 +1199,7 @@ impl eframe::App for WebReaderApp {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
-        show_flight_mini_hud(&ctx, &mut self.focus_flight, screen, 0.0, &palette);
+        show_flight_mini_hud(&ctx, &mut self.focus_flight, screen, false, &palette);
         let flight_doc = self
             .doc
             .as_ref()
@@ -1254,6 +1226,10 @@ impl eframe::App for WebReaderApp {
                 }
                 FlightUiAction::Toast(msg) => self.toast(&ctx, msg),
             }
+        }
+        self.focus_flight.sync_sound(&mut self.sound);
+        if self.focus_flight.log.sound.reading && self.current_page != previous_page {
+            self.sound.play(crate::sound::Cue::Page);
         }
         if self.drawer_open && self.show_drawer(&ctx, &palette) {
             self.pages.retain(|_, t| t.ink == self.settings.ink);
@@ -1288,8 +1264,7 @@ impl eframe::App for WebReaderApp {
                 if k_esc && self.ink.active() {
                     self.ink.mode = InkMode::Off;
                 }
-                if k_undo
-                    && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+                if k_undo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
                 {
                     self.apply_ink(&key, vec![InkEvent::Undo]);
                 }
@@ -1328,24 +1303,6 @@ impl eframe::App for WebReaderApp {
 }
 
 // ------------------------------------------------------------------ helpers
-
-fn brand_word_width(ui: &egui::Ui, subtitle: bool, size: f32) -> f32 {
-    let t = ui
-        .painter()
-        .layout_no_wrap("页间".into(), kai(size), Color32::WHITE)
-        .size()
-        .x;
-    let s = if subtitle {
-        size * 0.3
-            + ui.painter()
-                .layout_no_wrap("PDF Reader".into(), script(size * 0.9), Color32::WHITE)
-                .size()
-                .x
-    } else {
-        0.0
-    };
-    (t + s).ceil()
-}
 
 /// Lay out `n` swatches three to a row, each with a caption underneath.
 fn swatch_grid(ui: &mut egui::Ui, n: usize, mut each: impl FnMut(&mut egui::Ui, usize, Rect)) {

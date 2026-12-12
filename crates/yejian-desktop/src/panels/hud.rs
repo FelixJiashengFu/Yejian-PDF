@@ -67,6 +67,8 @@ pub fn show_top_bar(
 ) -> Vec<ChromeAction> {
     let mut actions = Vec::new();
     let active_tab = tabs.get(active_tab_idx);
+    let display_width = ui.available_width();
+    let script_subtitle = script_subtitle && display_width > 965.0;
 
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -107,9 +109,13 @@ pub fn show_top_bar(
                 glass_ui::vdivider(ui, palette, 18.0);
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(truncate_label(&t.title(), 42))
-                        .font(kai(14.5))
-                        .color(palette.text_primary),
+                    RichText::new(truncate_label(
+                        &t.title(),
+                        ((display_width - if script_subtitle { 826.0 } else { 740.0 }) / 14.5)
+                            .clamp(5.0, 42.0) as usize,
+                    ))
+                    .font(kai(14.5))
+                    .color(palette.text_primary),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -117,7 +123,7 @@ pub fn show_top_bar(
                         .font(kai(12.0))
                         .color(palette.text_muted),
                 );
-                if t.tiled_mode_active {
+                if t.tiled_mode_active && display_width >= 940.0 {
                     egui::Frame::new()
                         .fill(palette.badge_bg)
                         .corner_radius(CornerRadius::same(9))
@@ -140,7 +146,7 @@ pub fn show_top_bar(
         if tabs.len() > 1 {
             egui::ScrollArea::horizontal()
                 .id_salt("yejian_tab_strip")
-                .max_width((ui.available_width() - 420.0).max(180.0))
+                .max_width((ui.available_width() - 505.0).max(122.0))
                 .show(ui, |ui| {
                     glass_ui::capsule(ui, palette, true, |ui| {
                         ui.set_height(32.0);
@@ -369,7 +375,6 @@ pub fn show_bottom_floating_pill(
     let mut actions = Vec::new();
     let total = tab.page_count();
 
-    let pill_y = (viewport_rect.bottom() - 50.0).max(viewport_rect.top() + 16.0);
     let center_x = viewport_rect.center().x;
 
     egui::Area::new(egui::Id::unique("yejian_bottom_pill"))
@@ -611,7 +616,6 @@ pub fn show_bottom_floating_pill(
             });
         });
 
-    let _ = pill_y;
     actions
 }
 
@@ -675,13 +679,20 @@ pub fn show_focus_timer_hud(
     let default_pos = timer.saved_rect.map_or(
         pos2(
             viewport_rect.left() + 18.0,
-            viewport_rect.bottom() - 22.0 - 200.0 * k,
+            viewport_rect.bottom()
+                - if viewport_rect.width() < 1060.0 {
+                    82.0
+                } else {
+                    22.0
+                }
+                - 248.0 * k,
         ),
         |r| pos2(r[0], r[1]),
     );
     let mut layout_done = false;
     let area = egui::Area::new(egui::Id::unique("yejian_focus_timer_hud"))
         .default_pos(default_pos)
+        .default_size(vec2(width + 28.0 * k, 248.0 * k))
         .movable(true)
         .constrain_to(ctx.content_rect())
         .order(egui::Order::Foreground)
@@ -695,6 +706,7 @@ pub fn show_focus_timer_hud(
                 Margin::same((14.0 * k) as i8),
                 |ui| {
                     ui.set_width(width);
+                    ui.spacing_mut().item_spacing = vec2(6.0 * k, 4.0 * k);
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0 * k), Sense::hover());
                         paint_icon(ui.painter(), ir, IconKind::Timer, palette.accent_warm);
@@ -764,6 +776,25 @@ pub fn show_focus_timer_hud(
                         });
                     });
 
+                    let (track, _) = ui.allocate_exact_size(vec2(width, 5.0 * k), Sense::hover());
+                    let ratio = if timer.pomodoro_mode {
+                        timer.accumulated_secs / timer.pomodoro_target_secs.max(1) as f64
+                    } else {
+                        (timer.accumulated_secs % 60.0) / 60.0
+                    };
+                    ui.painter().rect_filled(track, 3.0, palette.track);
+                    let head = pos2(
+                        track.left() + track.width() * ratio.clamp(0.0, 1.0) as f32,
+                        track.center().y,
+                    );
+                    if head.x > track.left() {
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(track.min, pos2(head.x, track.bottom())),
+                            3.0,
+                            palette.accent,
+                        );
+                    }
+                    ui.painter().circle_filled(head, 3.0 * k, palette.accent);
                     ui.add_space(6.0 * k);
                     let modes = [
                         (crate::i18n::tr("25 分钟", "25 min"), true, 25 * 60),
@@ -799,7 +830,7 @@ pub fn show_focus_timer_hud(
                         timer.last_tick = timer.running.then(std::time::Instant::now);
                     }
 
-                    ui.add_space(8.0 * k);
+                    ui.add_space(3.0 * k);
                     glass_ui::hdivider(ui, palette);
                     ui.add_space(6.0 * k);
 
@@ -824,7 +855,7 @@ pub fn show_focus_timer_hud(
                     ui.label(
                         RichText::new(crate::trf!(
                             "本次已读 {} 页 · 用时 {}m{}s",
-                            "{} pages this session · {}m{}s",
+                            "Pages read  {}  ·  {}m{}s",
                             pages_visited,
                             elapsed / 60,
                             elapsed % 60
@@ -841,6 +872,17 @@ pub fn show_focus_timer_hud(
                         .size(11.0 * k)
                         .color(palette.text_muted),
                     );
+                    if timer.completed_cycles > 0 {
+                        ui.label(
+                            RichText::new(crate::trf!(
+                                "已完成 {} 轮专注",
+                                "{} sessions complete",
+                                timer.completed_cycles
+                            ))
+                            .size(11.5 * k)
+                            .color(palette.accent),
+                        );
+                    }
                     ui.add_space(6.0 * k);
                     if glass_ui::chip(
                         ui,

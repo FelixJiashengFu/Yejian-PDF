@@ -10,7 +10,7 @@
 
 Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad on the web · Files never leave your device · Bundled MCP server
 
-[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.3.0/Yejian-PDF-2.3.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.3.0/Yejian-PDF-2.3.0-mac-arm64.zip)
+[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.0/Yejian-PDF-2.4.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.0/Yejian-PDF-2.4.0-mac-arm64.zip)
 
 [**Open on iPad / in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -19,6 +19,18 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 </div>
 
 <br>
+
+## 2.4 · Focus Flight
+
+Open a book and press **G**. Choose a route and a reading time, then tap the boarding pass to pick a seat. Choose **Mystery** to reveal your destination on arrival.
+
+![A 25-minute reading session from Shanghai to Tokyo, seat 3A](media/v2.4/boarding.webp)
+
+Once airborne, tap **Map** on the countdown card to follow your flight on the offline chart. Switch to **Window view** for sunrise over the clouds or northern lights in dark mode. Drag the card away from the text or press the minus sign to keep just the countdown. Each completed flight earns a passport stamp.
+
+![A night flight over the East China Sea with live reading progress](media/v2.4/flight.webp)
+
+Sound is off by default. In **Focus Flight → Sound**, preview the chimes, adjust the volume and choose whether to hear cabin ambience or page turns. The desktop reader also plays bookmark and timer cues. All audio is synthesized locally. [Listen to the 17-second mix](https://raw.githubusercontent.com/FelixJiashengFu/Yejian-PDF/main/media/v2.4/sounds.m4a)
 
 <img src="media/novel/daynight.png" width="100%" alt="The same spread read at night and by day: left half uses the Night Voyage background with Black Gold ink, right half uses Sea Salt with Original ink">
 
@@ -68,7 +80,7 @@ The MCP interactive reader, `mcp/ui/reader.html`, draws the same glass with CSS 
 
 ![Liquid-glass interface of the MCP interactive reader](media/glass/mcp-reader.jpg)
 
-## Reading in 2.0
+## Reading and organizing
 
 - **High-DPI rendering.** The desktop app renders PDFs for the viewport and the screen's pixel density; a single page larger than 3,072 physical pixels switches to 1,024-pixel tiles. Zoom from 25% to 500%, fit width and fit page.
 - **24 backgrounds and 15 inks.** Use a local image as the background and adjust its dimming and blur. Smart image preservation keeps the tonal range of images when the ink changes colour; switch back to "Original" for charts that need accurate colour.

@@ -75,9 +75,9 @@ fn wobble(ui: &Ui, resp: &Response, visible: bool) -> (f32, f32, f32) {
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
     let target = if pressed {
-        0.92
+        0.96
     } else if hovered {
-        1.05
+        1.022
     } else {
         1.0
     };
@@ -106,6 +106,23 @@ fn scaled(rect: Rect, sx: f32, sy: f32) -> Rect {
     Rect::from_center_size(rect.center(), vec2(rect.width() * sx, rect.height() * sy))
 }
 
+fn label_button(ui: &Ui, resp: &Response, label: &str, selected: bool, p: &YejianPalette) {
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            resp.rect.expand(1.0),
+            resp.rect.height() * 0.5,
+            egui::Stroke::new(1.5, p.accent),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// Round icon button. A glass lens grows under it on hover (wobbling like a drop), stays while
 /// `active`, squeezes on press and lights from where it was pressed.
 pub fn icon_button(
@@ -132,7 +149,9 @@ pub fn icon_button(
                 .lit(light, at);
             ui.painter().add(glass.shape(ui.ctx(), lens));
         }
-        let fg = if active || resp.hovered() {
+        let fg = if active {
+            palette.accent
+        } else if resp.hovered() {
             palette.text_primary
         } else {
             palette.text_secondary
@@ -143,6 +162,7 @@ pub fn icon_button(
         );
         paint_icon(ui.painter(), icon_rect, icon, fg);
     }
+    label_button(ui, &resp, tooltip, active, palette);
     resp.on_hover_text(tooltip)
 }
 
@@ -187,7 +207,7 @@ pub fn chip(
                 .elevation(0.0);
         }
         ui.painter().add(glass.shape(ui.ctx(), body));
-        let mut x = body.left() + pad * sx;
+        let mut x = body.center().x - (icon_w + galley.size().x) * 0.5;
         if let Some(icon) = icon {
             let ir = Rect::from_center_size(
                 pos2(x + height * 0.25, body.center().y),
@@ -199,6 +219,7 @@ pub fn chip(
         ui.painter()
             .galley(pos2(x, body.center().y - galley.size().y * 0.5), galley, fg);
     }
+    label_button(ui, &resp, label, active, palette);
     resp
 }
 
@@ -247,6 +268,7 @@ pub fn lens_chip(
             c,
         );
     }
+    label_button(ui, &resp, label, selected, palette);
     resp
 }
 
@@ -433,7 +455,10 @@ pub fn segmented(
     for (i, it) in items.iter().enumerate() {
         let r = rects[i];
         let active = i == shown_sel;
-        let fg = if active || responses[i].hovered() {
+        label_button(ui, &responses[i], it.label, active, palette);
+        let fg = if active {
+            palette.accent
+        } else if responses[i].hovered() {
             palette.text_primary
         } else {
             palette.text_secondary
@@ -605,7 +630,7 @@ pub fn slider(
             x0 + (x1 - x0) * t,
             springs::DRAG,
         );
-        let active = resp.hovered() || resp.dragged();
+        let active = resp.hovered() || resp.dragged() || resp.has_focus();
         let swell = spring(
             &ctx,
             resp.id.with("slider_swell"),

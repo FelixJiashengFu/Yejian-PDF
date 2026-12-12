@@ -29,6 +29,8 @@ pub enum IconKind {
     FocusRuler,
     Timer,
     Airplane,
+    Sound,
+    Muted,
     Toolkit,
     ChevronLeft,
     ChevronRight,
@@ -300,18 +302,68 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.line_segment([pt(8.0, 8.6), pt(10.6, 9.8)], thin);
         }
         IconKind::Airplane => {
-            // Sleek northeast-bound aircraft silhouette (clean strokes, zero emoji)
-            painter.line_segment([pt(2.6, 13.4), pt(13.6, 2.4)], stroke);
-            // Swept main wings
-            painter.add(egui::Shape::line(
-                vec![pt(3.0, 6.2), pt(9.8, 6.2), pt(9.8, 13.0)],
-                stroke,
+            // Fuselage, swept wings, and horizontal stabilizers, on a 45° heading.
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pt(2.7, 12.2),
+                    pt(11.8, 2.3),
+                    pt(13.7, 1.8),
+                    pt(14.2, 2.3),
+                    pt(13.7, 4.2),
+                    pt(3.8, 13.3),
+                ],
+                color,
+                Stroke::NONE,
             ));
-            // Tail stabilizer
+            for swap in [false, true] {
+                let q = |x, y| {
+                    if swap {
+                        pt(16.0 - y, 16.0 - x)
+                    } else {
+                        pt(x, y)
+                    }
+                };
+                painter.add(egui::Shape::convex_polygon(
+                    vec![q(1.1, 5.8), q(2.5, 4.5), q(10.8, 5.2), q(7.6, 8.4)],
+                    color,
+                    Stroke::NONE,
+                ));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![q(1.6, 10.2), q(2.5, 9.4), q(5.9, 10.5), q(3.2, 12.9)],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        IconKind::Sound | IconKind::Muted => {
             painter.add(egui::Shape::line(
-                vec![pt(2.2, 10.2), pt(5.4, 10.6), pt(5.8, 13.8)],
+                vec![
+                    pt(7.2, 2.8),
+                    pt(3.9, 5.9),
+                    pt(1.6, 5.9),
+                    pt(1.6, 10.1),
+                    pt(3.9, 10.1),
+                    pt(7.2, 13.2),
+                    pt(7.2, 2.8),
+                ],
                 thin,
             ));
+            if icon == IconKind::Muted {
+                painter.line_segment([pt(10.3, 6.0), pt(14.3, 10.0)], stroke);
+                painter.line_segment([pt(10.3, 10.0), pt(14.3, 6.0)], stroke);
+            } else {
+                for r in [3.8, 6.8] {
+                    painter.add(egui::Shape::line(
+                        (0..=12)
+                            .map(|i| {
+                                let a = (i as f32 - 6.0) * 0.13;
+                                pt(7.2 + r * a.cos(), 8.0 + r * a.sin())
+                            })
+                            .collect(),
+                        thin,
+                    ));
+                }
+            }
         }
         IconKind::Toolkit => {
             // Layered pages / tool stack

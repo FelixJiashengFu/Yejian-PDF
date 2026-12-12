@@ -1286,7 +1286,7 @@ fn render_focus_ruler(ui: &Ui, viewport_rect: Rect, palette: &YejianPalette, rul
         *ruler_y = viewport_rect.center().y;
     }
 
-    let band_half = 24.0;
+    let band_half = 24.0_f32.min(viewport_rect.height() * 0.45);
     let y_center = ruler_y.clamp(
         viewport_rect.top() + band_half,
         viewport_rect.bottom() - band_half,
@@ -1326,19 +1326,34 @@ fn render_focus_ruler(ui: &Ui, viewport_rect: Rect, palette: &YejianPalette, rul
         ],
         Stroke::new(1.0, palette.ruler_line),
     );
-    // Tiny minimalist corner badge indicating Focus Ruler is active
-    let tag_rect = Rect::from_min_size(
-        pos2(viewport_rect.right() - 108.0, y_center - band_half - 20.0),
-        vec2(96.0, 17.0),
+    // The keyboard hint stays outside the line being read, including at the upper edge.
+    let hint = crate::i18n::tr("阅读尺  ·  R 关闭", "Reading ruler  ·  R to close");
+    let text = painter.layout_no_wrap(
+        hint.into(),
+        FontId::proportional(11.0),
+        palette.text_primary,
     );
-    painter.rect_filled(tag_rect, CornerRadius::same(4), palette.pill_bg);
-    painter.text(
-        tag_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        crate::i18n::tr("阅读尺 · R 关闭", "Reading ruler · R to close"),
-        FontId::proportional(10.5),
-        palette.text_secondary,
+    let tag_y = if top_rect.height() >= 32.0 {
+        top_rect.bottom() - 17.0
+    } else {
+        bot_rect.top() + 17.0
+    };
+    let tag = Rect::from_center_size(
+        pos2(viewport_rect.right() - text.size().x * 0.5 - 24.0, tag_y),
+        text.size() + vec2(22.0, 9.0),
     );
+    painter.rect_filled(tag, 11.0, palette.pill_bg);
+    painter.galley(tag.center() - text.size() * 0.5, text, palette.text_primary);
+    for side in [-1.0, 1.0] {
+        let x = viewport_rect.center().x + side * (viewport_rect.width() * 0.5 - 6.0);
+        painter.line_segment(
+            [
+                pos2(x, y_center - band_half + 5.0),
+                pos2(x, y_center + band_half - 5.0),
+            ],
+            Stroke::new(3.0, palette.accent),
+        );
+    }
 }
 
 #[cfg(test)]

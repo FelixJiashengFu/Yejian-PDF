@@ -6,16 +6,16 @@
 //!   Diagram, Contrast (0.7–1.5), Gamma (0.7–1.4), Sharpen (0.0–1.0).
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
+    Ui, Vec2, pos2, vec2,
 };
 use yejian_core::{
     BACKGROUNDS, BackgroundGroup, PAPER_INKS, PaperInkMode, UiTone, recommend_themes,
     resolve_paper_ink,
 };
 
-use crate::glass::{Glass, Surface};
 use crate::glass_ui::{self, Seg};
+use crate::i18n::tr;
 use crate::icons::{IconKind, paint_icon};
 use crate::state::{AppearanceState, AppearanceTab, BgGroupFilter, SwatchTextureMap};
 use crate::style::{YEJIAN_SEAL_BG, YejianPalette, color32_to_hex, hex_to_color32};
@@ -53,57 +53,27 @@ pub fn show_appearance_drawer(
 ) -> Vec<AppearanceAction> {
     let mut actions = Vec::new();
 
-    // Header matching `mac-paper-options.png` & `win-reading-options.png`
-    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                let (line_r, _) = ui.allocate_exact_size(vec2(18.0, 10.0), Sense::hover());
-                ui.painter().line_segment(
-                    [
-                        pos2(line_r.left(), line_r.center().y),
-                        pos2(line_r.right(), line_r.center().y),
-                    ],
-                    Stroke::new(1.2, palette.text_muted),
-                );
-                ui.label(
-                    RichText::new("READING STYLE")
-                        .size(10.0)
-                        .color(palette.text_muted),
-                );
-            });
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(crate::i18n::tr("阅读外观", "Reading appearance"))
-                    .size(22.0)
-                    .strong()
-                    .color(palette.text_primary),
-            );
-            ui.label(
-                RichText::new(crate::i18n::tr(
-                    "背景与纸墨，各自成景。",
-                    "Background and ink, each its own scene.",
-                ))
-                .size(11.5)
-                .color(palette.text_secondary),
-            );
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+        ui.label(
+            RichText::new(tr("阅读外观", "Appearance"))
+                .size(18.0)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if glass_ui::close_button(
                 ui,
-                crate::i18n::tr("关闭外观面板 (B)", "Close appearance panel (B)"),
+                tr("关闭外观面板 (B)", "Close appearance panel (B)"),
                 palette,
             )
             .clicked()
             {
                 actions.push(AppearanceAction::Close);
             }
-            ui.add_space(4.0);
             crate::icons::github_star_button(ui, palette);
         });
     });
-
-    ui.add_space(10.0);
+    ui.add_space(4.0);
 
     // Glass segmented tabs: 背景 24 | 纸墨 15 | 清晰
     let tabs = [
@@ -139,9 +109,13 @@ pub fn show_appearance_drawer(
     ui.add_space(10.0);
 
     // Scrollable main body reserving space for sticky footer
-    let body_h = (ui.available_height() - 44.0).max(160.0);
+    let body_h = (ui.available_height() - 54.0).max(70.0);
     egui::ScrollArea::vertical()
-        .id_salt("yejian_appearance_scroll")
+        .id_salt((
+            "yejian_appearance_scroll",
+            *active_tab as u8,
+            *bg_filter as u8,
+        ))
         .max_height(body_h)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -176,24 +150,48 @@ pub fn show_appearance_drawer(
             ui.add_space(12.0);
         });
 
-    // Sticky Footer (matches `当前纸墨 · 森林  |  恢复原色`)
+    // Sticky summary with a live paper and ink sample.
     glass_ui::hdivider(ui, palette);
-    ui.add_space(8.0);
+    ui.add_space(3.0);
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(crate::trf!(
-                "当前 · {} / {}",
-                "Now · {} / {}",
-                appearance.background_display_name(),
-                if crate::i18n::is_en() {
-                    &appearance.paper_ink.name_en
-                } else {
-                    &appearance.paper_ink.name_zh
-                }
-            ))
-            .size(11.5)
-            .color(palette.text_secondary),
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (sample, _) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::hover());
+        let paper = &appearance.paper_ink;
+        ui.painter()
+            .rect_filled(sample, 6, hex_to_color32(&paper.paper.hex));
+        ui.painter().rect_stroke(
+            sample,
+            6,
+            Stroke::new(1.0, palette.border_subtle),
+            StrokeKind::Inside,
         );
+        ui.painter().text(
+            sample.center(),
+            Align2::CENTER_CENTER,
+            "Aa",
+            crate::style::kai(15.0),
+            hex_to_color32(&paper.ink.hex),
+        );
+        let summary = format!(
+            "{}  /  {}",
+            appearance.background_display_name(),
+            if crate::i18n::is_en() {
+                &paper.name_en
+            } else {
+                &paper.name_zh
+            }
+        );
+        ui.allocate_ui(vec2(ui.available_width() - 88.0, 26.0), |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&summary)
+                        .size(12.0)
+                        .color(palette.text_primary),
+                )
+                .truncate(),
+            )
+            .on_hover_text(summary);
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if glass_ui::chip(
                 ui,
@@ -260,9 +258,9 @@ fn show_backgrounds_tab(
         .collect();
 
     let cols = 3usize;
-    let gap = 8.0f32;
+    let gap = 10.0f32;
     let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0) - 4.0) / cols as f32).max(72.0);
-    let swatch_h = 52.0f32;
+    let swatch_h = card_w * 0.62;
 
     for chunk in filtered.chunks(cols) {
         ui.horizontal(|ui| {
@@ -279,24 +277,23 @@ fn show_backgrounds_tab(
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(10), fallback);
                     if let Some(tex) = swatches.get(preset.id) {
-                        ui.painter().image(
-                            tex.id(),
-                            rect.shrink(1.0),
-                            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        egui::Image::from_texture(tex)
+                            .corner_radius(9)
+                            .paint_at(ui, rect.shrink(0.5));
                     }
-                    paint_selection_ring(ui, rect, is_selected, resp.hovered(), palette);
-                    ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(crate::i18n::tr(preset.name_zh, preset.name_en))
-                            .size(11.5)
-                            .color(if is_selected {
-                                palette.text_primary
-                            } else {
-                                palette.text_secondary
-                            }),
+                    paint_selection_ring(
+                        ui,
+                        rect,
+                        is_selected,
+                        resp.hovered() || resp.has_focus(),
+                        palette,
                     );
+                    let label = tr(preset.name_zh, preset.name_en);
+                    let caption = swatch_caption(ui, label, is_selected, palette);
+                    let resp = resp.union(caption);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, label)
+                    });
                     if resp
                         .on_hover_text(crate::i18n::tr(
                             preset.description_zh,
@@ -546,7 +543,7 @@ fn show_paper_inks_tab(
                 ui.label(
                     RichText::new(crate::i18n::tr(
                         "保护图表与照片原色",
-                        "Keep charts and photos in true color",
+                        "Keep original colors",
                     ))
                     .size(11.0)
                     .color(palette.text_secondary),
@@ -569,11 +566,11 @@ fn show_paper_inks_tab(
     );
     ui.add_space(6.0);
 
-    // 3×5 Aa miniature page cards faithfully styled like `mac-paper-options.png`
+    // Sample the actual page and foreground colors using a miniature title and text.
     let cols = 3usize;
-    let gap = 8.0f32;
+    let gap = 10.0f32;
     let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0) - 4.0) / cols as f32).max(74.0);
-    let card_h = 54.0f32;
+    let card_h = (card_w * 0.65).clamp(56.0, 68.0);
 
     for chunk in PAPER_INKS.chunks(cols) {
         ui.horizontal(|ui| {
@@ -591,65 +588,54 @@ fn show_paper_inks_tab(
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(10), paper_c);
 
-                    // Miniature Aa + two subtle typography lines
                     ui.painter().text(
-                        pos2(rect.left() + 9.0, rect.top() + 9.0),
+                        pos2(rect.left() + 10.0, rect.top() + 6.0),
                         Align2::LEFT_TOP,
                         "Aa",
-                        FontId::proportional(14.5),
+                        crate::style::kai(22.0),
                         ink_c,
                     );
-                    let line_c1 = ink_c.linear_multiply(0.45);
-                    let line_c2 = ink_c.linear_multiply(0.28);
-                    ui.painter().line_segment(
-                        [
-                            pos2(rect.left() + 9.0, rect.top() + 34.0),
-                            pos2(rect.right() - 12.0, rect.top() + 34.0),
-                        ],
-                        Stroke::new(1.4, line_c1),
-                    );
-                    ui.painter().line_segment(
-                        [
-                            pos2(rect.left() + 9.0, rect.top() + 41.0),
-                            pos2(rect.right() - 24.0, rect.top() + 41.0),
-                        ],
-                        Stroke::new(1.4, line_c2),
-                    );
-
-                    // Signature `彩` badge on `night_color`
-                    if preset.mode == PaperInkMode::NightColor {
-                        let badge_c = pos2(rect.right() - 12.0, rect.top() + 12.0);
-                        ui.painter().add(
-                            Glass::new(Surface::Lens, false)
-                                .radius(7.5)
-                                .tint(YEJIAN_SEAL_BG)
-                                .elevation(0.5)
-                                .shape(
-                                    ui.ctx(),
-                                    Rect::from_center_size(badge_c, Vec2::splat(15.0)),
-                                ),
+                    for (i, length) in [1.0, 0.74, 0.55].iter().enumerate() {
+                        let y = rect.bottom() - 20.0 + i as f32 * 5.0;
+                        ui.painter().line_segment(
+                            [
+                                pos2(rect.left() + 10.0, y),
+                                pos2(rect.left() + 10.0 + (rect.width() - 22.0) * length, y),
+                            ],
+                            Stroke::new(1.4, ink_c.linear_multiply(0.45 - i as f32 * 0.09)),
                         );
+                    }
+                    // "Night Color" keeps color illustrations. Its little seal sits
+                    // away from the selection mark and works in either language.
+                    if preset.mode == PaperInkMode::NightColor {
+                        let badge = Rect::from_center_size(
+                            rect.right_bottom() - vec2(13.0, 12.0),
+                            Vec2::splat(15.0),
+                        );
+                        ui.painter().rect_filled(badge, 4, YEJIAN_SEAL_BG);
                         ui.painter().text(
-                            badge_c,
+                            badge.center(),
                             Align2::CENTER_CENTER,
-                            "彩",
-                            FontId::proportional(9.0),
+                            tr("彩", "C"),
+                            FontId::proportional(10.0),
                             Color32::WHITE,
                         );
                     }
 
-                    paint_selection_ring(ui, rect, is_selected, resp.hovered(), palette);
-
-                    ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(crate::i18n::tr(preset.name_zh, preset.name_en))
-                            .size(11.5)
-                            .color(if is_selected {
-                                palette.text_primary
-                            } else {
-                                palette.text_secondary
-                            }),
+                    paint_selection_ring(
+                        ui,
+                        rect,
+                        is_selected,
+                        resp.hovered() || resp.has_focus(),
+                        palette,
                     );
+
+                    let label = tr(preset.name_zh, preset.name_en);
+                    let caption = swatch_caption(ui, label, is_selected, palette);
+                    let resp = resp.union(caption);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, label)
+                    });
 
                     let (desc, caveat) = if crate::i18n::is_en() {
                         (preset.description_en, preset.caveat_en)
@@ -681,9 +667,18 @@ fn show_paper_inks_tab(
     );
     ui.add_space(6.0);
 
-    // Large custom Aa preview banner (exact Yejian style)
-    let mut paper_c = hex_to_color32(&appearance.custom_paper_hex);
-    let mut ink_c = hex_to_color32(&appearance.custom_ink_hex);
+    // Never slice raw user input. While editing, preview valid shorthand colors
+    // and fall back to the current theme for incomplete hex values.
+    let preview = |text: &str, fallback: &str| {
+        yejian_core::normalize_hex_color(text)
+            .map(|c| hex_to_color32(&c.hex))
+            .unwrap_or_else(|_| hex_to_color32(fallback))
+    };
+    let mut paper_c = preview(
+        &appearance.custom_paper_hex,
+        &appearance.paper_ink.paper.hex,
+    );
+    let mut ink_c = preview(&appearance.custom_ink_hex, &appearance.paper_ink.ink.hex);
 
     let (prev_rect, prev_resp) =
         ui.allocate_exact_size(vec2(ui.available_width() - 4.0, 68.0), Sense::click());
@@ -722,56 +717,119 @@ fn show_paper_inks_tab(
     ui.add_space(6.0);
     let mut custom_changed = prev_resp.clicked();
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(crate::i18n::tr("纸张", "Paper"))
-                .size(12.0)
-                .color(palette.text_secondary),
-        );
-        if ui.color_edit_button_srgba(&mut paper_c).changed() {
-            appearance.custom_paper_hex = color32_to_hex(paper_c);
-            custom_changed = true;
-        }
-        let p_resp = ui.add(
-            egui::TextEdit::singleline(&mut appearance.custom_paper_hex)
-                .desired_width(66.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        if p_resp.lost_focus() || p_resp.changed() && appearance.custom_paper_hex.trim().len() == 7
-        {
-            custom_changed = true;
-        }
-
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(crate::i18n::tr("文字", "Text"))
-                .size(12.0)
-                .color(palette.text_secondary),
-        );
-        if ui.color_edit_button_srgba(&mut ink_c).changed() {
-            appearance.custom_ink_hex = color32_to_hex(ink_c);
-            custom_changed = true;
-        }
-        let i_resp = ui.add(
-            egui::TextEdit::singleline(&mut appearance.custom_ink_hex)
-                .desired_width(66.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        if i_resp.lost_focus() || i_resp.changed() && appearance.custom_ink_hex.trim().len() == 7 {
-            custom_changed = true;
+    ui.columns(2, |columns| {
+        for (col, label, color, hex) in [
+            (
+                0,
+                tr("纸张", "Paper"),
+                &mut paper_c,
+                &mut appearance.custom_paper_hex,
+            ),
+            (
+                1,
+                tr("文字", "Ink"),
+                &mut ink_c,
+                &mut appearance.custom_ink_hex,
+            ),
+        ] {
+            let ui = &mut columns[col];
+            ui.label(
+                RichText::new(label)
+                    .size(12.0)
+                    .color(palette.text_secondary),
+            );
+            ui.horizontal(|ui| {
+                if ui.color_edit_button_srgba(color).changed() {
+                    *hex = color32_to_hex(*color);
+                    custom_changed = true;
+                }
+                let edit = ui.add(
+                    egui::TextEdit::singleline(hex)
+                        .desired_width(68.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                if edit.lost_focus()
+                    || edit.changed() && hex.trim().trim_start_matches('#').len() == 6
+                {
+                    custom_changed = true;
+                }
+            });
         }
     });
-
-    if custom_changed
-        && let Ok(resolved) = resolve_paper_ink(
-            Some("custom"),
-            Some(&appearance.custom_paper_hex),
-            Some(&appearance.custom_ink_hex),
-        )
-    {
-        appearance.paper_ink = resolved;
-        actions.push(AppearanceAction::ThemeChanged);
+    match (
+        yejian_core::normalize_hex_color(&appearance.custom_paper_hex),
+        yejian_core::normalize_hex_color(&appearance.custom_ink_hex),
+    ) {
+        (Ok(paper), Ok(ink)) => {
+            let contrast = contrast_ratio(hex_to_color32(&paper.hex), hex_to_color32(&ink.hex));
+            let hint = if contrast < 4.5 {
+                crate::trf!(
+                    "对比度 {contrast:.1}∶1，建议拉开纸墨明暗差。",
+                    "Contrast {contrast:.1}∶1 · Try a lighter or darker ink."
+                )
+            } else {
+                crate::trf!(
+                    "纸墨对比度 {contrast:.1}∶1",
+                    "Paper and ink contrast {contrast:.1}∶1"
+                )
+            };
+            ui.label(RichText::new(hint).size(12.0).color(if contrast < 4.5 {
+                palette.accent_warm
+            } else {
+                palette.text_secondary
+            }));
+            if custom_changed
+                && let Ok(resolved) =
+                    resolve_paper_ink(Some("custom"), Some(&paper.hex), Some(&ink.hex))
+            {
+                appearance.paper_ink = resolved;
+                actions.push(AppearanceAction::ThemeChanged);
+            }
+        }
+        _ => {
+            ui.label(
+                RichText::new(tr(
+                    "请输入有效的颜色，如 #FAF3E0。",
+                    "Use a valid color such as #FAF3E0.",
+                ))
+                .size(12.0)
+                .color(palette.danger),
+            );
+        }
     }
+}
+
+fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let luminance = |color: Color32| {
+        let linear = |v: u8| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn swatch_caption(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    palette: &YejianPalette,
+) -> egui::Response {
+    ui.vertical_centered(|ui| {
+        let text = RichText::new(label).size(11.5).color(if selected {
+            palette.accent
+        } else {
+            palette.text_secondary
+        });
+        ui.add(egui::Label::new(text).sense(Sense::click()).truncate())
+    })
+    .inner
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -842,11 +900,7 @@ fn show_clarity_tab(
         if glass_ui::switch_row(
             ui,
             &mut appearance.preserve_images,
-            RichText::new(crate::i18n::tr(
-                "智能保图模式 (Preserve Images)",
-                "Preserve images",
-            ))
-            .size(12.5),
+            RichText::new(crate::i18n::tr("保留插图原色", "Preserve images")).size(12.5),
             palette,
         )
         .changed()
@@ -864,7 +918,7 @@ fn show_clarity_tab(
             if glass_ui::switch_row(
                 ui,
                 &mut appearance.smart_diagram_adaptive,
-                RichText::new(crate::i18n::tr("图表白底柔和融合 (Adaptive Diagram)", "Adaptive diagrams")).size(12.5),
+                RichText::new(crate::i18n::tr("柔化图表白底", "Adaptive diagrams")).size(12.5),
                 palette,
             )
             .changed()
@@ -960,7 +1014,15 @@ fn clarity_slider(
             );
         });
     });
-    glass_ui::slider(ui, value, range, palette).changed()
+    let default = if *range.start() == 0.0 { 0.0 } else { 1.0 };
+    let slider = glass_ui::slider(ui, value, range, palette)
+        .on_hover_text(tr("双击恢复默认值", "Double-click to reset"));
+    if slider.double_clicked() {
+        *value = default;
+        true
+    } else {
+        slider.changed()
+    }
 }
 
 fn section_header(ui: &mut Ui, zh: &str, en: &str, palette: &YejianPalette) {
@@ -971,9 +1033,13 @@ fn section_header(ui: &mut Ui, zh: &str, en: &str, palette: &YejianPalette) {
                 .strong()
                 .color(palette.text_primary),
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(en).size(9.5).color(palette.text_muted));
-        });
+        if !crate::i18n::is_en() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(en).size(9.5).color(palette.text_muted));
+            });
+        } else {
+            glass_ui::hdivider(ui, palette);
+        }
     });
 }
 
@@ -999,12 +1065,16 @@ fn paint_selection_ring(
     palette: &YejianPalette,
 ) {
     if selected {
-        ui.painter().rect_stroke(
-            rect.expand(3.0),
-            CornerRadius::same(13),
-            Stroke::new(3.0, palette.accent.gamma_multiply(0.28)),
-            StrokeKind::Outside,
-        );
+        let center = rect.right_top() + vec2(-13.0, 13.0);
+        ui.painter().circle_filled(center, 8.0, palette.accent);
+        ui.painter().add(egui::Shape::line(
+            vec![
+                center + vec2(-3.4, 0.0),
+                center + vec2(-0.8, 2.5),
+                center + vec2(3.8, -2.7),
+            ],
+            Stroke::new(1.7, palette.accent_fg),
+        ));
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(10),
@@ -1025,5 +1095,18 @@ fn paint_selection_ring(
             ),
             StrokeKind::Inside,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paper_ink_contrast_is_symmetric_and_bounded() {
+        let (white, black) = (Color32::WHITE, Color32::BLACK);
+        assert!((contrast_ratio(white, black) - 21.0).abs() < 0.001);
+        assert_eq!(contrast_ratio(black, white), contrast_ratio(white, black));
+        assert_eq!(contrast_ratio(white, white), 1.0);
     }
 }

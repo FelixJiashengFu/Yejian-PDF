@@ -2,20 +2,19 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{
-    self, Color32, CornerRadius, Margin, RichText, Sense, TextureHandle, Ui, Vec2, vec2,
-};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, TextureHandle, Ui, vec2};
 use yejian_core::{BookReadingStats, DocumentMemory};
 
 use crate::glass::Surface;
 use crate::glass_ui;
-use crate::icons::{IconKind, draw_yejian_seal};
 use crate::style::YejianPalette;
+use crate::style::art::{StartAction, frontispiece};
 
 #[derive(Debug, Clone)]
 pub enum WelcomeAction {
     OpenFileDialog,
     OpenSample,
+    OpenFlight,
     OpenRecentPath(PathBuf),
 }
 
@@ -38,79 +37,22 @@ pub fn show_welcome_shelf(
         .id_salt("yejian_welcome_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let content_w = 720.0f32.min((full_rect.width() - 48.0).max(360.0));
+            let content_w = 768.0f32.min((full_rect.width() - 40.0).max(260.0));
             ui.vertical_centered(|ui| {
-                ui.add_space(((full_rect.height() - 480.0) * 0.25).clamp(28.0, 92.0));
-
-                // Hero: a frosted glass card holding the seal, title and primary actions.
-                let hero_w = 460.0f32.min(content_w);
-                let pad_x = ((ui.available_width() - hero_w) * 0.5).max(0.0);
-                ui.horizontal(|ui| {
-                ui.add_space(pad_x);
-                glass_ui::card(
-                    ui,
-                    palette.glass(Surface::Panel).radius(30.0),
-                    Margin::symmetric(28, 26),
-                    |ui| {
-                ui.set_width(hero_w - 56.0);
-                ui.vertical_centered(|ui| {
-                // Iconic vermilion seal
-                let (seal_rect, _) = ui.allocate_exact_size(Vec2::splat(58.0), Sense::hover());
-                draw_yejian_seal(ui.painter(), seal_rect);
-
-                ui.add_space(16.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr("页间 · 静心阅读", "Yejian · quiet reading"))
-                        .size(26.0)
-                        .strong()
-                        .color(palette.text_primary),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(crate::i18n::tr("把时间还给文字 — 原生 Rust Retina 超清 PDF 阅读器", "Give your time back to the words — a native Rust high-DPI PDF reader"))
-                        .size(13.5)
-                        .color(palette.text_secondary),
-                );
-
-                ui.add_space(22.0);
-                // Primary action buttons
-                ui.horizontal(|ui| {
-                    let row_w = 300.0;
-                    let pad = ((ui.available_width() - row_w) * 0.5).max(0.0);
-                    ui.add_space(pad);
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    if glass_ui::chip(
-                        ui,
-                        Some(IconKind::OpenFolder),
-                        crate::i18n::tr("打开本地 PDF", "Open a PDF"),
-                        true,
-                        palette,
-                        40.0,
-                    )
-                    .on_hover_text("⌘O / Ctrl+O")
-                    .clicked()
-                    {
-                        actions.push(WelcomeAction::OpenFileDialog);
-                    }
-                    if glass_ui::chip(ui, None, crate::i18n::tr("打开示例文档", "Open sample"), false, palette, 40.0).clicked() {
-                        actions.push(WelcomeAction::OpenSample);
+                ui.add_space(((full_rect.height() - 450.0) * 0.26).clamp(62.0, 160.0));
+                ui.allocate_ui_with_layout(vec2(content_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if let Some(choice) = frontispiece(ui, content_w, palette) {
+                        actions.push(match choice {
+                            StartAction::Open => WelcomeAction::OpenFileDialog,
+                            StartAction::Sample => WelcomeAction::OpenSample,
+                            StartAction::Flight => WelcomeAction::OpenFlight,
+                        });
                     }
                 });
-
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new(crate::trf!(
-                        "或将任意 PDF 文件直接拖入窗口 · 当前渲染引擎：{backend_name}", "Or drop any PDF into the window · engine: {backend_name}"
-                    ))
-                    .size(11.5)
-                    .color(palette.text_muted),
-                );
-                });
-                    },
-                );
-                });
-
-                ui.add_space(30.0);
+                ui.add_space(8.0);
+                ui.label(RichText::new(crate::trf!("拖入 PDF 即可阅读   ·   本地渲染  {backend_name}", "Drop a PDF here   ·   Rendered locally with {backend_name}"))
+                   .size(12.0).color(palette.text_secondary));
+                ui.add_space(24.0);
 
                 // Recent Books Shelf (merges stats + memory entries with valid local file paths)
                 let shelf_items = collect_shelf_items(recent_books, recent_memories);
@@ -118,7 +60,7 @@ pub fn show_welcome_shelf(
                     ui.allocate_ui(vec2(content_w, 0.0), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(crate::i18n::tr("最近书架", "Recent shelf"))
+                                RichText::new(crate::i18n::tr("继续阅读", "Continue reading"))
                                     .size(14.0)
                                     .strong()
                                     .color(palette.text_primary),
@@ -133,9 +75,9 @@ pub fn show_welcome_shelf(
                         });
                         ui.add_space(8.0);
 
-                        let cols = 2usize;
+                        let cols = if content_w >= 490.0 { 2 } else { 1 };
                         let gap = 12.0;
-                        let card_w = ((content_w - gap) / cols as f32).max(200.0);
+                        let card_w = (content_w + gap) / cols as f32 - gap;
                         for chunk in shelf_items.chunks(cols) {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
@@ -145,13 +87,13 @@ pub fn show_welcome_shelf(
                                         palette.glass(Surface::Float).radius(18.0).frost(true),
                                         Margin::same(14),
                                         |ui| {
-                                            ui.set_width(card_w - 24.0);
+                                            ui.set_width(card_w - 28.0);
                                             ui.vertical(|ui| {
-                                                ui.label(
+                                                ui.add(egui::Label::new(
                                                     RichText::new(&item.file_name)
                                                         .size(13.0)
                                                         .strong()
-                                                        .color(palette.text_primary),
+                                                        .color(palette.text_primary)).truncate(),
                                                 );
                                                 ui.add_space(3.0);
                                                 ui.label(
@@ -168,7 +110,7 @@ pub fn show_welcome_shelf(
                                                 ui.painter().rect_filled(
                                                     bar_r,
                                                     CornerRadius::same(2),
-                                                    palette.card_hover,
+                                                    palette.track,
                                                 );
                                                 let fill_w =
                                                     (bar_r.width() * item.progress.clamp(0.0, 1.0))
@@ -207,7 +149,7 @@ pub fn show_welcome_shelf(
 
                 ui.add_space(28.0);
                 ui.label(
-                    RichText::new(crate::i18n::tr("快捷键：⌘O 打开 · B 外观 · T 侧栏 · D 双页 · ⌘F 搜索 · R 阅读尺 · ⌘K 工具箱 · F 全屏", "Shortcuts: ⌘O open · B look · T sidebar · D spread · ⌘F search · R ruler · ⌘K toolbox · F full screen"))
+                    RichText::new(crate::i18n::tr("⌘O 打开    B 外观    T 侧栏    D 双页    ⌘F 搜索    G 飞行    R 阅读尺    ⌘K 工具箱    F 全屏", "⌘O Open    B Look    T Sidebar    D Spread    ⌘F Find    G Flight    R Ruler    ⌘K Tools    F Full screen"))
                         .size(11.0)
                         .color(palette.text_muted),
                 );

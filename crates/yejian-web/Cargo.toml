@@ -1,6 +1,6 @@
 [package]
 name = "yejian-web"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/FelixJiashengFu/Yejian-PDF"
@@ -19,9 +19,13 @@ path = "src/main.rs"
 yejian-core = { path = "../yejian-core" }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "persistence"] }
 egui = "0.38.0"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png","webp"] }
 serde = { version = "1.0.229", features = ["derive"] }
 log = "0.4"
+
+# Core Audio / WASAPI for native readers. Browsers use Web Audio directly.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+cpal = "0.18.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Native build, for development and screenshots only.
@@ -32,7 +36,10 @@ egui_system_font_provider = "0.38.0"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Response", "Location", "Navigator"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Response", "Location", "Navigator",
+    "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState",
+    "AudioDestinationNode", "AudioNode", "AudioParam", "GainNode",
+] }
 rfd = { version = "0.18.0", default-features = false }
 
 [profile.release]

@@ -390,34 +390,34 @@ impl Glass {
     fn tint_colors(&self, frosted: bool) -> ([u8; 3], [u8; 3], f32) {
         if let Some(t) = self.tint {
             let base = [t.r(), t.g(), t.b()];
-            return (lerp_rgb(base, [255, 255, 255], 0.12), base, 0.94);
+            return (lerp_rgb(base, [255, 255, 255], 0.045), base, 0.98);
         }
         match (self.surface, self.dark) {
-            // Light tokens: frostCenter #f9fafc, frostEdge #e2e4e9 (brightened for large glass).
+            // Porcelain and a very subtle green edge.
             (Surface::Panel, false) => (
-                [251, 251, 253],
-                [238, 239, 243],
+                [253, 252, 247],
+                [231, 238, 235],
                 if frosted { 0.74 } else { 0.88 },
             ),
             (Surface::Float, false) => (
-                [246, 246, 249],
-                [232, 233, 238],
-                if frosted { 0.62 } else { 0.78 },
+                [251, 251, 246],
+                [231, 238, 234],
+                if frosted { 0.76 } else { 0.86 },
             ),
             (Surface::Lens, false) => ([255, 255, 255], [246, 247, 250], 0.92),
             (Surface::Well, false) => ([0, 0, 0], [0, 0, 0], 0.055),
-            // Dark tokens: frostCenter #2a2c31, frostEdge #1c1d21.
+            // Deep blue-green glass in low light.
             (Surface::Panel, true) => (
-                [44, 46, 52],
-                [26, 27, 31],
+                [32, 46, 52],
+                [16, 29, 36],
                 if frosted { 0.64 } else { 0.88 },
             ),
             (Surface::Float, true) => (
-                [46, 48, 54],
-                [28, 29, 34],
-                if frosted { 0.55 } else { 0.78 },
+                [33, 47, 53],
+                [17, 30, 36],
+                if frosted { 0.80 } else { 0.90 },
             ),
-            (Surface::Lens, true) => ([104, 106, 116], [74, 76, 86], 0.46),
+            (Surface::Lens, true) => ([80, 105, 111], [55, 76, 82], 0.46),
             (Surface::Well, true) => ([255, 255, 255], [255, 255, 255], 0.06),
         }
     }
