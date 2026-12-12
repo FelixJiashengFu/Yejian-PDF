@@ -1311,6 +1311,37 @@ const fn default_auto_hide() -> bool {
     true
 }
 
+/// Quiet by default, including when reading a log from an older release.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SoundPreferences {
+    pub enabled: bool,
+    pub volume: u8,
+    pub cabin: bool,
+    pub reading: bool,
+}
+
+impl Default for SoundPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            volume: 35,
+            cabin: false,
+            reading: true,
+        }
+    }
+}
+
+impl SoundPreferences {
+    pub fn level(self) -> f32 {
+        if self.enabled {
+            self.volume.min(100) as f32 / 100.0
+        } else {
+            0.0
+        }
+    }
+}
+
 /// Complete serializable Focus Flight state (`flight-log.json` on desktop, `eframe::Storage` on web).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1333,6 +1364,8 @@ pub struct FlightLogState {
     pub mystery_mode: bool,
     #[serde(default)]
     pub records: Vec<FlightRecord>,
+    #[serde(default)]
+    pub sound: SoundPreferences,
 }
 
 impl Default for FlightLogState {
@@ -1347,6 +1380,7 @@ impl Default for FlightLogState {
             auto_hide_on_takeoff: default_auto_hide(),
             mystery_mode: false,
             records: Vec::new(),
+            sound: SoundPreferences::default(),
         }
     }
 }
@@ -1784,5 +1818,25 @@ mod tests {
 
         assert!(store.remove_record(&rec.id).unwrap());
         assert!(store.load_state().records.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sound_preference_tests {
+    use super::*;
+
+    #[test]
+    fn old_logs_stay_quiet_and_preferences_round_trip() {
+        let mut state: FlightLogState =
+            serde_json::from_str(r#"{"lastSeat":"6F","records":[]}"#).unwrap();
+        assert_eq!(state.last_seat, "6F");
+        assert_eq!(state.sound.level(), 0.0);
+        state.sound.enabled = true;
+        state.sound.cabin = true;
+        assert_eq!(state.sound.level(), 0.35);
+        let data = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<FlightLogState>(&data).unwrap(), state);
+        state.sound.volume = 200;
+        assert_eq!(state.sound.level(), 1.0);
     }
 }

@@ -11,6 +11,7 @@ mod glass_ui;
 mod icons;
 mod ink;
 mod panels;
+mod sound;
 mod state;
 mod style;
 mod viewport;

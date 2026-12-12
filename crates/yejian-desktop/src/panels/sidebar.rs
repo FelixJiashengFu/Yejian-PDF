@@ -4,14 +4,14 @@
 //! 3. 书签与笔记 (Bookmarks & Notes): bookmarks, multi-color highlights, page notes, Markdown export
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
+    Ui, Vec2, pos2, vec2,
 };
 use yejian_core::{OutlineNode, RenderPageRequest, ThemeRenderOptions};
 
 use crate::cache::{CachedTexture, LruCache, ThumbCacheKey, theme_signature};
-use crate::glass::Surface;
 use crate::glass_ui::{self, Seg};
+use crate::i18n::tr;
 use crate::icons::{IconKind, paint_icon};
 use crate::state::{DocumentTab, OutlineExpandedSet, SidebarTab};
 use crate::style::{YEJIAN_SEAL_BG, YejianPalette, hex_to_color32};
@@ -54,59 +54,77 @@ pub fn show_sidebar_drawer(
 ) -> Vec<SidebarAction> {
     let mut actions = Vec::new();
 
-    // Top segmented glass tabs + close button
+    // A separate header leaves all three tabs readable even in the narrowest drawer.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let tabs = [
-            (
-                SidebarTab::Thumbnails,
-                IconKind::Thumbnails,
-                crate::i18n::tr("缩略图", "Thumbnails"),
-            ),
-            (
-                SidebarTab::Outline,
-                IconKind::Outline,
-                crate::i18n::tr("目录", "Contents"),
-            ),
-            (
-                SidebarTab::Bookmarks,
-                IconKind::Bookmark,
-                crate::i18n::tr("笔记", "Notes"),
-            ),
-        ];
-        let current = tabs
-            .iter()
-            .position(|(t, _, _)| *t == *active_sidebar_tab)
-            .unwrap_or(0);
-        let segs: Vec<Seg<'_>> = tabs.iter().map(|(_, i, l)| Seg::icon(*i, l)).collect();
-        let seg_w = (ui.available_width() - 40.0).max(150.0);
-        ui.allocate_ui(vec2(seg_w, 32.0), |ui| {
-            if let Some(i) = glass_ui::segmented(
-                ui,
-                "yejian_sidebar_tabs",
-                &segs,
-                current,
-                palette,
-                32.0,
-                true,
-            ) {
-                *active_sidebar_tab = tabs[i].0;
-            }
-        });
+        ui.label(
+            RichText::new(tr("阅读导航", "Navigator"))
+                .strong()
+                .size(17.0)
+                .color(palette.text_primary),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glass_ui::close_button(
-                ui,
-                crate::i18n::tr("收起侧栏 (T)", "Hide sidebar (T)"),
-                palette,
-            )
-            .clicked()
+            if glass_ui::close_button(ui, tr("收起侧栏 (T)", "Hide sidebar (T)"), palette).clicked()
             {
                 actions.push(SidebarAction::Close);
             }
+            ui.label(
+                RichText::new(format!("{} / {}", tab.current_page, tab.page_count()))
+                    .size(11.5)
+                    .monospace()
+                    .color(palette.text_secondary),
+            );
         });
     });
+    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+    let filled = tab.current_page as f32 / tab.page_count() as f32;
+    ui.painter().rect_filled(rule, 1, palette.divider);
+    ui.painter().rect_filled(
+        Rect::from_min_size(rule.min, vec2((rule.width() * filled).max(2.0), 2.0)),
+        1,
+        palette.accent,
+    );
 
-    ui.add_space(12.0);
+    let tabs = [
+        (
+            SidebarTab::Thumbnails,
+            IconKind::Thumbnails,
+            tr("缩略图", "Pages"),
+        ),
+        (
+            SidebarTab::Outline,
+            IconKind::Outline,
+            tr("目录", "Outline"),
+        ),
+        (
+            SidebarTab::Bookmarks,
+            IconKind::Bookmark,
+            tr("笔记", "Notes"),
+        ),
+    ];
+    let current = tabs
+        .iter()
+        .position(|(t, _, _)| *t == *active_sidebar_tab)
+        .unwrap_or(0);
+    let wide = ui.available_width() >= if crate::i18n::is_en() { 268.0 } else { 238.0 };
+    let segs = tabs.map(|(_, icon, label)| {
+        if wide {
+            Seg::icon(icon, label)
+        } else {
+            Seg::text(label)
+        }
+    });
+    if let Some(i) = glass_ui::segmented(
+        ui,
+        "yejian_sidebar_tabs",
+        &segs,
+        current,
+        palette,
+        32.0,
+        true,
+    ) {
+        *active_sidebar_tab = tabs[i].0;
+    }
+    ui.add_space(6.0);
 
     match *active_sidebar_tab {
         SidebarTab::Thumbnails => {
@@ -121,7 +139,53 @@ pub fn show_sidebar_drawer(
             );
         }
         SidebarTab::Outline => {
-            show_outline_tab(ui, tab, outline_expanded, palette, &mut actions);
+            if tab.outline.is_empty() {
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        r.center(),
+                        22.0,
+                        palette.accent.gamma_multiply(0.12),
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        r.shrink(11.0),
+                        IconKind::Outline,
+                        palette.accent,
+                    );
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(tr("此文档没有内嵌目录", "No embedded outline"))
+                            .strong()
+                            .size(14.0)
+                            .color(palette.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            "在重要页面添加书签，即可从「笔记」返回。",
+                            "Bookmark a page to find it again in Notes.",
+                        ))
+                        .size(12.0)
+                        .color(palette.text_secondary),
+                    );
+                    ui.add_space(8.0);
+                    if glass_ui::chip(
+                        ui,
+                        Some(IconKind::Thumbnails),
+                        tr("浏览缩略图", "Browse pages"),
+                        true,
+                        palette,
+                        30.0,
+                    )
+                    .clicked()
+                    {
+                        *active_sidebar_tab = SidebarTab::Thumbnails;
+                    }
+                });
+            } else {
+                show_outline_tab(ui, tab, outline_expanded, palette, &mut actions);
+            }
         }
         SidebarTab::Bookmarks => {
             show_bookmarks_and_notes_tab(ui, tab, palette, &mut actions);
@@ -144,149 +208,166 @@ fn show_thumbnails_tab(
     let ppp = ui.ctx().pixels_per_point();
     let theme_sig = theme_signature(theme_opts);
 
-    let cols = 2usize;
-    let gap = 10.0f32;
-    let avail_w = (ui.available_width() - 8.0).max(180.0);
-    let cell_w = ((avail_w - gap) / cols as f32).max(80.0);
-    let phys_thumb_w = (cell_w * ppp).round().clamp(140.0, 420.0) as u32;
-
+    let gap = 8.0;
+    let cols = 2;
+    let cell_w = ((ui.available_width() - gap - 6.0) * 0.5).floor();
+    let paper_w = cell_w - 12.0;
+    let phys_thumb_w = (paper_w * ppp).round().clamp(140.0, 420.0) as u32;
     let sample_pt = tab.page_size_pt(1).rotated(tab.rotation);
     let aspect = (sample_pt.height / sample_pt.width.max(1.0)).clamp(0.55, 1.85);
-    let thumb_h = (cell_w * aspect).clamp(90.0, 195.0);
-    let row_h = thumb_h + 26.0;
+    let thumb_h = (paper_w * aspect).clamp(72.0, 195.0);
+    let row_h = thumb_h + 36.0;
     let total_rows = (total as usize).div_ceil(cols);
 
-    egui::ScrollArea::vertical()
+    // Only follow a page change if it moves the active thumbnail out of view.
+    // Never reset the reader's scroll position while they browse other pages.
+    let id = ui.make_persistent_id(("yejian_thumb_anchor", tab.id));
+    let last = ui.ctx().data(|d| d.get_temp::<(u32, f32)>(id));
+    let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("yejian_thumbs_scroll", tab.id))
-        .auto_shrink([false, false])
-        .show_rows(ui, row_h, total_rows, |ui, row_range| {
-            for row in row_range {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for col in 0..cols {
-                        let page = (row * cols + col + 1) as u32;
-                        if page > total {
-                            break;
-                        }
-                        let is_active = page == tab.current_page;
-                        let is_bookmarked = tab.is_page_bookmarked(page);
-
-                        ui.vertical(|ui| {
-                            ui.set_width(cell_w);
-                            let (rect, resp) =
-                                ui.allocate_exact_size(vec2(cell_w, thumb_h), Sense::click());
-
-                            // Paper backdrop placeholder
-                            let pc = theme_opts.paper_ink.paper.rgb;
-                            ui.painter().add(
-                                egui::Shadow {
-                                    offset: [0, 3],
-                                    blur: 10,
-                                    spread: 0,
-                                    color: Color32::from_black_alpha(if palette.is_dark {
-                                        110
-                                    } else {
-                                        34
-                                    }),
-                                }
-                                .as_shape(rect, CornerRadius::same(8)),
-                            );
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(8),
-                                Color32::from_rgb(pc.r, pc.g, pc.b),
-                            );
-
-                            let key = ThumbCacheKey {
-                                doc_id: tab.id,
-                                page,
-                                phys_width: phys_thumb_w,
-                                rotation: tab.rotation,
-                                theme_sig,
-                            };
-
-                            if let Some(tex) = thumb_cache.get(&key) {
-                                // Fit cleanly inside rect preserving aspect ratio
-                                let tex_aspect = tex.phys_h as f32 / tex.phys_w.max(1) as f32;
-                                let fit_w = rect.width().min(rect.height() / tex_aspect);
-                                let fit_h = fit_w * tex_aspect;
-                                let img_rect =
-                                    Rect::from_center_size(rect.center(), vec2(fit_w, fit_h));
-                                ui.painter().image(
-                                    tex.handle.id(),
-                                    img_rect,
-                                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                let req = RenderPageRequest::at_width(page, phys_thumb_w)
-                                    .with_rotation(tab.rotation)
-                                    .with_max_dimension(512);
-                                worker.submit_thumbnail(
-                                    key,
-                                    tab.doc.clone(),
-                                    req,
-                                    theme_opts.clone(),
-                                );
-                            }
-
-                            // Active ring or subtle hover border
-                            if is_active {
-                                ui.painter().rect_stroke(
-                                    rect.expand(3.0),
-                                    CornerRadius::same(10),
-                                    Stroke::new(3.0, palette.accent.gamma_multiply(0.28)),
-                                    StrokeKind::Outside,
-                                );
-                            }
-                            let stroke = if is_active {
-                                Stroke::new(2.0, palette.accent)
-                            } else if resp.hovered() {
-                                Stroke::new(1.3, palette.border_strong)
-                            } else {
-                                Stroke::new(1.0, palette.border_subtle)
-                            };
-                            ui.painter().rect_stroke(
-                                rect,
-                                CornerRadius::same(8),
-                                stroke,
-                                StrokeKind::Inside,
-                            );
-
-                            // Bookmark ribbon indicator on top-right
-                            if is_bookmarked {
-                                let bm_rect = Rect::from_min_size(
-                                    pos2(rect.right() - 18.0, rect.top() + 4.0),
-                                    Vec2::splat(14.0),
-                                );
-                                paint_icon(
-                                    ui.painter(),
-                                    bm_rect,
-                                    IconKind::BookmarkFilled,
-                                    YEJIAN_SEAL_BG,
-                                );
-                            }
-
-                            ui.add_space(3.0);
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{page}")).size(11.0).color(
-                                    if is_active {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_muted
-                                    },
-                                ));
-                            });
-
-                            if resp.clicked() {
-                                actions.push(SidebarAction::JumpToPage(page));
-                            }
-                        });
+        .auto_shrink([false, false]);
+    if last.is_none_or(|(p, _)| p != tab.current_page) {
+        let top = (tab.current_page.saturating_sub(1) as usize / cols) as f32
+            * (row_h + ui.spacing().item_spacing.y);
+        let offset = last.map_or(0.0, |(_, y)| y);
+        let height = ui.available_height();
+        if top < offset || top + row_h > offset + height {
+            scroll =
+                scroll.vertical_scroll_offset((top - (height - row_h).max(0.0) * 0.5).max(0.0));
+        }
+    }
+    let shown = scroll.show_rows(ui, row_h, total_rows, |ui, row_range| {
+        for row in row_range {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for col in 0..cols {
+                    let page = (row * cols + col + 1) as u32;
+                    if page > total {
+                        break;
                     }
-                });
-                ui.add_space(4.0);
-            }
-        });
+                    let selected = page == tab.current_page;
+                    let (cell, resp) = ui.allocate_exact_size(vec2(cell_w, row_h), Sense::click());
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            selected,
+                            crate::trf!("第 {page} 页", "Page {page}"),
+                        )
+                    });
+                    if selected || resp.hovered() || resp.has_focus() {
+                        ui.painter().rect_filled(
+                            cell,
+                            10,
+                            if selected {
+                                palette.accent.gamma_multiply(0.12)
+                            } else {
+                                palette.card_hover
+                            },
+                        );
+                    }
+                    let pt = tab.page_size_pt(page).rotated(tab.rotation);
+                    let scale = (paper_w / pt.width.max(1.0)).min(thumb_h / pt.height.max(1.0));
+                    let rect = Rect::from_center_size(
+                        pos2(cell.center().x, cell.top() + 6.0 + thumb_h * 0.5),
+                        vec2(pt.width * scale, pt.height * scale),
+                    );
+                    let paper = theme_opts.paper_ink.paper.rgb;
+                    ui.painter().add(
+                        egui::Shadow {
+                            offset: [0, 2],
+                            blur: 6,
+                            spread: 0,
+                            color: palette.page_shadow,
+                        }
+                        .as_shape(rect, CornerRadius::same(4)),
+                    );
+                    let key = ThumbCacheKey {
+                        doc_id: tab.id,
+                        page,
+                        phys_width: phys_thumb_w,
+                        rotation: tab.rotation,
+                        theme_sig,
+                    };
+                    if let Some(tex) = thumb_cache.get(&key) {
+                        egui::Image::from_texture(&tex.handle)
+                            .corner_radius(4)
+                            .paint_at(ui, rect);
+                    } else {
+                        ui.painter().rect_filled(
+                            rect,
+                            4,
+                            Color32::from_rgb(paper.r, paper.g, paper.b),
+                        );
+                        let ink = theme_opts.paper_ink.ink.rgb;
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            page.to_string(),
+                            FontId::monospace(15.0),
+                            Color32::from_rgb(ink.r, ink.g, ink.b).gamma_multiply(0.4),
+                        );
+                        let req = RenderPageRequest::at_width(page, phys_thumb_w)
+                            .with_rotation(tab.rotation)
+                            .with_max_dimension(512);
+                        worker.submit_thumbnail(key, tab.doc.clone(), req, theme_opts.clone());
+                    }
+                    ui.painter().rect_stroke(
+                        rect,
+                        4,
+                        if selected {
+                            Stroke::new(2.0, palette.accent)
+                        } else if resp.hovered() || resp.has_focus() {
+                            Stroke::new(1.2, palette.border_strong)
+                        } else {
+                            Stroke::new(1.0, palette.border_subtle)
+                        },
+                        StrokeKind::Inside,
+                    );
+                    if tab.is_page_bookmarked(page) {
+                        let ribbon = Rect::from_min_size(
+                            pos2(rect.right() - 19.0, rect.top() + 1.0),
+                            Vec2::splat(16.0),
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            ribbon,
+                            IconKind::BookmarkFilled,
+                            YEJIAN_SEAL_BG,
+                        );
+                    }
+                    let center = pos2(cell.center().x, cell.bottom() - 14.0);
+                    if selected {
+                        let badge_w = (page.to_string().len() as f32 * 7.0 + 14.0).max(30.0);
+                        ui.painter().rect_filled(
+                            Rect::from_center_size(center, vec2(badge_w, 19.0)),
+                            9,
+                            palette.accent,
+                        );
+                    }
+                    ui.painter().text(
+                        center,
+                        Align2::CENTER_CENTER,
+                        page.to_string(),
+                        FontId::monospace(11.5),
+                        if selected {
+                            palette.accent_fg
+                        } else {
+                            palette.text_secondary
+                        },
+                    );
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        actions.push(SidebarAction::JumpToPage(page));
+                    }
+                }
+            });
+        }
+    });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id, (tab.current_page, shown.state.clamped_offset().y)));
 }
 
 fn show_outline_tab(
@@ -296,26 +377,6 @@ fn show_outline_tab(
     palette: &YejianPalette,
     actions: &mut Vec<SidebarAction>,
 ) {
-    if tab.outline.is_empty() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(crate::i18n::tr("此文档未包含嵌入目录", "This document has no embedded table of contents"))
-                    .size(13.0)
-                    .color(palette.text_secondary),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    crate::i18n::tr("可切换至「缩略图」快速浏览全部页面，\n或使用 ⌘D 在关键页面添加个人书签。", "Switch to Thumbnails to browse every page,\nor press ⌘D to bookmark key pages."),
-                )
-                .size(11.5)
-                .color(palette.text_muted),
-            );
-        });
-        return;
-    }
-
     // The chapter being read: the last outline entry starting on or before the current page.
     let reading_page = outline_reading_page(&tab.outline, tab.current_page);
     egui::ScrollArea::vertical()
@@ -381,7 +442,8 @@ fn render_outline_node(
     let is_current = node.page == Some(current_page);
 
     ui.horizontal(|ui| {
-        let indent = (depth as f32 * 13.0).min(52.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let indent = (depth as f32 * 12.0).min(48.0);
         if indent > 0.0 {
             ui.add_space(indent);
         }
@@ -412,20 +474,23 @@ fn render_outline_node(
         let row_w = (ui.available_width() - 4.0).max(80.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
         if is_current {
-            ui.painter().add(
-                palette
-                    .glass(Surface::Lens)
-                    .radius(15.0)
-                    .elevation(0.55)
-                    .shape(ui.ctx(), rect),
-            );
-        } else if resp.hovered() {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(15), palette.card_hover);
+                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
+            ui.painter().rect_filled(
+                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
+                2,
+                palette.accent,
+            );
+        } else if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(rect, 8, palette.card_hover);
         }
 
         let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
-        let right_reserve = if page_str.is_empty() { 6.0 } else { 32.0 };
+        let right_reserve = if page_str.is_empty() {
+            6.0
+        } else {
+            15.0 + 7.0 * page_str.len() as f32
+        };
         let title_clip = Rect::from_min_max(
             pos2(rect.left() + 10.0, rect.top()),
             pos2(
@@ -449,8 +514,12 @@ fn render_outline_node(
                 pos2(rect.right() - 10.0, rect.center().y),
                 Align2::RIGHT_CENTER,
                 page_str,
-                FontId::proportional(11.0),
-                palette.text_muted,
+                FontId::monospace(11.0),
+                if is_current {
+                    palette.accent
+                } else {
+                    palette.text_secondary
+                },
             );
         }
 
@@ -485,398 +554,262 @@ fn show_bookmarks_and_notes_tab(
     palette: &YejianPalette,
     actions: &mut Vec<SidebarAction>,
 ) {
-    let bookmarked_now = tab.is_page_bookmarked(tab.current_page);
-
-    // Quick action bar: Bookmark current page + Export Markdown
+    let page = tab.current_page;
+    let bookmarked = tab.is_page_bookmarked(page);
     ui.horizontal(|ui| {
-        let bm_label = if bookmarked_now {
-            crate::trf!(
-                "取消第 {} 页书签",
-                "Remove bookmark on page {}",
-                tab.current_page
-            )
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let bookmark = if bookmarked {
+            IconKind::BookmarkFilled
         } else {
-            crate::trf!("+ 收藏第 {} 页", "+ Bookmark page {}", tab.current_page)
+            IconKind::Bookmark
         };
-        if glass_ui::chip(ui, None, &bm_label, !bookmarked_now, palette, 28.0)
-            .on_hover_text(crate::i18n::tr(
-                "快捷键：⌘D / Ctrl+D",
-                "Shortcut: ⌘D / Ctrl+D",
-            ))
+        let label = if bookmarked {
+            tr("已收藏", "Saved")
+        } else {
+            tr("加书签", "Bookmark")
+        };
+        if glass_ui::chip(ui, Some(bookmark), label, bookmarked, palette, 27.0)
+            .on_hover_text(if bookmarked {
+                tr(
+                    "移除本页书签 (⌘D / Ctrl+D)",
+                    "Remove bookmark (⌘D / Ctrl+D)",
+                )
+            } else {
+                tr("收藏本页 (⌘D / Ctrl+D)", "Bookmark this page (⌘D / Ctrl+D)")
+            })
             .clicked()
         {
             actions.push(SidebarAction::ToggleBookmarkCurrentPage);
         }
-
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if glass_ui::chip(
-                ui,
-                None,
-                crate::i18n::tr("导出 MD", "Export MD"),
-                false,
-                palette,
-                28.0,
-            )
-            .on_hover_text(crate::i18n::tr(
-                "将所有书签、高亮摘录与笔记导出为 Markdown",
-                "Export all bookmarks, highlights and notes as Markdown",
-            ))
-            .clicked()
+            if glass_ui::chip(ui, None, tr("导出 MD", "Export MD"), false, palette, 27.0)
+                .on_hover_text(tr(
+                    "将书签、高亮与笔记导出为 Markdown",
+                    "Export bookmarks, highlights and notes as Markdown",
+                ))
+                .clicked()
             {
                 actions.push(SidebarAction::ExportMarkdownNotes);
             }
         });
     });
 
-    ui.add_space(8.0);
-
-    // Quick note composer for current page
-    crate::glass_ui::section(ui, palette, Margin::same(8), |ui| {
-        ui.label(
-            RichText::new(crate::trf!(
-                "为第 {} 页添加笔记",
-                "Add a note to page {}",
-                tab.current_page
-            ))
-            .size(11.5)
-            .color(palette.text_secondary),
-        );
-        ui.add_space(4.0);
-        ui.add(
-            egui::TextEdit::multiline(&mut tab.new_note_draft)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .hint_text(crate::i18n::tr(
-                    "输入阅读批注或要点...",
-                    "Write a note or key point...",
-                )),
-        );
-        ui.add_space(4.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can_save = !tab.new_note_draft.trim().is_empty();
-            if ui
-                .add_enabled(
-                    can_save,
-                    egui::Button::new(
-                        RichText::new(crate::i18n::tr("保存笔记", "Save note")).size(11.5),
-                    ),
-                )
-                .clicked()
-            {
-                let content = tab.new_note_draft.trim().to_string();
-                tab.new_note_draft.clear();
-                actions.push(SidebarAction::AddPageNote {
-                    page: tab.current_page,
-                    content,
-                });
-            }
-        });
-    });
-
-    ui.add_space(10.0);
-
+    // Keep the composer in the scroll area. Even a long note can no longer push Save
+    // or the rest of the annotations out of reach in a short window.
     egui::ScrollArea::vertical()
         .id_salt(("yejian_annotations_scroll", tab.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-
-            // 1. Bookmarks
-            ui.label(
-                RichText::new(crate::trf!(
-                    "书签 ({})",
-                    "Bookmarks ({})",
-                    tab.annotations.bookmarks.len()
-                ))
-                .size(12.0)
-                .strong()
-                .color(palette.text_primary),
-            );
-            ui.add_space(4.0);
-            if tab.annotations.bookmarks.is_empty() {
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        "暂无书签，按 ⌘D 可随时收藏当前页。",
-                        "No bookmarks yet. Press ⌘D to bookmark the current page.",
-                    ))
-                    .size(11.0)
-                    .color(palette.text_muted),
-                );
-            } else {
-                for bm in tab.annotations.bookmarks.clone() {
-                    crate::glass_ui::section(ui, palette, Margin::symmetric(8, 5), |ui| {
-                        ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                            paint_icon(ui.painter(), ir, IconKind::BookmarkFilled, YEJIAN_SEAL_BG);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!("P.{} · {}", bm.page, bm.title))
-                                            .size(12.0)
-                                            .color(palette.text_primary),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                actions.push(SidebarAction::JumpToPage(bm.page));
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let (dr, dresp) =
-                                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                                    paint_icon(
-                                        ui.painter(),
-                                        dr.shrink(3.0),
-                                        IconKind::Trash,
-                                        palette.text_muted,
-                                    );
-                                    if dresp
-                                        .on_hover_text(crate::i18n::tr(
-                                            "删除书签",
-                                            "Delete bookmark",
-                                        ))
-                                        .clicked()
-                                    {
-                                        actions.push(SidebarAction::RemoveBookmark(bm.id));
-                                    }
-                                },
-                            );
-                        });
-                    });
-                    ui.add_space(3.0);
-                }
+            ui.set_width(ui.available_width() - 5.0);
+            glass_ui::section(ui, palette, Margin::same(9), |ui| {
+                ui.label(RichText::new(crate::trf!("第 {page} 页随记", "Note on page {page}"))
+                    .size(12.5).strong().color(palette.text_primary));
+                ui.add(egui::TextEdit::multiline(&mut tab.new_note_draft)
+                    .desired_rows(2).desired_width(f32::INFINITY).margin(Margin::symmetric(8, 7))
+                    .hint_text(tr("记下此刻的想法…", "Write a thought…")));
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_save = !tab.new_note_draft.trim().is_empty();
+                    let save = ui.add_enabled_ui(can_save, |ui| {
+                        glass_ui::chip(ui, None, tr("保存笔记", "Save note"), true, palette, 26.0)
+                    }).inner;
+                    if save.clicked() {
+                        let content = tab.new_note_draft.trim().to_string();
+                        tab.new_note_draft.clear();
+                        actions.push(SidebarAction::AddPageNote { page, content });
+                    }
+                });
+            });
+            let annotations = &tab.annotations;
+            if annotations.bookmarks.is_empty() && annotations.highlights.is_empty() && annotations.notes.is_empty() {
+                ui.add_space(14.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    paint_icon(ui.painter(), r, IconKind::Bookmark, palette.accent);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("还没有书签或笔记", "No annotations yet"))
+                        .size(13.5).strong().color(palette.text_primary));
+                    ui.label(RichText::new(tr(
+                        "添加书签、选中文字高亮，或在上方写下笔记。它们都会保存在这里。",
+                        "Save a page, highlight a passage or write a note above. You'll find them here."))
+                        .size(12.0).color(palette.text_secondary));
+                });
+                return;
             }
 
-            ui.add_space(10.0);
-
-            // 2. Highlights
-            ui.label(
-                RichText::new(crate::trf!(
-                    "高亮摘录 ({})",
-                    "Highlights ({})",
-                    tab.annotations.highlights.len()
-                ))
-                .size(12.0)
-                .strong()
-                .color(palette.text_primary),
-            );
-            ui.add_space(4.0);
-            if tab.annotations.highlights.is_empty() {
-                ui.label(
-                    RichText::new(crate::i18n::tr(
-                        "在页面正文拖拽划词即可添加多色高亮与批注。",
-                        "Drag across text on a page to add colored highlights and comments.",
-                    ))
-                    .size(11.0)
-                    .color(palette.text_muted),
-                );
-            } else {
-                for hl in tab.annotations.highlights.clone() {
-                    let dot_c = hex_to_color32(hl.color.hex());
-                    let is_editing = tab.editing_highlight_id.as_deref() == Some(hl.id.as_str());
-                    crate::glass_ui::section(ui, palette, Margin::same(8), |ui| {
-                        ui.horizontal(|ui| {
-                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 4.5, dot_c);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(crate::trf!(
-                                            "第 {} 页 · {}",
-                                            "Page {} · {}",
-                                            hl.page,
-                                            crate::i18n::highlight_label(hl.color)
-                                        ))
-                                        .size(11.0)
-                                        .color(palette.text_secondary),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                actions.push(SidebarAction::JumpToPage(hl.page));
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let (tr, tresp) =
-                                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                                    paint_icon(
-                                        ui.painter(),
-                                        tr.shrink(3.0),
-                                        IconKind::Trash,
-                                        palette.text_muted,
-                                    );
-                                    if tresp
-                                        .on_hover_text(crate::i18n::tr(
-                                            "删除高亮",
-                                            "Delete highlight",
-                                        ))
-                                        .clicked()
-                                    {
-                                        actions.push(SidebarAction::RemoveHighlight(hl.id.clone()));
-                                    }
-                                    if ui
-                                        .small_button(crate::i18n::tr("批注", "Comment"))
-                                        .clicked()
-                                    {
-                                        if is_editing {
-                                            tab.editing_highlight_id = None;
-                                        } else {
-                                            tab.editing_highlight_id = Some(hl.id.clone());
-                                            tab.editing_highlight_note_draft =
-                                                hl.note.clone().unwrap_or_default();
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(format!("“{}”", hl.quote))
-                                .size(11.5)
-                                .color(palette.text_primary),
-                        );
-                        if is_editing {
-                            ui.add_space(4.0);
-                            ui.text_edit_multiline(&mut tab.editing_highlight_note_draft);
-                            ui.horizontal(|ui| {
-                                if ui.small_button(crate::i18n::tr("保存", "Save")).clicked() {
-                                    let note_opt =
-                                        if tab.editing_highlight_note_draft.trim().is_empty() {
-                                            None
-                                        } else {
-                                            Some(
-                                                tab.editing_highlight_note_draft.trim().to_string(),
-                                            )
-                                        };
-                                    actions.push(SidebarAction::UpdateHighlightNote {
-                                        highlight_id: hl.id.clone(),
-                                        note: note_opt,
-                                    });
-                                    tab.editing_highlight_id = None;
-                                }
-                                if ui.small_button(crate::i18n::tr("取消", "Cancel")).clicked() {
-                                    tab.editing_highlight_id = None;
-                                }
-                            });
-                        } else if let Some(note) =
-                            hl.note.as_deref().filter(|s| !s.trim().is_empty())
-                        {
-                            ui.add_space(3.0);
-                            ui.label(
-                                RichText::new(crate::trf!("批注：{note}", "Comment: {note}"))
-                                    .size(11.0)
-                                    .color(palette.accent_warm),
-                            );
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
+            if !annotations.bookmarks.is_empty() {
+                section_title(ui, tr("书签", "Bookmarks"), annotations.bookmarks.len(), palette);
             }
-
-            ui.add_space(10.0);
-
-            // 3. Page Notes
-            ui.label(
-                RichText::new(crate::trf!(
-                    "页面笔记 ({})",
-                    "Page notes ({})",
-                    tab.annotations.notes.len()
-                ))
-                .size(12.0)
-                .strong()
-                .color(palette.text_primary),
-            );
-            ui.add_space(4.0);
-            if tab.annotations.notes.is_empty() {
-                ui.label(
-                    RichText::new(crate::i18n::tr("尚未添加笔记。", "No notes yet."))
-                        .size(11.0)
-                        .color(palette.text_muted),
-                );
-            } else {
-                for note in tab.annotations.notes.clone() {
-                    let is_editing = tab.editing_note_id.as_deref() == Some(note.id.as_str());
-                    crate::glass_ui::section(ui, palette, Margin::same(8), |ui| {
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(crate::trf!(
-                                            "第 {} 页",
-                                            "Page {}",
-                                            note.page
-                                        ))
-                                        .size(11.0)
-                                        .color(palette.accent_warm),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                actions.push(SidebarAction::JumpToPage(note.page));
+            for bm in &annotations.bookmarks {
+                let title = if bm.title == format!("第 {} 页", bm.page) || bm.title == format!("Page {}", bm.page)
+                    || bm.title.trim().is_empty() {
+                    crate::trf!("第 {} 页", "Page {}", bm.page)
+                } else {
+                    format!("{} · {}", bm.page, bm.title)
+                };
+                let row = annotation_header(ui, palette, bm.page == page, &title, None,
+                    tr("删除书签", "Delete bookmark"));
+                if row.jump { actions.push(SidebarAction::JumpToPage(bm.page)); }
+                if row.delete { actions.push(SidebarAction::RemoveBookmark(bm.id.clone())); }
+            }
+            if !annotations.highlights.is_empty() {
+                section_title(ui, tr("高亮摘录", "Highlights"), annotations.highlights.len(), palette);
+            }
+            for hl in &annotations.highlights {
+                let editing = tab.editing_highlight_id.as_deref() == Some(hl.id.as_str());
+                glass_ui::section(ui, palette, Margin::same(8), |ui| {
+                    let title = crate::trf!("第 {} 页 · {}", "Page {} · {}", hl.page,
+                        crate::i18n::highlight_label(hl.color));
+                    let row = annotation_header(ui, palette, hl.page == page, &title,
+                        Some((editing, tr("编辑批注", "Edit comment"))), tr("删除高亮", "Delete highlight"));
+                    if row.jump { actions.push(SidebarAction::JumpToPage(hl.page)); }
+                    if row.delete { actions.push(SidebarAction::RemoveHighlight(hl.id.clone())); }
+                    if row.edit {
+                        tab.editing_highlight_id = (!editing).then(|| hl.id.clone());
+                        tab.editing_highlight_note_draft = hl.note.clone().unwrap_or_default();
+                    }
+                    let quote = egui::Frame::new().inner_margin(Margin { left: 10, ..Margin::ZERO })
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&hl.quote).size(12.5).color(palette.text_primary));
+                        }).response.rect;
+                    ui.painter().rect_filled(Rect::from_min_size(quote.min, vec2(3.0, quote.height())), 2,
+                        hex_to_color32(hl.color.hex()));
+                    if editing {
+                        if let Some(save) = edit_note(ui, &mut tab.editing_highlight_note_draft, true, palette) {
+                            if save {
+                                let text = tab.editing_highlight_note_draft.trim();
+                                actions.push(SidebarAction::UpdateHighlightNote {
+                                    highlight_id: hl.id.clone(),
+                                    note: (!text.is_empty()).then(|| text.to_owned()),
+                                });
                             }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let (tr, tresp) =
-                                        ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                                    paint_icon(
-                                        ui.painter(),
-                                        tr.shrink(3.0),
-                                        IconKind::Trash,
-                                        palette.text_muted,
-                                    );
-                                    if tresp
-                                        .on_hover_text(crate::i18n::tr("删除笔记", "Delete note"))
-                                        .clicked()
-                                    {
-                                        actions
-                                            .push(SidebarAction::RemovePageNote(note.id.clone()));
-                                    }
-                                    if ui.small_button(crate::i18n::tr("编辑", "Edit")).clicked()
-                                    {
-                                        if is_editing {
-                                            tab.editing_note_id = None;
-                                        } else {
-                                            tab.editing_note_id = Some(note.id.clone());
-                                            tab.editing_note_draft = note.content.clone();
-                                        }
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(3.0);
-                        if is_editing {
-                            ui.text_edit_multiline(&mut tab.editing_note_draft);
-                            ui.horizontal(|ui| {
-                                if ui.small_button(crate::i18n::tr("保存", "Save")).clicked() {
-                                    let updated = tab.editing_note_draft.trim().to_string();
-                                    if !updated.is_empty() {
-                                        actions.push(SidebarAction::UpdatePageNote {
-                                            note_id: note.id.clone(),
-                                            content: updated,
-                                        });
-                                    }
-                                    tab.editing_note_id = None;
-                                }
-                                if ui.small_button(crate::i18n::tr("取消", "Cancel")).clicked() {
-                                    tab.editing_note_id = None;
-                                }
-                            });
-                        } else {
-                            ui.label(
-                                RichText::new(&note.content)
-                                    .size(12.0)
-                                    .color(palette.text_primary),
-                            );
+                            tab.editing_highlight_id = None;
                         }
-                    });
-                    ui.add_space(4.0);
-                }
+                    } else if let Some(note) = hl.note.as_deref().filter(|s| !s.trim().is_empty()) {
+                        ui.label(RichText::new(note).size(12.0).color(palette.accent));
+                    }
+                });
+            }
+            if !annotations.notes.is_empty() {
+                section_title(ui, tr("页面笔记", "Page notes"), annotations.notes.len(), palette);
+            }
+            for note in &annotations.notes {
+                let editing = tab.editing_note_id.as_deref() == Some(note.id.as_str());
+                glass_ui::section(ui, palette, Margin::same(8), |ui| {
+                    let title = crate::trf!("第 {} 页", "Page {}", note.page);
+                    let row = annotation_header(ui, palette, note.page == page, &title,
+                        Some((editing, tr("编辑笔记", "Edit note"))), tr("删除笔记", "Delete note"));
+                    if row.jump { actions.push(SidebarAction::JumpToPage(note.page)); }
+                    if row.delete { actions.push(SidebarAction::RemovePageNote(note.id.clone())); }
+                    if row.edit {
+                        tab.editing_note_id = (!editing).then(|| note.id.clone());
+                        tab.editing_note_draft = note.content.clone();
+                    }
+                    if editing {
+                        if let Some(save) = edit_note(ui, &mut tab.editing_note_draft, false, palette) {
+                            if save {
+                                actions.push(SidebarAction::UpdatePageNote {
+                                    note_id: note.id.clone(),
+                                    content: tab.editing_note_draft.trim().to_owned(),
+                                });
+                            }
+                            tab.editing_note_id = None;
+                        }
+                    } else {
+                        ui.label(RichText::new(&note.content).size(12.5).color(palette.text_primary));
+                    }
+                });
             }
         });
+}
+
+fn section_title(ui: &mut Ui, title: &str, count: usize, palette: &YejianPalette) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title)
+                .size(13.0)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.label(
+            RichText::new(count.to_string())
+                .size(11.5)
+                .monospace()
+                .color(palette.accent),
+        );
+        glass_ui::hdivider(ui, palette);
+    });
+}
+
+struct AnnotationAction {
+    jump: bool,
+    edit: bool,
+    delete: bool,
+}
+
+fn annotation_header(
+    ui: &mut Ui,
+    palette: &YejianPalette,
+    current: bool,
+    title: &str,
+    edit: Option<(bool, &str)>,
+    delete_tip: &str,
+) -> AnnotationAction {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if edit.is_none() {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            paint_icon(ui.painter(), r, IconKind::BookmarkFilled, YEJIAN_SEAL_BG);
+        }
+        let w = ui.available_width() - if edit.is_some() { 58.0 } else { 29.0 };
+        let label = egui::Label::new(RichText::new(title).size(12.0).color(if current {
+            palette.accent
+        } else {
+            palette.text_primary
+        }))
+        .truncate()
+        .sense(Sense::click());
+        let jump = ui
+            .allocate_ui(vec2(w, 26.0), |ui| ui.add(label))
+            .inner
+            .on_hover_text(title)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked();
+        let edit = edit.is_some_and(|(active, tip)| {
+            glass_ui::icon_button(ui, IconKind::Pen, tip, active, palette, 26.0).clicked()
+        });
+        let delete =
+            glass_ui::icon_button(ui, IconKind::Trash, delete_tip, false, palette, 26.0).clicked();
+        AnnotationAction { jump, edit, delete }
+    })
+    .inner
+}
+
+fn edit_note(
+    ui: &mut Ui,
+    draft: &mut String,
+    allow_empty: bool,
+    palette: &YejianPalette,
+) -> Option<bool> {
+    ui.add(
+        egui::TextEdit::multiline(draft)
+            .desired_width(f32::INFINITY)
+            .desired_rows(3),
+    );
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled_ui(allow_empty || !draft.trim().is_empty(), |ui| {
+                glass_ui::chip(ui, None, tr("保存", "Save"), true, palette, 26.0)
+            })
+            .inner
+            .clicked()
+        {
+            Some(true)
+        } else if glass_ui::chip(ui, None, tr("取消", "Cancel"), false, palette, 26.0).clicked() {
+            Some(false)
+        } else {
+            None
+        }
+    })
+    .inner
 }

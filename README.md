@@ -10,7 +10,7 @@
 
 Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.3.0/Yejian-PDF-2.3.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.3.0/Yejian-PDF-2.3.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.0/Yejian-PDF-2.4.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.0/Yejian-PDF-2.4.0-mac-arm64.zip)
 
 [**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -19,6 +19,18 @@ Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网�
 </div>
 
 <br>
+
+## 2.4 · 从书页到云端
+
+打开一本书，按 **G**。选好出发地、目的地和时长，点登机牌就能选座。想把终点留作惊喜，可以选「盲盒航线」。
+
+![页间航空登机牌，上海飞东京，25 分钟阅读，座位 3A](media/v2.4/boarding.webp)
+
+起飞后，点倒计时旁的「航图」，可以跟着客机看航线，也可以切到「舷窗视角」看云海。白天是晨光，深色界面下是极光。收起航图，拖动飞行卡片到书页外，或点减号只留倒计时。完成航程后，护照会盖上目的地印章。
+
+![夜航地图，客机沿上海到东京的大圆航线飞行](media/v2.4/flight.webp)
+
+声音默认关闭。在「专注飞行 → 声音」里可以试听、调节音量，单独选择机舱环境声与翻页声。桌面端另有书签和番茄钟提示。全部声音在设备上合成，航图也可离线使用。[试听 17 秒混音](https://raw.githubusercontent.com/FelixJiashengFu/Yejian-PDF/main/media/v2.4/sounds.m4a)
 
 <img src="media/novel/daynight.png" width="100%" alt="同一跨页的夜读与昼读：左半夜航背景配黑金纸墨，右半海盐背景配原色纸墨">
 
@@ -68,7 +80,7 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 
 ![MCP 交互阅读器的液态玻璃界面](media/glass/mcp-reader.jpg)
 
-## 2.0 的阅读体验
+## 阅读与整理
 
 - **高分屏阅读**。桌面端依据视口和屏幕像素密度渲染 PDF，单页尺寸超过 3,072 物理像素时改用 1,024 像素分块。支持 25%–500% 缩放、适宽和适页。
 - **24 种背景与 15 种纸墨**。背景可选本地图片并调整暗度和虚化。智能保图在纸墨换色时保留图像的色彩层次，查看要求颜色准确的图表时可切回「原色」。

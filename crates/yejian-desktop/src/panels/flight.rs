@@ -7,22 +7,25 @@
 //! [`FlightUiAction`]).
 
 use std::collections::BTreeSet;
-use std::sync::OnceLock;
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use yejian_core::{
     AIRPORTS, Airport, CABIN_SEATS, CabinClass, FlightLogState, FlightRecord, FlyerTier, FocusTag,
-    NewFlightRecord, PassportStamp, WORLD_CONTINENTS, cabin_for_seat, compute_flight_telemetry, current_flight_timestamp, current_unix_secs_f64,
-    default_arrival_airport, default_departure_airport, derive_gate_code,
-    export_flight_log_markdown, find_airport, find_seat, generate_flight_number,
-    great_circle_distance_km, interpolate_great_circle, recommended_focus_minutes,
-    sample_great_circle_segments, screen_heading_radians, suggest_destination_for_duration,
+    NewFlightRecord, PassportStamp, cabin_for_seat, compute_flight_telemetry,
+    current_flight_timestamp, current_unix_secs_f64, default_arrival_airport,
+    default_departure_airport, export_flight_log_markdown, find_airport, find_seat,
+    generate_flight_number, great_circle_distance_km, recommended_focus_minutes,
+    suggest_destination_for_duration,
 };
 
 use crate::glass::Surface;
+use crate::i18n::tr;
+use crate::style::art::Panorama;
+#[path = "flight/listening.rs"]
+mod listening;
 use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, paint_icon};
 use crate::style::{YejianPalette, floating_glass, kai};
@@ -34,6 +37,7 @@ pub enum FlightModalTab {
     Flight,
     Passport,
     Log,
+    Sound,
 }
 
 /// Active document context attached to a newly boarded Focus Flight.
@@ -76,9 +80,7 @@ impl ActiveFlight {
     }
 
     pub fn remaining_secs(&self) -> u64 {
-        (self.planned_secs - self.accumulated_secs)
-            .max(0.0)
-            .ceil() as u64
+        (self.planned_secs - self.accumulated_secs).max(0.0).ceil() as u64
     }
 
     pub fn from_airport(&self) -> &'static Airport {
@@ -123,6 +125,11 @@ pub struct FocusFlightController {
     pub random_salt: u64,
     pub active: Option<ActiveFlight>,
     pub landed: Option<LandedSummary>,
+    pub seats_open: bool,
+    pub window_view: bool,
+    mini_collapsed: bool,
+    preview: Option<crate::sound::Cue>,
+    audio_unavailable: bool,
 }
 
 impl Default for FocusFlightController {
@@ -132,7 +139,8 @@ impl Default for FocusFlightController {
 }
 
 impl FocusFlightController {
-    pub fn from_log(log: FlightLogState) -> Self {
+    pub fn from_log(mut log: FlightLogState) -> Self {
+        log.sound.volume = log.sound.volume.min(100);
         let from_iata = find_airport(&log.last_from_iata)
             .map(|a| a.iata.to_string())
             .unwrap_or_else(|| default_departure_airport().iata.to_string());
@@ -169,7 +177,17 @@ impl FocusFlightController {
             random_salt,
             active: None,
             landed: None,
+            seats_open: false,
+            window_view: false,
+            mini_collapsed: false,
+            preview: None,
+            audio_unavailable: false,
         }
+    }
+
+    pub fn open_boarding(&mut self) {
+        self.tab = FlightModalTab::Flight;
+        self.open = true;
     }
 
     pub fn is_flying(&self) -> bool {
@@ -298,10 +316,7 @@ impl FocusFlightController {
     pub fn complete_active_flight(&mut self, completed: bool) -> Option<FlightRecord> {
         let flight = self.active.take()?;
         let prev_summary = self.log.summary();
-        let had_city = prev_summary
-            .stamps
-            .iter()
-            .any(|s| s.iata == flight.to_iata);
+        let had_city = prev_summary.stamps.iter().any(|s| s.iata == flight.to_iata);
         let prev_tier = prev_summary.tier;
 
         let actual_secs = if completed {
@@ -371,11 +386,13 @@ pub fn show_focus_flight_modal(
     }
 
     let screen = ctx.content_rect();
-    let modal_w = (screen.width() - 48.0).clamp(320.0, 680.0);
+    let compact = screen.width() < 588.0;
+    let pad = if compact { 10 } else { 18 };
+    let modal_w = (screen.width() - if compact { 32.0 } else { 72.0 }).clamp(226.0, 816.0);
     let show_boarding_footer =
         ctrl.tab == FlightModalTab::Flight && ctrl.active.is_none() && ctrl.landed.is_none();
-    let reserved_chrome = if show_boarding_footer { 222.0 } else { 196.0 };
-    let target_body_h = (screen.height() - reserved_chrome).clamp(320.0, 595.0);
+    let reserved_chrome = if show_boarding_footer { 210.0 } else { 156.0 };
+    let target_body_h = (screen.height() - reserved_chrome).clamp(80.0, 650.0);
     let mut open_flag = ctrl.open;
 
     let shown = egui::Modal::new(egui::Id::unique("yejian_focus_flight_modal"))
@@ -389,59 +406,66 @@ pub fn show_focus_flight_modal(
                     .radius(28.0)
                     .frost(true)
                     .cover(if palette.is_dark { 0.94 } else { 0.985 }),
-                Margin::same(18),
+                Margin::same(pad),
                 |ui| {
                     ui.set_width(modal_w);
-
-                    // Header row
+                    ui.spacing_mut().item_spacing.y = 5.0;
                     ui.horizontal(|ui| {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                        ui.painter().add(
-                            palette
-                                .glass(Surface::Lens)
-                                .radius(15.0)
-                                .tint(palette.accent)
-                                .shape(ui.ctx(), ir),
-                        );
+                        ui.painter()
+                            .circle_filled(ir.center(), 15.0, palette.accent);
                         paint_icon(
                             ui.painter(),
-                            ir.shrink(7.0),
+                            ir.shrink(6.5),
                             IconKind::Airplane,
                             palette.accent_fg,
                         );
-                        ui.add_space(4.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(
+                            RichText::new(tr("专注飞行", "Focus Flight"))
+                                .font(kai(22.0))
+                                .color(palette.text_primary),
+                        );
+                        if !compact {
+                            glass_ui::vdivider(ui, palette, 14.0);
                             ui.label(
-                                RichText::new(crate::i18n::tr("专注飞行", "Focus Flight"))
-                                    .font(kai(19.0))
-                                    .color(palette.text_primary),
+                                RichText::new("Y E J I A N    A I R")
+                                    .size(10.0)
+                                    .color(palette.text_secondary),
                             );
-                            ui.label(
-                                RichText::new(crate::i18n::tr(
-                                    "YEJIAN AIRLINES · 把每一段阅读化作一次静心航程",
-                                    "YEJIAN AIRLINES · Turn each reading session into a quiet flight",
-                                ))
-                                .size(10.5)
-                                .color(palette.text_muted),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if glass_ui::close_button(
                                 ui,
-                                crate::i18n::tr("关闭专注飞行 (Esc)", "Close Focus Flight (Esc)"),
+                                tr("关闭专注飞行 (Esc)", "Close Focus Flight (Esc)"),
                                 palette,
                             )
                             .clicked()
                             {
                                 open_flag = false;
                             }
+                            if !compact {
+                                let status = if ctrl.log.sound.level() > 0.0 {
+                                    tr("声音已开启", "Sound on")
+                                } else {
+                                    tr("静音", "Silent")
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(status)
+                                                .color(palette.text_secondary)
+                                                .size(12.0),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    ctrl.tab = FlightModalTab::Sound;
+                                }
+                            }
                         });
                     });
-
-                    ui.add_space(10.0);
-
-                    // Segmented tabs: Flight / Passport / Log
+                    ui.add_space(5.0);
                     let summary = ctrl.log.summary();
                     let flight_badge = ctrl
                         .active
@@ -449,29 +473,46 @@ pub fn show_focus_flight_modal(
                         .map(|f| format_mm_ss(f.remaining_secs()));
                     let passport_badge = format!("{}/{}", summary.unique_cities, AIRPORTS.len());
                     let log_badge = ctrl.log.records.len().to_string();
-
-                    let tab_flight_label = if ctrl.is_flying() {
-                        crate::i18n::tr("航行中", "In Flight")
+                    let title = if ctrl.landed.is_some() {
+                        tr("抵达", "Arrival")
+                    } else if ctrl.is_flying() {
+                        tr("航行中", "In flight")
                     } else {
-                        crate::i18n::tr("值机与登机牌", "Boarding")
+                        tr("值机", "Boarding")
                     };
-                    let segs = [
-                        {
-                            let mut s = glass_ui::Seg::text(tab_flight_label);
-                            if let Some(ref b) = flight_badge {
-                                s = s.badge(b.as_str());
-                            }
-                            s
-                        },
-                        glass_ui::Seg::text(crate::i18n::tr("飞行护照", "Passport"))
-                            .badge(passport_badge.as_str()),
-                        glass_ui::Seg::text(crate::i18n::tr("航程日志", "Flight Log"))
-                            .badge(log_badge.as_str()),
-                    ];
+                    let segs = if compact {
+                        [
+                            glass_ui::Seg::text(title),
+                            glass_ui::Seg::text(tr("护照", "Passport")),
+                            glass_ui::Seg::text(tr("日志", "Log")),
+                            glass_ui::Seg::text(tr("声音", "Audio")),
+                        ]
+                    } else {
+                        let mut flight = glass_ui::Seg::icon(IconKind::Airplane, title);
+                        if let Some(ref b) = flight_badge {
+                            flight = flight.badge(b);
+                        }
+                        [
+                            flight,
+                            glass_ui::Seg::icon(IconKind::DualPage, tr("飞行护照", "Passport"))
+                                .badge(&passport_badge),
+                            glass_ui::Seg::icon(IconKind::Outline, tr("航程日志", "Flight log"))
+                                .badge(&log_badge),
+                            glass_ui::Seg::icon(
+                                if ctrl.log.sound.level() > 0.0 {
+                                    IconKind::Sound
+                                } else {
+                                    IconKind::Muted
+                                },
+                                tr("声音", "Sound"),
+                            ),
+                        ]
+                    };
                     let current_tab = match ctrl.tab {
                         FlightModalTab::Flight => 0,
                         FlightModalTab::Passport => 1,
                         FlightModalTab::Log => 2,
+                        FlightModalTab::Sound => 3,
                     };
                     if let Some(i) = glass_ui::segmented(
                         ui,
@@ -479,20 +520,26 @@ pub fn show_focus_flight_modal(
                         &segs,
                         current_tab,
                         palette,
-                        32.0,
+                        35.0,
                         true,
                     ) {
                         ctrl.tab = match i {
                             0 => FlightModalTab::Flight,
                             1 => FlightModalTab::Passport,
-                            _ => FlightModalTab::Log,
+                            2 => FlightModalTab::Log,
+                            _ => FlightModalTab::Sound,
                         };
                     }
 
-                    ui.add_space(12.0);
+                    ui.add_space(6.0);
 
                     egui::ScrollArea::vertical()
-                        .id_salt("yejian_flight_modal_scroll")
+                        .id_salt((
+                            "yejian_flight_modal_scroll",
+                            ctrl.tab as u8,
+                            ctrl.is_flying(),
+                            ctrl.landed.is_some(),
+                        ))
                         .min_scrolled_height(target_body_h)
                         .max_height(target_body_h)
                         .auto_shrink([false, true])
@@ -503,15 +550,18 @@ pub fn show_focus_flight_modal(
                             FlightModalTab::Passport => {
                                 show_passport_tab(ui, ctrl, &summary, palette);
                             }
+                            FlightModalTab::Sound => {
+                                listening::panel(ui, ctrl, palette, &mut actions)
+                            }
                             FlightModalTab::Log => {
                                 show_log_tab(ui, ctrl, palette, &mut actions);
                             }
                         });
 
                     if show_boarding_footer {
-                        ui.add_space(10.0);
+                        ui.add_space(4.0);
                         glass_ui::hdivider(ui, palette);
-                        ui.add_space(8.0);
+                        ui.add_space(3.0);
                         show_boarding_takeoff_bar(ui, ctrl, doc, palette, &mut actions);
                     }
                 },
@@ -533,7 +583,7 @@ pub fn show_flight_mini_hud(
     ctx: &egui::Context,
     ctrl: &mut FocusFlightController,
     viewport_rect: Rect,
-    bottom_offset_extra: f32,
+    with_timer: bool,
     palette: &YejianPalette,
 ) {
     if ctrl.open {
@@ -552,142 +602,180 @@ pub fn show_flight_mini_hud(
     let dest_code = if flight.mystery { "???" } else { to.iata };
 
     let mut reopen = false;
-    egui::Area::new(egui::Id::unique("yejian_focus_flight_mini_hud"))
-        .anchor(
-            Align2::LEFT_BOTTOM,
-            vec2(
-                viewport_rect.left() - screen.left() + 18.0,
-                viewport_rect.bottom() - screen.bottom() - 22.0 - bottom_offset_extra,
-            ),
-        )
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            floating_glass(ui, palette, 22.0, Margin::symmetric(14, 11), |ui| {
-                ui.set_width(244.0);
-
-                // Top header: route + flight number + expand button
+    // Use the opposite corner from the Pomodoro card. Separate area ids preserve a
+    // dragged position in both layouts. Keep the navigation pill reachable at small widths.
+    let pad = if viewport_rect.width() < 1110.0 {
+        86.0
+    } else {
+        20.0
+    };
+    let pivot = if with_timer {
+        Align2::RIGHT_BOTTOM
+    } else {
+        Align2::LEFT_BOTTOM
+    };
+    let x = if with_timer {
+        viewport_rect.right() - 16.0
+    } else {
+        viewport_rect.left() + 16.0
+    };
+    egui::Area::new(egui::Id::unique((
+        "yejian_focus_flight_mini_hud",
+        with_timer,
+    )))
+    .pivot(pivot)
+    .default_pos(pos2(x, viewport_rect.bottom() - pad))
+    .default_size(vec2(272.0, 130.0))
+    .movable(true)
+    .constrain_to(screen)
+    .order(egui::Order::Foreground)
+    .show(ctx, |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        if ctrl.mini_collapsed {
+            floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
                 ui.horizontal(|ui| {
-                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                    paint_icon(ui.painter(), ir, IconKind::Airplane, palette.accent);
-                    let route_label = format!("{} → {}", from.iata, dest_code);
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::Airplane,
+                        tr("展开飞行卡片", "Expand flight"),
+                        true,
+                        palette,
+                        27.0,
+                    )
+                    .clicked()
+                    {
+                        ctrl.mini_collapsed = false;
+                    }
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(route_label)
-                                    .size(13.0)
-                                    .strong()
-                                    .monospace()
-                                    .color(palette.text_primary),
+                                RichText::new(format_mm_ss(rem_secs)).monospace().size(14.0),
                             )
                             .frame(false),
                         )
-                        .on_hover_text(crate::i18n::tr(
-                            "点击展开航线地图与登机牌 (G)",
-                            "Open route map & boarding pass (G)",
-                        ))
+                        .on_hover_text(tr("打开航图", "View flight"))
                         .clicked()
                     {
                         reopen = true;
                     }
-                    ui.label(
-                        RichText::new(&flight.flight_number)
-                            .size(11.0)
-                            .monospace()
-                            .color(palette.text_secondary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if glass_ui::chip(
-                            ui,
-                            None,
-                            crate::i18n::tr("航图", "Map"),
-                            false,
-                            palette,
-                            22.0,
-                        )
-                        .clicked()
-                        {
-                            reopen = true;
-                        }
-                    });
                 });
-
-                ui.add_space(5.0);
-
-                // Countdown + Pause/Resume
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format_mm_ss(rem_secs))
-                            .size(26.0)
-                            .monospace()
-                            .strong()
-                            .color(palette.text_primary),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if glass_ui::chip(
-                            ui,
-                            None,
-                            if flight.paused {
-                                crate::i18n::tr("继续", "Resume")
-                            } else {
-                                crate::i18n::tr("暂停", "Pause")
-                            },
-                            false,
-                            palette,
-                            25.0,
-                        )
-                        .clicked()
-                        {
-                            flight.paused = !flight.paused;
-                            flight.last_tick_unix =
-                                (!flight.paused).then(current_unix_secs_f64);
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-
-                // Mini curved flight track bar with tiny airplane dot
-                let (track_rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
-                let p = ui.painter();
-                let y = track_rect.center().y;
-                let x0 = track_rect.left() + 4.0;
-                let x1 = track_rect.right() - 4.0;
-                let cur_x = x0 + (x1 - x0) * (progress as f32);
-                p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(2.0, palette.track));
-                p.line_segment(
-                    [pos2(x0, y), pos2(cur_x, y)],
-                    Stroke::new(2.4, palette.accent),
-                );
-                p.circle_filled(pos2(x0, y), 2.5, palette.accent);
-                p.circle_filled(pos2(x1, y), 2.5, palette.text_muted);
-                paint_rotated_plane(p, pos2(cur_x, y), 0.0, 5.5, palette.accent);
-
-                ui.add_space(4.0);
-                let stage_str = if crate::i18n::is_en() {
-                    telemetry.stage.label_en()
-                } else {
-                    telemetry.stage.label_zh()
-                };
-                let alt_str = if telemetry.flight_level > 0 {
-                    format!("FL{:03}", telemetry.flight_level)
-                } else {
-                    "GND".to_string()
-                };
-                let pages_n = flight.visited_pages.len();
-                ui.label(
-                    RichText::new(crate::trf!(
-                        "{stage_str} · {alt_str} · 座位 {} · 已读 {pages_n} 页",
-                        "{stage_str} · {alt_str} · Seat {} · {pages_n} pg",
-                        flight.seat
-                    ))
-                    .size(10.5)
-                    .color(palette.text_secondary),
-                );
             });
+            return;
+        }
+        floating_glass(ui, palette, 20.0, Margin::symmetric(14, 11), |ui| {
+            ui.set_width(244.0);
+            ui.spacing_mut().item_spacing = vec2(5.0, 3.0);
+            // Top header: route + flight number + expand button
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                paint_icon(ui.painter(), ir, IconKind::Airplane, palette.accent);
+                let route_label = format!("{} → {}", from.iata, dest_code);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(route_label)
+                                .size(13.0)
+                                .strong()
+                                .monospace()
+                                .color(palette.text_primary),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text(crate::i18n::tr(
+                        "点击展开航线地图与登机牌 (G)",
+                        "Open route map & boarding pass (G)",
+                    ))
+                    .clicked()
+                {
+                    reopen = true;
+                }
+                ui.label(
+                    RichText::new(&flight.flight_number)
+                        .size(11.0)
+                        .monospace()
+                        .color(palette.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::Minus,
+                        tr("只显示倒计时", "Show countdown only"),
+                        false,
+                        palette,
+                        24.0,
+                    )
+                    .clicked()
+                    {
+                        ctrl.mini_collapsed = true;
+                    }
+                    if glass_ui::chip(ui, None, tr("航图", "Map"), false, palette, 23.0).clicked()
+                    {
+                        reopen = true;
+                    }
+                });
+            });
+
+            ui.add_space(3.0);
+
+            // Countdown + Pause/Resume
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format_mm_ss(rem_secs))
+                        .size(26.0)
+                        .monospace()
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if glass_ui::chip(
+                        ui,
+                        None,
+                        if flight.paused {
+                            crate::i18n::tr("继续", "Resume")
+                        } else {
+                            crate::i18n::tr("暂停", "Pause")
+                        },
+                        false,
+                        palette,
+                        25.0,
+                    )
+                    .clicked()
+                    {
+                        flight.paused = !flight.paused;
+                        flight.last_tick_unix = (!flight.paused).then(current_unix_secs_f64);
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
+
+            flight_track(ui, progress, palette);
+
+            let stage_str = if crate::i18n::is_en() {
+                telemetry.stage.label_en()
+            } else {
+                telemetry.stage.label_zh()
+            };
+            let alt_str = if telemetry.flight_level > 0 {
+                format!("FL{:03}", telemetry.flight_level)
+            } else {
+                "GND".to_string()
+            };
+            let pages_n = flight.visited_pages.len();
+            ui.label(
+                RichText::new(crate::trf!(
+                    "{stage_str} · {alt_str} · 座位 {} · 已读 {pages_n} 页",
+                    "{stage_str} · {alt_str} · Seat {} · {pages_n} pg",
+                    flight.seat
+                ))
+                .size(10.5)
+                .color(palette.text_secondary),
+            );
         });
+    });
 
     if reopen {
+        ctrl.window_view = false;
         ctrl.tab = FlightModalTab::Flight;
         ctrl.open = true;
     }
@@ -726,12 +814,69 @@ fn show_boarding_view(
     let to = ctrl.to_airport();
     let distance_km = great_circle_distance_km(from, to);
 
-    // 1. Interactive World Route Map
-    let map_h = if ui.available_width() >= 540.0 {
-        126.0
+    let seq = ctrl.log.records.len() as u32 + 1;
+    let preview_num = generate_flight_number(from.iata, to.iata, seq);
+    if paint_boarding_pass(
+        ui,
+        BoardingPassSpec {
+            flight_number: &preview_num,
+            from,
+            to,
+            mystery: ctrl.mystery_mode,
+            seat: &ctrl.seat,
+            cabin: cabin_for_seat(&ctrl.seat),
+            tag: ctrl.tag,
+            duration_mins: ctrl.duration_mins,
+            distance_km,
+            doc_title: doc.doc_title.as_deref(),
+        },
+        palette,
+    ) {
+        ctrl.seats_open = !ctrl.seats_open;
+    }
+    ui.add_space(8.0);
+    if ui.available_width() >= 675.0 {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.columns(2, |cols| {
+            show_route_and_duration_controls(&mut cols[0], ctrl, distance_km, palette, actions);
+            show_chart_or_seats(&mut cols[1], ctrl, palette, actions);
+        });
     } else {
-        120.0
-    };
+        show_route_and_duration_controls(ui, ctrl, distance_km, palette, actions);
+        ui.add_space(6.0);
+        show_chart_or_seats(ui, ctrl, palette, actions);
+    }
+}
+
+fn show_chart_or_seats(
+    ui: &mut Ui,
+    ctrl: &mut FocusFlightController,
+    palette: &YejianPalette,
+    actions: &mut Vec<FlightUiAction>,
+) {
+    let seat_label = crate::trf!("选座  {}", "Seat  {}", ctrl.seat);
+    if let Some(idx) = glass_ui::segmented(
+        ui,
+        "flight_chart_or_seats",
+        &[
+            glass_ui::Seg::text(tr("航线地图", "Route map")),
+            glass_ui::Seg::text(&seat_label),
+        ],
+        usize::from(ctrl.seats_open),
+        palette,
+        32.0,
+        true,
+    ) {
+        ctrl.seats_open = idx == 1;
+    }
+    ui.add_space(2.0);
+    if ctrl.seats_open {
+        show_cabin_seat_picker(ui, ctrl, palette, actions);
+        return;
+    }
+    let from = ctrl.from_airport();
+    let to = ctrl.to_airport();
+    let map_h = (ui.available_width() * 0.67).clamp(175.0, 249.0);
     let map_click = paint_world_map(
         ui,
         map_h,
@@ -762,52 +907,13 @@ fn show_boarding_view(
     ui.add_space(2.0);
     ui.label(
         RichText::new(crate::i18n::tr(
-            "点击地图上的城市设为目的地 · 右键设为出发地",
-            "Click any city on the map for destination · Right-click for departure",
+            "点击机场选目的地 · 右键或 Shift 点击选出发地",
+            "Click for arrival  ·  Shift-click or right-click for departure",
         ))
-        .size(10.0)
+        .size(11.5)
         .color(palette.text_muted),
     );
     ui.add_space(5.0);
-
-    // 2. Two-column check-in controls (Route + Duration + Tag | Cabin Seat Map)
-    let wide = ui.available_width() >= 540.0;
-    if wide {
-        ui.columns(2, |cols| {
-            cols[0].set_min_width(310.0);
-            show_route_and_duration_controls(&mut cols[0], ctrl, distance_km, palette, actions);
-            show_cabin_seat_picker(&mut cols[1], ctrl, palette, actions);
-        });
-    } else {
-        show_route_and_duration_controls(ui, ctrl, distance_km, palette, actions);
-        ui.add_space(6.0);
-        show_cabin_seat_picker(ui, ctrl, palette, actions);
-    }
-
-    ui.add_space(7.0);
-
-    // 3. Perforated Boarding Pass Preview (Takeoff CTA bar is pinned outside ScrollArea)
-    let from = ctrl.from_airport();
-    let to = ctrl.to_airport();
-    let distance_km = great_circle_distance_km(from, to);
-    let seq = ctrl.log.records.len() as u32 + 1;
-    let preview_num = generate_flight_number(from.iata, to.iata, seq);
-    paint_boarding_pass(
-        ui,
-        BoardingPassSpec {
-            flight_number: &preview_num,
-            from,
-            to,
-            mystery: ctrl.mystery_mode,
-            seat: &ctrl.seat,
-            cabin: cabin_for_seat(&ctrl.seat),
-            tag: ctrl.tag,
-            duration_mins: ctrl.duration_mins,
-            distance_km,
-            doc_title: doc.doc_title.as_deref(),
-        },
-        palette,
-    );
 }
 
 fn show_boarding_takeoff_bar(
@@ -817,16 +923,18 @@ fn show_boarding_takeoff_bar(
     palette: &YejianPalette,
     actions: &mut Vec<FlightUiAction>,
 ) {
+    let compact = ui.available_width() < 390.0;
     ui.horizontal(|ui| {
         if glass_ui::switch(ui, &mut ctrl.auto_hide_on_takeoff, palette).changed() {
             ctrl.sync_prefs_to_log();
             actions.push(FlightUiAction::PersistLog);
         }
         ui.label(
-            RichText::new(crate::i18n::tr(
-                "起飞后收起面板，专注阅读",
-                "Minimize panel on takeoff",
-            ))
+            RichText::new(if compact {
+                tr("自动收起", "Minimize")
+            } else {
+                tr("起飞后收起面板，专注阅读", "Minimize on takeoff")
+            })
             .size(11.5)
             .color(palette.text_secondary),
         );
@@ -834,7 +942,11 @@ fn show_boarding_takeoff_bar(
             if glass_ui::chip(
                 ui,
                 Some(IconKind::Airplane),
-                crate::i18n::tr("登机起飞", "Board & Take Off"),
+                if compact {
+                    tr("起飞", "Fly")
+                } else {
+                    tr("登机起飞", "Board & Take Off")
+                },
                 true,
                 palette,
                 34.0,
@@ -875,7 +987,7 @@ fn show_route_and_duration_controls(
     let section_w = (ui.available_width() - 22.0).max(200.0);
     glass_ui::section(ui, palette, Margin::same(10), |ui| {
         ui.set_width(section_w);
-        ui.set_min_height(206.0);
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
         ui.label(
             RichText::new(crate::i18n::tr("航线与专注时长", "Route & Focus Duration"))
                 .size(12.5)
@@ -885,6 +997,7 @@ fn show_route_and_duration_controls(
         ui.add_space(4.0);
 
         // Departure & Arrival pickers
+        let city_width = ((section_w - 48.0) / 2.0).max(74.0);
         let mut route_changed = false;
         ui.horizontal(|ui| {
             let from = ctrl.from_airport();
@@ -898,7 +1011,8 @@ fn show_route_and_duration_controls(
                 }
             );
             egui::ComboBox::from_id_salt("yejian_flight_from")
-                .width(114.0)
+                .width(city_width)
+                .truncate()
                 .selected_text(from_text)
                 .show_ui(ui, |ui| {
                     for a in AIRPORTS {
@@ -931,7 +1045,7 @@ fn show_route_and_duration_controls(
 
             if ctrl.mystery_mode {
                 ui.label(
-                    RichText::new(crate::i18n::tr("??? 盲盒目的地", "??? Mystery"))
+                    RichText::new(crate::i18n::tr("??? 盲盒", "??? Mystery"))
                         .size(12.0)
                         .strong()
                         .color(palette.accent_warm),
@@ -948,7 +1062,8 @@ fn show_route_and_duration_controls(
                     }
                 );
                 egui::ComboBox::from_id_salt("yejian_flight_to")
-                    .width(114.0)
+                    .width(city_width)
+                    .truncate()
                     .selected_text(to_text)
                     .show_ui(ui, |ui| {
                         for a in AIRPORTS {
@@ -998,7 +1113,7 @@ fn show_route_and_duration_controls(
             if glass_ui::chip(
                 ui,
                 None,
-                crate::i18n::tr("盲盒航线 ???", "Mystery ???"),
+                crate::i18n::tr("盲盒航线", "Mystery"),
                 ctrl.mystery_mode,
                 palette,
                 24.0,
@@ -1139,13 +1254,13 @@ fn show_cabin_seat_picker(
     let section_w = (ui.available_width() - 22.0).max(200.0);
     glass_ui::section(ui, palette, Margin::same(10), |ui| {
         ui.set_width(section_w);
-        ui.set_min_height(206.0);
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
         let cabin = cabin_for_seat(&ctrl.seat);
         let seat_meta = find_seat(&ctrl.seat);
         let pos_lbl = if seat_meta.is_some_and(|s| s.is_window) {
             crate::i18n::tr("靠窗", "Window")
         } else {
-            crate::i18n::tr("过道/中座", "Aisle")
+            crate::i18n::tr("过道 / 中座", "Aisle / middle")
         };
         let cabin_lbl = if crate::i18n::is_en() {
             cabin.label_en()
@@ -1179,37 +1294,75 @@ fn show_cabin_seat_picker(
         ui.add_space(4.0);
 
         // Stylized interactive aircraft fuselage cabin chart
-        let fuselage_w = ui.available_width().clamp(200.0, 290.0);
-        let fuselage_h = 166.0;
+        let fuselage_w = ui.available_width().max(194.0);
+        let fuselage_h = 211.0;
         let (rect, _) = ui.allocate_exact_size(vec2(fuselage_w, fuselage_h), Sense::hover());
 
-        // Cabin hull outline
-        let hull_fill = if palette.is_dark {
-            Color32::from_rgba_unmultiplied(18, 22, 32, 160)
-        } else {
-            Color32::from_rgba_unmultiplied(244, 246, 250, 210)
+        // Place seats inside a cabin cutaway with swept wings and cockpit glazing.
+        let brush = ui.painter_at(rect);
+        let hull_w = rect.width().min(219.0);
+        let cabin_rect = Rect::from_center_size(rect.center(), vec2(hull_w, rect.height()));
+        let nose = CornerRadius {
+            nw: 68,
+            ne: 68,
+            sw: 24,
+            se: 24,
         };
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(22), hull_fill);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(22),
+        let hull_fill = if palette.is_dark {
+            Color32::from_rgb(23, 40, 49)
+        } else {
+            Color32::from_rgb(233, 241, 241)
+        };
+        for side in [-1.0, 1.0] {
+            let point = |x: f32, y: f32| pos2(rect.center().x + x * side, rect.top() + y);
+            let span = rect.width() * 0.49;
+            if span > 122.0 {
+                brush.add(egui::Shape::convex_polygon(
+                    vec![
+                        point(97.0, 76.0),
+                        point(span, 127.0),
+                        point(span - 2.0, 142.0),
+                        point(97.0, 124.0),
+                    ],
+                    palette.accent.gamma_multiply(0.12),
+                    Stroke::new(1.0, palette.border_subtle),
+                ));
+                brush.line_segment(
+                    [point(107.0, 115.0), point(span - 6.0, 134.0)],
+                    Stroke::new(1.0, palette.border_subtle),
+                );
+                brush.rect_filled(
+                    Rect::from_center_size(point((span + 108.0) * 0.5, 100.0), vec2(14.0, 33.0)),
+                    5.0,
+                    palette.track,
+                );
+            }
+        }
+        brush.rect_filled(cabin_rect, nose, hull_fill);
+        brush.rect_stroke(
+            cabin_rect,
+            nose,
             Stroke::new(1.0, palette.border_subtle),
             StrokeKind::Inside,
         );
-
-        // Subtle cabin nose arc & wing hints
-        let nose_y = rect.top() + 11.0;
-        ui.painter().text(
-            pos2(rect.center().x, nose_y),
-            Align2::CENTER_CENTER,
-            crate::i18n::tr("机头 · COCKPIT", "NOSE · COCKPIT"),
-            FontId::monospace(8.5),
-            palette.text_muted,
-        );
-
-        let rows_top = rect.top() + 21.0;
-        let row_h = 17.5;
+        for side in [-1.0, 1.0] {
+            let point = |x: f32, y: f32| pos2(rect.center().x + x * side, rect.top() + y);
+            for (x0, x1, y0, y1) in [(2.0, 20.0, 7.5, 9.0), (22.0, 38.0, 9.5, 14.0)] {
+                brush.add(egui::Shape::convex_polygon(
+                    vec![
+                        point(x0, y0),
+                        point(x1, y1),
+                        point(x1 - 3.0, y1 + 5.0),
+                        point(x0, y0 + 6.0),
+                    ],
+                    palette.text_secondary,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        let rect = cabin_rect;
+        let rows_top = rect.top() + 25.0;
+        let row_h = 22.5;
         let mut newly_picked: Option<&'static str> = None;
 
         for row in 1u8..=8 {
@@ -1222,30 +1375,38 @@ fn show_cabin_seat_picker(
 
             // Row number in the center aisle
             ui.painter().text(
-                pos2(rect.center().x, y + 7.0),
+                pos2(rect.center().x, y + 9.0),
                 Align2::CENTER_CENTER,
                 format!("{row}"),
                 FontId::monospace(9.0),
                 palette.text_muted,
             );
 
-            // Tiny window ticks along fuselage left & right walls
+            // Window markers follow the curve at the nose.
+            let inset = match row {
+                1 => 17.0,
+                2 => 8.0,
+                _ => 6.0,
+            };
             ui.painter().line_segment(
-                [pos2(rect.left() + 4.0, y + 3.0), pos2(rect.left() + 4.0, y + 10.5)],
+                [
+                    pos2(rect.left() + inset, y + 3.0),
+                    pos2(rect.left() + inset, y + 10.5),
+                ],
                 Stroke::new(2.0, palette.accent_warm.gamma_multiply(0.45)),
             );
             ui.painter().line_segment(
                 [
-                    pos2(rect.right() - 4.0, y + 3.0),
-                    pos2(rect.right() - 4.0, y + 10.5),
+                    pos2(rect.right() - inset, y + 3.0),
+                    pos2(rect.right() - inset, y + 10.5),
                 ],
                 Stroke::new(2.0, palette.accent_warm.gamma_multiply(0.45)),
             );
 
             let (seat_w, seat_h) = match row_cabin {
-                CabinClass::First => (36.0, 14.0),
-                CabinClass::Business => (26.0, 14.0),
-                CabinClass::Economy => (20.0, 13.5),
+                CabinClass::First => (43.0, 19.0),
+                CabinClass::Business => (32.0, 19.0),
+                CabinClass::Economy => (23.0, 18.0),
             };
             let aisle_half = match row_cabin {
                 CabinClass::First => 22.0,
@@ -1310,14 +1471,18 @@ fn paint_seat_cell(
 ) -> bool {
     let id = ui.make_persistent_id(("yejian_seat", seat.code));
     let resp = ui.interact(rect, id, Sense::click());
-    let hovered = resp.hovered();
+    let hovered = resp.hovered() || resp.has_focus();
     let fill = if selected {
         palette.accent
     } else if hovered {
         palette.card_active
     } else {
         match seat.cabin {
-            CabinClass::First => palette.accent_warm.gamma_multiply(if palette.is_dark { 0.28 } else { 0.22 }),
+            CabinClass::First => {
+                palette
+                    .accent_warm
+                    .gamma_multiply(if palette.is_dark { 0.28 } else { 0.22 })
+            }
             CabinClass::Business => palette.card_hover,
             CabinClass::Economy => palette.card_bg,
         }
@@ -1343,8 +1508,15 @@ fn paint_seat_cell(
         ),
         StrokeKind::Inside,
     );
+    ui.painter().line_segment(
+        [
+            rect.left_bottom() + vec2(4.0, -2.0),
+            rect.right_bottom() - vec2(4.0, 2.0),
+        ],
+        Stroke::new(1.4, fg.gamma_multiply(0.32)),
+    );
     ui.painter().text(
-        rect.center(),
+        rect.center() - vec2(0.0, 1.0),
         Align2::CENTER_CENTER,
         seat.code,
         FontId::monospace(9.5),
@@ -1364,9 +1536,12 @@ fn paint_seat_cell(
         if seat.is_window {
             crate::i18n::tr("靠窗", "Window")
         } else {
-            crate::i18n::tr("过道/中座", "Aisle")
+            crate::i18n::tr("过道 / 中座", "Aisle / middle")
         }
     );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &tip)
+    });
     resp.on_hover_text(tip).clicked()
 }
 
@@ -1398,96 +1573,125 @@ fn show_in_flight_view(
         from.city_zh
     };
 
-    // 1. Live Animated World Route Map
-    let _ = paint_world_map(
-        ui,
-        214.0,
-        MapMode::ActiveFlight {
-            from,
-            to,
-            progress,
-            mystery: flight.mystery,
-        },
-        palette,
-    );
-
-    ui.add_space(10.0);
-
-    // 2. Live Flight Telemetry Dashboard
-    let section_w = (ui.available_width() - 28.0).max(260.0);
-    glass_ui::section(ui, palette, Margin::same(14), |ui| {
-        ui.set_width(section_w);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(
-                    RichText::new(format!("{} → {}", from.iata, dest_iata))
-                        .size(22.0)
-                        .strong()
-                        .monospace()
-                        .color(palette.text_primary),
-                );
+    // The optional window view is a local illustration. Telemetry stays live in either view.
+    let narrow = ui.available_width() < 540.0;
+    ui.horizontal(|ui| {
+        if let Some(i) = glass_ui::segmented(
+            ui,
+            "flight_view",
+            &[
+                glass_ui::Seg::text(tr("航线地图", "Route map")),
+                glass_ui::Seg::text(tr("舷窗视角", "Window view")),
+            ],
+            usize::from(ctrl.window_view),
+            palette,
+            29.0,
+            narrow,
+        ) {
+            ctrl.window_view = i == 1;
+        }
+        if !narrow {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{from_city} → {dest_city} · {} · {} {}",
+                        "{}   /   {} {}   /   {:.0}%",
                         flight.flight_number,
-                        crate::i18n::tr("座位", "Seat"),
-                        flight.seat
+                        tr("座位", "SEAT"),
+                        flight.seat,
+                        progress * 100.0
                     ))
-                    .size(11.5)
+                    .monospace()
+                    .size(12.0)
                     .color(palette.text_secondary),
                 );
             });
+        }
+    });
+    let h = (ui.available_width() * 0.36).clamp(163.0, 288.0);
+    if ctrl.window_view {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let scene = if palette.is_dark {
+            Panorama::WindowNight
+        } else {
+            Panorama::WindowDay
+        };
+        scene.paint(ui, r, CornerRadius::same(14), Color32::WHITE);
+    } else {
+        let _ = paint_world_map(
+            ui,
+            h,
+            MapMode::ActiveFlight {
+                from,
+                to,
+                progress,
+                mystery: flight.mystery,
+            },
+            palette,
+        );
+    }
+    ui.add_space(5.0);
+
+    // 2. Live Flight Telemetry Dashboard
+    let section_w = (ui.available_width() - 28.0).max(200.0);
+    glass_ui::section(ui, palette, Margin::same(14), |ui| {
+        ui.set_width(section_w);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} → {}", from.iata, dest_iata))
+                    .size(if narrow { 17.0 } else { 23.0 })
+                    .monospace()
+                    .strong()
+                    .color(palette.text_primary),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(
-                        RichText::new(format_mm_ss(rem_secs))
-                            .size(28.0)
-                            .strong()
-                            .monospace()
-                            .color(palette.text_primary),
-                    );
-                    let stage_lbl = if crate::i18n::is_en() {
-                        telemetry.stage.label_en()
-                    } else {
-                        telemetry.stage.label_zh()
-                    };
-                    let paused_suffix = if flight.paused {
-                        crate::i18n::tr(" · 已暂停", " · Paused")
-                    } else {
-                        ""
-                    };
-                    ui.label(
-                        RichText::new(format!("{stage_lbl}{paused_suffix}"))
-                            .size(11.0)
-                            .color(if flight.paused {
-                                palette.accent_warm
-                            } else {
-                                palette.accent
-                            }),
-                    );
-                });
+                ui.label(
+                    RichText::new(format_mm_ss(rem_secs))
+                        .size(if narrow { 20.0 } else { 28.0 })
+                        .monospace()
+                        .strong()
+                        .color(palette.text_primary),
+                );
             });
         });
-
-        ui.add_space(8.0);
-        // Progress bar
-        let (bar_rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
-        ui.painter()
-            .rect_filled(bar_rect, CornerRadius::same(4), palette.track);
-        let fill_w = (bar_rect.width() * progress as f32).max(8.0);
-        ui.painter().rect_filled(
-            Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())),
-            CornerRadius::same(4),
-            palette.accent,
-        );
-
-        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            let stage = if crate::i18n::is_en() {
+                telemetry.stage.label_en()
+            } else {
+                telemetry.stage.label_zh()
+            };
+            ui.label(
+                RichText::new(format!("{from_city} → {dest_city}"))
+                    .size(12.5)
+                    .color(palette.text_secondary),
+            );
+            if narrow {
+                ui.label(
+                    RichText::new(format!("{}  ·  {}", flight.flight_number, flight.seat))
+                        .size(12.0)
+                        .color(palette.text_secondary),
+                );
+            }
+            let status = if flight.paused {
+                format!("{stage}  ·  {}", tr("已暂停", "Paused"))
+            } else {
+                stage.to_string()
+            };
+            let color = if flight.paused {
+                palette.accent_warm
+            } else {
+                palette.accent
+            };
+            ui.label(RichText::new(status).size(12.5).color(color));
+        });
+        ui.add_space(6.0);
+        flight_track(ui, progress, palette);
+        ui.add_space(6.0);
         // 4 telemetry KPIs
         let alt_text = if telemetry.flight_level > 0 {
-            format!("{} m (FL{:03})", telemetry.altitude_m, telemetry.flight_level)
+            format!(
+                "{} m (FL{:03})",
+                telemetry.altitude_m, telemetry.flight_level
+            )
         } else {
             "0 m".to_string()
         };
@@ -1497,46 +1701,30 @@ fn show_in_flight_view(
         } else {
             format!("{:.0} / {:.0} km", telemetry.flown_km, flight.distance_km)
         };
-        let pages_text = crate::trf!(
-            "{} 页",
-            "{} pages",
-            flight.visited_pages.len()
-        );
+        let pages_text = crate::trf!("{} 页", "{} pages", flight.visited_pages.len());
 
-        ui.columns(4, |cols| {
-            metric_tile(
-                &mut cols[0],
-                crate::i18n::tr("巡航高度", "Altitude"),
-                &alt_text,
-                palette,
-            );
-            metric_tile(
-                &mut cols[1],
-                crate::i18n::tr("当前地速", "Speed"),
-                &speed_text,
-                palette,
-            );
-            metric_tile(
-                &mut cols[2],
-                crate::i18n::tr("已飞里程", "Distance"),
-                &dist_text,
-                palette,
-            );
-            metric_tile(
-                &mut cols[3],
-                crate::i18n::tr("本航程阅读", "Pages"),
-                &pages_text,
-                palette,
-            );
-        });
+        metrics(
+            ui,
+            &[
+                (tr("飞行高度", "Altitude"), alt_text),
+                (tr("当前地速", "Speed"), speed_text),
+                (tr("已飞里程", "Distance"), dist_text),
+                (tr("本航程阅读", "Pages"), pages_text),
+            ],
+            palette,
+        );
 
         if let Some(title) = &flight.doc_title {
             ui.add_space(8.0);
-            ui.label(
-                RichText::new(crate::trf!("携卷同行：{title}", "Reading: {title}"))
-                    .size(11.0)
-                    .color(palette.text_muted),
-            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(crate::trf!("携卷同行  ·  {title}", "Reading  ·  {title}"))
+                        .size(12.0)
+                        .color(palette.text_muted),
+                )
+                .truncate(),
+            )
+            .on_hover_text(title);
         }
     });
 
@@ -1567,7 +1755,7 @@ fn show_in_flight_view(
                 .color(palette.accent_warm),
             );
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if glass_ui::button(
                     ui,
                     crate::i18n::tr("继续飞行", "Keep Flying"),
@@ -1588,20 +1776,15 @@ fn show_in_flight_view(
                 {
                     confirm_divert = true;
                 }
-                if glass_ui::button(
-                    ui,
-                    crate::i18n::tr("直接取消", "Discard"),
-                    false,
-                    palette,
-                )
-                .clicked()
+                if glass_ui::button(ui, crate::i18n::tr("直接取消", "Discard"), false, palette)
+                    .clicked()
                 {
                     confirm_discard = true;
                 }
             });
         });
     } else {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if glass_ui::button(
                 ui,
                 if paused {
@@ -1628,14 +1811,9 @@ fn show_in_flight_view(
                 hide_modal = true;
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if glass_ui::button(
-                    ui,
-                    crate::i18n::tr("提前结束", "End Early"),
-                    false,
-                    palette,
-                )
-                .clicked()
+            ui.scope(|ui| {
+                if glass_ui::button(ui, crate::i18n::tr("提前结束", "End Early"), false, palette)
+                    .clicked()
                 {
                     ask_abort = true;
                 }
@@ -1670,11 +1848,7 @@ fn show_in_flight_view(
     }
 }
 
-fn show_landed_celebration(
-    ui: &mut Ui,
-    ctrl: &mut FocusFlightController,
-    palette: &YejianPalette,
-) {
+fn show_landed_celebration(ui: &mut Ui, ctrl: &mut FocusFlightController, palette: &YejianPalette) {
     let Some(landed) = ctrl.landed.clone() else {
         return;
     };
@@ -1791,7 +1965,7 @@ fn show_landed_celebration(
             });
 
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add_space(((ui.available_width() - 280.0) * 0.5).max(0.0));
                 if glass_ui::button(
                     ui,
@@ -1830,7 +2004,7 @@ fn show_passport_tab(
     palette: &YejianPalette,
 ) {
     // 1. Frequent-flyer tier card
-    let section_w = (ui.available_width() - 28.0).max(260.0);
+    let section_w = (ui.available_width() - 28.0).max(200.0);
     glass_ui::section(ui, palette, Margin::same(14), |ui| {
         ui.set_width(section_w);
         let tier_lbl = if crate::i18n::is_en() {
@@ -1858,8 +2032,10 @@ fn show_passport_tab(
                         "{:.0} km to next tier",
                         (next - summary.total_distance_km).max(0.0)
                     ),
-                    None => crate::i18n::tr("已达最高星海领航员等级", "Highest Celestial tier reached")
-                        .to_string(),
+                    None => {
+                        crate::i18n::tr("已达最高星海领航员等级", "Highest Celestial tier reached")
+                            .to_string()
+                    }
                 };
                 ui.label(RichText::new(next_str).size(11.0).color(palette.text_muted));
             });
@@ -1870,39 +2046,35 @@ fn show_passport_tab(
         ui.painter()
             .rect_filled(bar, CornerRadius::same(3), palette.track);
         ui.painter().rect_filled(
-            Rect::from_min_size(bar.min, vec2(bar.width() * summary.tier_progress, bar.height())),
+            Rect::from_min_size(
+                bar.min,
+                vec2(bar.width() * summary.tier_progress, bar.height()),
+            ),
             CornerRadius::same(3),
             palette.accent_warm,
         );
 
         ui.add_space(10.0);
         let hours = summary.total_focus_secs as f64 / 3600.0;
-        ui.columns(4, |cols| {
-            metric_tile(
-                &mut cols[0],
-                crate::i18n::tr("累计里程", "Total Miles"),
-                &format!("{:.0} km", summary.total_distance_km),
-                palette,
-            );
-            metric_tile(
-                &mut cols[1],
-                crate::i18n::tr("专注时长", "Focus Hours"),
-                &format!("{hours:.1} h"),
-                palette,
-            );
-            metric_tile(
-                &mut cols[2],
-                crate::i18n::tr("安全降落", "Landings"),
-                &format!("{}", summary.completed_flights),
-                palette,
-            );
-            metric_tile(
-                &mut cols[3],
-                crate::i18n::tr("解锁城市", "Cities"),
-                &format!("{} / {}", summary.unique_cities, AIRPORTS.len()),
-                palette,
-            );
-        });
+        metrics(
+            ui,
+            &[
+                (
+                    tr("累计里程", "Distance"),
+                    format!("{:.0} km", summary.total_distance_km),
+                ),
+                (tr("专注时长", "Focus hours"), format!("{hours:.1} h")),
+                (
+                    tr("安全降落", "Landings"),
+                    summary.completed_flights.to_string(),
+                ),
+                (
+                    tr("解锁城市", "Cities"),
+                    format!("{} / {}", summary.unique_cities, AIRPORTS.len()),
+                ),
+            ],
+            palette,
+        );
     });
 
     ui.add_space(10.0);
@@ -1910,7 +2082,7 @@ fn show_passport_tab(
     // 2. Global Footprint Map showing all completed geodesic arcs
     let _ = paint_world_map(
         ui,
-        178.0,
+        (ui.available_width() * 0.38).clamp(190.0, 290.0),
         MapMode::Footprint {
             routes: &summary.completed_routes,
             stamps: &summary.stamps,
@@ -1947,7 +2119,9 @@ fn show_passport_tab(
             });
         });
     } else {
-        let cols = (ui.available_width() / 138.0).floor().clamp(2.0, 4.0) as usize;
+        let cols = ((ui.available_width() + 10.0) / 136.0)
+            .floor()
+            .clamp(1.0, 6.0) as usize;
         for row in summary.stamps.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -2002,29 +2176,48 @@ fn show_log_tab(
     ui.add_space(8.0);
 
     if ctrl.log.records.is_empty() {
+        let (r, _) = ui.allocate_exact_size(
+            vec2(
+                ui.available_width(),
+                (ui.available_width() / 3.0).clamp(96.0, 210.0),
+            ),
+            Sense::hover(),
+        );
+        let scene = if palette.is_dark {
+            Panorama::WindowNight
+        } else {
+            Panorama::WindowDay
+        };
+        scene.paint(ui, r, CornerRadius::same(14), Color32::WHITE);
+        ui.add_space(6.0);
         glass_ui::section(ui, palette, Margin::same(18), |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(crate::i18n::tr(
-                        "暂无飞行日志。切回「值机与登机牌」起飞你的第一趟专注阅读航班吧。",
-                        "No flights logged yet. Head to Boarding to launch your first focus flight.",
+                        "还没有航程记录。结束飞行后，可以在这里回顾阅读页数、专注时长与航线。",
+                        "No flights yet. Your routes, reading time and pages read will appear here after your first trip.",
                     ))
                     .size(12.0)
                     .color(palette.text_muted),
                 );
+                ui.add_space(8.0);
+                if glass_ui::button(ui, tr("返回航班", "View flight"), true, palette).clicked() {
+                    ctrl.open_boarding();
+                }
             });
         });
         return;
     }
 
     let mut delete_id: Option<String> = None;
-    let row_w = (ui.available_width() - 24.0).max(260.0);
+    let row_w = (ui.available_width() - 24.0).max(170.0);
     for rec in ctrl.log.records.iter().rev() {
         glass_ui::section(ui, palette, Margin::symmetric(12, 9), |ui| {
             ui.set_width(row_w);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.set_width((row_w-38.0).max(140.0));
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     let from_name = find_airport(&rec.from_iata)
                         .map(|a| if crate::i18n::is_en() { a.city_en } else { a.city_zh })
                         .unwrap_or(rec.from_iata.as_str());
@@ -2037,7 +2230,7 @@ fn show_log_tab(
                     } else {
                         rec.tag.label_zh()
                     };
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(format!("{} → {}", rec.from_iata, rec.to_iata))
                                 .size(13.5)
@@ -2126,733 +2319,15 @@ struct BoardingPassSpec<'a> {
     doc_title: Option<&'a str>,
 }
 
-fn paint_boarding_pass(ui: &mut Ui, spec: BoardingPassSpec<'_>, palette: &YejianPalette) {
-    let w = ui.available_width();
-    let h = 116.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
+#[path = "flight/ticket.rs"]
+mod ticket;
+use ticket::paint_boarding_pass;
 
-    let p = ui.painter();
-    let card_bg = if palette.is_dark {
-        Color32::from_rgba_unmultiplied(30, 34, 44, 232)
-    } else {
-        Color32::from_rgba_unmultiplied(253, 250, 245, 242)
-    };
-    p.rect_filled(rect, CornerRadius::same(16), card_bg);
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(16),
-        Stroke::new(1.0, palette.border_subtle),
-        StrokeKind::Inside,
-    );
+#[path = "flight/atlas.rs"]
+mod atlas;
+use atlas::{MapMode, paint_rotated_plane, paint_world_map};
 
-    // Top vermilion airline header band
-    let header_h = 25.0;
-    let header_rect = Rect::from_min_size(rect.min, vec2(rect.width(), header_h));
-    p.rect_filled(
-        header_rect,
-        CornerRadius {
-            nw: 16,
-            ne: 16,
-            sw: 0,
-            se: 0,
-        },
-        palette.accent,
-    );
-    p.text(
-        pos2(header_rect.left() + 14.0, header_rect.center().y),
-        Align2::LEFT_CENTER,
-        crate::i18n::tr("页间航空 · 专注登机牌", "YEJIAN AIRLINES · BOARDING PASS"),
-        FontId::proportional(11.0),
-        palette.accent_fg,
-    );
-    let cabin_lbl = if crate::i18n::is_en() {
-        spec.cabin.label_en()
-    } else {
-        spec.cabin.label_zh()
-    };
-    p.text(
-        pos2(header_rect.right() - 14.0, header_rect.center().y),
-        Align2::RIGHT_CENTER,
-        format!("{} · {cabin_lbl}", spec.flight_number),
-        FontId::monospace(10.5),
-        palette.accent_fg,
-    );
-
-    // Main route section (left 74% of ticket) & barcode stub (right 26% on wide layouts)
-    let has_stub = rect.width() >= 440.0;
-    let perf_x = if has_stub {
-        rect.right() - 118.0
-    } else {
-        rect.right()
-    };
-
-    // Route IATA codes
-    let mid_y = rect.top() + header_h + 24.0;
-    let left_x = rect.left() + 18.0;
-    let right_x = perf_x - 18.0;
-    let dest_iata = if spec.mystery { "???" } else { spec.to.iata };
-    let from_city = if crate::i18n::is_en() {
-        spec.from.city_en
-    } else {
-        spec.from.city_zh
-    };
-    let to_city = if spec.mystery {
-        crate::i18n::tr("盲盒目的地", "Mystery City")
-    } else if crate::i18n::is_en() {
-        spec.to.city_en
-    } else {
-        spec.to.city_zh
-    };
-
-    p.text(
-        pos2(left_x, mid_y),
-        Align2::LEFT_CENTER,
-        spec.from.iata,
-        FontId::monospace(23.0),
-        palette.text_primary,
-    );
-    p.text(
-        pos2(left_x, mid_y + 18.0),
-        Align2::LEFT_CENTER,
-        from_city,
-        FontId::proportional(10.5),
-        palette.text_secondary,
-    );
-
-    p.text(
-        pos2(right_x, mid_y),
-        Align2::RIGHT_CENTER,
-        dest_iata,
-        FontId::monospace(23.0),
-        if spec.mystery {
-            palette.accent_warm
-        } else {
-            palette.text_primary
-        },
-    );
-    p.text(
-        pos2(right_x, mid_y + 18.0),
-        Align2::RIGHT_CENTER,
-        to_city,
-        FontId::proportional(10.5),
-        palette.text_secondary,
-    );
-
-    // Center dashed flight arc + vector airplane
-    let cx = (left_x + right_x) * 0.5;
-    let line_l = (left_x + 68.0).min(cx - 18.0);
-    let line_r = (right_x - 68.0).max(cx + 18.0);
-    if line_r > line_l + 20.0 {
-        paint_dashed_line(
-            p,
-            pos2(line_l, mid_y),
-            pos2(line_r, mid_y),
-            5.0,
-            4.0,
-            Stroke::new(1.2, palette.divider),
-        );
-        paint_rotated_plane(p, pos2(cx, mid_y), 0.0, 6.2, palette.accent);
-    }
-    let dur_dist = if spec.mystery {
-        format!("{} min · ??? km", spec.duration_mins)
-    } else {
-        format!("{} min · {:.0} km", spec.duration_mins, spec.distance_km)
-    };
-    p.text(
-        pos2(cx, mid_y + 18.0),
-        Align2::CENTER_CENTER,
-        dur_dist,
-        FontId::monospace(10.0),
-        palette.text_muted,
-    );
-
-    // Metadata footer strip inside ticket
-    let meta_y = rect.bottom() - 17.0;
-    let gate = derive_gate_code(spec.from.iata, spec.seat);
-    let tag_lbl = if crate::i18n::is_en() {
-        spec.tag.label_en()
-    } else {
-        spec.tag.label_zh()
-    };
-    let doc_short = spec
-        .doc_title
-        .map(|s| truncate_chars(s, 22))
-        .unwrap_or_else(|| crate::i18n::tr("自由阅读", "Open Reading").to_string());
-    let meta_line = crate::trf!(
-        "座位 {}   ·   登机口 {gate}   ·   任务 {tag_lbl}   ·   {doc_short}",
-        "SEAT {}   ·   GATE {gate}   ·   TAG {tag_lbl}   ·   {doc_short}",
-        spec.seat
-    );
-    p.text(
-        pos2(left_x, meta_y),
-        Align2::LEFT_CENTER,
-        meta_line,
-        FontId::proportional(10.5),
-        palette.text_secondary,
-    );
-
-    // Perforation tear line + notches + barcode stub
-    if has_stub {
-        let notch_bg = if palette.is_dark {
-            Color32::from_rgb(24, 26, 33)
-        } else {
-            Color32::from_rgb(244, 246, 250)
-        };
-        let perf_stroke = Stroke::new(
-            1.1,
-            if palette.is_dark {
-                Color32::from_rgba_unmultiplied(245, 245, 247, 56)
-            } else {
-                Color32::from_rgba_unmultiplied(29, 29, 31, 44)
-            },
-        );
-        paint_dashed_line(
-            p,
-            pos2(perf_x, rect.top() + header_h + 4.0),
-            pos2(perf_x, rect.bottom() - 6.0),
-            4.0,
-            3.5,
-            perf_stroke,
-        );
-        // Die-cut semicircles centered on the outer top and bottom ticket edges
-        p.circle_filled(pos2(perf_x, rect.top()), 5.0, notch_bg);
-        p.circle_filled(pos2(perf_x, rect.bottom()), 5.0, notch_bg);
-
-        // Stub seat highlight & stylized barcode
-        let stub_cx = (perf_x + rect.right()) * 0.5;
-        p.text(
-            pos2(stub_cx, rect.top() + header_h + 18.0),
-            Align2::CENTER_CENTER,
-            spec.seat,
-            FontId::monospace(17.5),
-            palette.accent,
-        );
-        p.text(
-            pos2(stub_cx, rect.top() + header_h + 34.0),
-            Align2::CENTER_CENTER,
-            format!("GATE {gate}"),
-            FontId::monospace(9.0),
-            palette.text_muted,
-        );
-
-        // Crisp vector barcode
-        let bc_left = perf_x + 14.0;
-        let bc_top = rect.bottom() - 36.0;
-        let bc_h = 22.0;
-        let pattern: &[f32] = &[
-            2.0, 1.0, 3.0, 1.0, 1.5, 2.5, 1.0, 2.0, 3.0, 1.0, 1.5, 2.0, 1.0, 2.5, 1.5, 3.0, 1.0,
-            2.0,
-        ];
-        let mut bx = bc_left;
-        let bar_color = palette.text_primary.gamma_multiply(0.68);
-        for (idx, &bw) in pattern.iter().enumerate() {
-            if bx + bw > rect.right() - 12.0 {
-                break;
-            }
-            if idx % 2 == 0 {
-                p.rect_filled(
-                    Rect::from_min_size(pos2(bx, bc_top), vec2(bw, bc_h)),
-                    CornerRadius::ZERO,
-                    bar_color,
-                );
-            }
-            bx += bw + 1.4;
-        }
-    }
-}
-
-// ============================================================================
-// Offline Dot-Matrix + Coastline Vector World Map
-// ============================================================================
-
-enum MapMode<'a> {
-    Preview {
-        from: &'static Airport,
-        to: &'static Airport,
-        mystery: bool,
-    },
-    ActiveFlight {
-        from: &'static Airport,
-        to: &'static Airport,
-        progress: f64,
-        mystery: bool,
-    },
-    Footprint {
-        routes: &'a [(String, String)],
-        stamps: &'a [PassportStamp],
-    },
-}
-
-/// Precomputed dot-matrix landmass coordinates `(lon_deg, lat_deg)` inside `WORLD_CONTINENTS`.
-fn land_dots() -> &'static [(f32, f32)] {
-    static DOTS: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
-    DOTS.get_or_init(|| {
-        let mut pts = Vec::with_capacity(1400);
-        let mut lat = -54.0f32;
-        while lat <= 80.0 {
-            let mut lon = -176.0f32;
-            while lon <= 178.0 {
-                if WORLD_CONTINENTS
-                    .iter()
-                    .any(|poly| point_in_polygon(lon, lat, poly))
-                {
-                    pts.push((lon, lat));
-                }
-                lon += 3.6;
-            }
-            lat += 3.4;
-        }
-        pts
-    })
-}
-
-fn point_in_polygon(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    if n < 3 {
-        return false;
-    }
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = poly[i];
-        let (xj, yj) = poly[j];
-        let intersects = ((yi > y) != (yj > y))
-            && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-6) + xi);
-        if intersects {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-fn project_lat_lon(rect: Rect, lat: f64, lon: f64) -> Pos2 {
-    let min_lat = -58.0;
-    let max_lat = 82.0;
-    let pad_x = 12.0;
-    let pad_y = 10.0;
-    let u = ((lon + 180.0) / 360.0).clamp(0.0, 1.0) as f32;
-    let v = (1.0 - (lat - min_lat) / (max_lat - min_lat)).clamp(0.0, 1.0) as f32;
-    pos2(
-        rect.left() + pad_x + u * (rect.width() - pad_x * 2.0),
-        rect.top() + pad_y + v * (rect.height() - pad_y * 2.0),
-    )
-}
-
-/// Paint the interactive offline vector world map.
-/// In Preview mode, returns `Some((iata, is_departure))` when the user clicks an airport pin.
-fn paint_world_map(
-    ui: &mut Ui,
-    height: f32,
-    mode: MapMode<'_>,
-    palette: &YejianPalette,
-) -> Option<(&'static str, bool)> {
-    let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return None;
-    }
-
-    let p = ui.painter_at(rect);
-
-    // Cartographic ocean backdrop
-    let ocean = if palette.is_dark {
-        Color32::from_rgba_unmultiplied(15, 21, 34, 224)
-    } else {
-        Color32::from_rgba_unmultiplied(233, 240, 248, 228)
-    };
-    p.rect_filled(rect, CornerRadius::same(16), ocean);
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(16),
-        Stroke::new(1.0, palette.border_subtle),
-        StrokeKind::Inside,
-    );
-
-    // Subtle lat/lon graticule
-    let grid_color = if palette.is_dark {
-        Color32::from_rgba_unmultiplied(148, 174, 214, 20)
-    } else {
-        Color32::from_rgba_unmultiplied(70, 96, 128, 22)
-    };
-    for &lat in &[-30.0, 0.0, 30.0, 60.0] {
-        let a = project_lat_lon(rect, lat, -180.0);
-        let b = project_lat_lon(rect, lat, 180.0);
-        p.line_segment([a, b], Stroke::new(0.7, grid_color));
-    }
-    for &lon in &[-120.0, -60.0, 0.0, 60.0, 120.0] {
-        let a = project_lat_lon(rect, -58.0, lon);
-        let b = project_lat_lon(rect, 82.0, lon);
-        p.line_segment([a, b], Stroke::new(0.7, grid_color));
-    }
-
-    // Stippled dot-matrix landmasses + crisp coastline contours
-    let dot_color = if palette.is_dark {
-        Color32::from_rgba_unmultiplied(136, 162, 198, 66)
-    } else {
-        Color32::from_rgba_unmultiplied(96, 122, 152, 68)
-    };
-    let dot_r = (rect.width() / 460.0).clamp(1.0, 1.55);
-    for &(lon, lat) in land_dots() {
-        p.circle_filled(project_lat_lon(rect, lat as f64, lon as f64), dot_r, dot_color);
-    }
-    let coast_stroke = Stroke::new(
-        0.85,
-        if palette.is_dark {
-            Color32::from_rgba_unmultiplied(150, 178, 214, 62)
-        } else {
-            Color32::from_rgba_unmultiplied(84, 110, 140, 74)
-        },
-    );
-    for poly in WORLD_CONTINENTS {
-        let mut pts: Vec<Pos2> = poly
-            .iter()
-            .map(|&(lon, lat)| project_lat_lon(rect, lat as f64, lon as f64))
-            .collect();
-        if let Some(&first) = pts.first() {
-            pts.push(first);
-            p.add(Shape::line(pts, coast_stroke));
-        }
-    }
-
-    // All 29 airport base dots + hit-testing in Preview mode
-    let mut hovered_airport: Option<(&'static Airport, Pos2)> = None;
-    let pointer = resp.hover_pos();
-    for a in AIRPORTS {
-        let pos = project_lat_lon(rect, a.lat, a.lon);
-        let is_hover = pointer.is_some_and(|mp| mp.distance(pos) <= 9.0);
-        if is_hover {
-            hovered_airport = Some((a, pos));
-        }
-        p.circle_filled(
-            pos,
-            if is_hover { 3.5 } else { 2.0 },
-            if is_hover {
-                palette.accent_warm
-            } else {
-                palette.text_muted.gamma_multiply(0.55)
-            },
-        );
-    }
-
-    // Mode-specific route arcs, beacons & aircraft
-    match mode {
-        MapMode::Preview { from, to, mystery } => {
-            let from_pos = project_lat_lon(rect, from.lat, from.lon);
-            if !mystery {
-                let to_pos = project_lat_lon(rect, to.lat, to.lon);
-                let segs = sample_great_circle_segments(from, to, 64);
-                paint_geodesic_segments(&p, rect, &segs, palette.accent.gamma_multiply(0.28), 4.5);
-                paint_geodesic_segments(&p, rect, &segs, palette.accent, 1.8);
-
-                let (mid_lat, mid_lon) = interpolate_great_circle(from, to, 0.5);
-                let mid_pos = project_lat_lon(rect, mid_lat, mid_lon);
-                let heading = screen_heading_radians(from, to, 0.5);
-                paint_rotated_plane(&p, mid_pos, heading, 7.5, palette.accent);
-
-                paint_airport_pin(&p, from_pos, from.iata, palette.accent_warm, palette);
-                paint_airport_pin(&p, to_pos, to.iata, palette.accent, palette);
-            } else {
-                // Mystery pulse around departure
-                p.circle_stroke(
-                    from_pos,
-                    16.0,
-                    Stroke::new(1.2, palette.accent_warm.gamma_multiply(0.45)),
-                );
-                paint_airport_pin(&p, from_pos, from.iata, palette.accent, palette);
-                p.text(
-                    pos2(rect.center().x, rect.bottom() - 18.0),
-                    Align2::CENTER_CENTER,
-                    crate::i18n::tr("盲盒航线 · 降落时揭晓目的地", "MYSTERY ROUTE · REVEALED ON LANDING"),
-                    FontId::monospace(10.5),
-                    palette.accent_warm,
-                );
-            }
-        }
-        MapMode::ActiveFlight {
-            from,
-            to,
-            progress,
-            mystery,
-        } => {
-            let from_pos = project_lat_lon(rect, from.lat, from.lon);
-            if !mystery {
-                let to_pos = project_lat_lon(rect, to.lat, to.lon);
-                let segs = sample_great_circle_segments(from, to, 72);
-                // Full planned route (soft muted trail)
-                paint_geodesic_segments(
-                    &p,
-                    rect,
-                    &segs,
-                    palette.text_muted.gamma_multiply(0.42),
-                    1.4,
-                );
-                // Flown portion (glowing vermilion arc)
-                let flown_steps = ((72.0 * progress).round() as usize).max(2);
-                let flown_segs = sample_partial_great_circle(from, to, progress, flown_steps);
-                paint_geodesic_segments(
-                    &p,
-                    rect,
-                    &flown_segs,
-                    palette.accent.gamma_multiply(0.32),
-                    5.2,
-                );
-                paint_geodesic_segments(&p, rect, &flown_segs, palette.accent, 2.2);
-
-                let (cur_lat, cur_lon) = interpolate_great_circle(from, to, progress);
-                let plane_pos = project_lat_lon(rect, cur_lat, cur_lon);
-                let heading = screen_heading_radians(from, to, progress);
-                p.circle_filled(plane_pos, 11.0, palette.accent.gamma_multiply(0.22));
-                paint_rotated_plane(&p, plane_pos, heading, 8.5, palette.accent);
-
-                paint_airport_pin(&p, from_pos, from.iata, palette.accent_warm, palette);
-                paint_airport_pin(&p, to_pos, to.iata, palette.accent, palette);
-            } else {
-                // Mystery airborne radar beacon
-                p.circle_stroke(
-                    from_pos,
-                    12.0 + (progress as f32) * 32.0,
-                    Stroke::new(1.4, palette.accent.gamma_multiply(0.55)),
-                );
-                paint_airport_pin(&p, from_pos, from.iata, palette.accent_warm, palette);
-                p.text(
-                    pos2(rect.center().x, rect.bottom() - 18.0),
-                    Align2::CENTER_CENTER,
-                    crate::trf!(
-                        "盲盒航行中 · {:.0}% · 降落后揭晓目的地",
-                        "MYSTERY FLIGHT · {:.0}% · REVEALED ON LANDING",
-                        progress * 100.0
-                    ),
-                    FontId::monospace(10.5),
-                    palette.accent_warm,
-                );
-            }
-        }
-        MapMode::Footprint { routes, stamps } => {
-            for (f_code, t_code) in routes {
-                if let (Some(f), Some(t)) = (find_airport(f_code), find_airport(t_code)) {
-                    let segs = sample_great_circle_segments(f, t, 48);
-                    paint_geodesic_segments(
-                        &p,
-                        rect,
-                        &segs,
-                        palette.accent_warm.gamma_multiply(0.25),
-                        4.0,
-                    );
-                    paint_geodesic_segments(
-                        &p,
-                        rect,
-                        &segs,
-                        palette.accent_warm.gamma_multiply(0.88),
-                        1.5,
-                    );
-                }
-            }
-            for s in stamps {
-                if let Some(a) = find_airport(&s.iata) {
-                    let pos = project_lat_lon(rect, a.lat, a.lon);
-                    paint_airport_pin(&p, pos, a.iata, palette.accent, palette);
-                }
-            }
-        }
-    }
-
-    // Hover callout & click handling
-    if let Some((airport, pos)) = hovered_airport {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        let tip = format!(
-            "{} · {}",
-            airport.iata,
-            if crate::i18n::is_en() {
-                airport.city_en
-            } else {
-                airport.city_zh
-            }
-        );
-        let galley = p.layout_no_wrap(tip, FontId::proportional(11.0), palette.text_primary);
-        let bg_sz = galley.size() + vec2(12.0, 6.0);
-        let mut tip_pos = pos + vec2(8.0, -bg_sz.y - 6.0);
-        if tip_pos.x + bg_sz.x > rect.right() - 6.0 {
-            tip_pos.x = pos.x - bg_sz.x - 8.0;
-        }
-        if tip_pos.y < rect.top() + 6.0 {
-            tip_pos.y = pos.y + 8.0;
-        }
-        let tip_rect = Rect::from_min_size(tip_pos, bg_sz);
-        p.rect_filled(tip_rect, CornerRadius::same(7), palette.pill_bg);
-        p.rect_stroke(
-            tip_rect,
-            CornerRadius::same(7),
-            Stroke::new(0.8, palette.border_subtle),
-            StrokeKind::Inside,
-        );
-        p.galley(tip_rect.min + vec2(6.0, 3.0), galley, palette.text_primary);
-
-        if resp.clicked() {
-            let shift = ui.input(|i| i.modifiers.shift);
-            return Some((airport.iata, shift));
-        }
-        if resp.secondary_clicked() {
-            return Some((airport.iata, true));
-        }
-    }
-
-    None
-}
-
-fn sample_partial_great_circle(
-    from: &Airport,
-    to: &Airport,
-    max_t: f64,
-    steps: usize,
-) -> Vec<Vec<(f64, f64)>> {
-    let max_t = max_t.clamp(0.0, 1.0);
-    if max_t <= 0.001 {
-        return Vec::new();
-    }
-    let steps = steps.max(2);
-    let mut segments: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut current: Vec<(f64, f64)> = Vec::with_capacity(steps + 1);
-    let mut prev: Option<(f64, f64)> = None;
-
-    for i in 0..=steps {
-        let t = (i as f64 / steps as f64) * max_t;
-        let pt = interpolate_great_circle(from, to, t);
-        if let Some((prev_lat, prev_lon)) = prev
-            && (pt.1 - prev_lon).abs() > 180.0
-        {
-            let (edge_a, edge_b, span) = if prev_lon > 0.0 {
-                let to_edge = 180.0 - prev_lon;
-                let total = to_edge + (pt.1 + 180.0);
-                (180.0, -180.0, (to_edge / total.max(1e-6)).clamp(0.0, 1.0))
-            } else {
-                let to_edge = prev_lon + 180.0;
-                let total = to_edge + (180.0 - pt.1);
-                (-180.0, 180.0, (to_edge / total.max(1e-6)).clamp(0.0, 1.0))
-            };
-            let cross_lat = prev_lat + (pt.0 - prev_lat) * span;
-            current.push((cross_lat, edge_a));
-            if current.len() >= 2 {
-                segments.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
-            current.push((cross_lat, edge_b));
-        }
-        current.push(pt);
-        prev = Some(pt);
-    }
-    if current.len() >= 2 {
-        segments.push(current);
-    }
-    segments
-}
-
-fn paint_geodesic_segments(
-    p: &egui::Painter,
-    rect: Rect,
-    segments: &[Vec<(f64, f64)>],
-    color: Color32,
-    width: f32,
-) {
-    let stroke = Stroke::new(width, color);
-    for seg in segments {
-        if seg.len() < 2 {
-            continue;
-        }
-        let pts: Vec<Pos2> = seg
-            .iter()
-            .map(|&(lat, lon)| project_lat_lon(rect, lat, lon))
-            .collect();
-        p.add(Shape::line(pts, stroke));
-    }
-}
-
-fn paint_airport_pin(
-    p: &egui::Painter,
-    pos: Pos2,
-    iata: &str,
-    color: Color32,
-    palette: &YejianPalette,
-) {
-    p.circle_filled(pos, 6.5, color.gamma_multiply(0.24));
-    p.circle_filled(pos, 3.2, color);
-    p.circle_stroke(pos, 3.2, Stroke::new(1.0, palette.accent_fg), );
-    p.text(
-        pos + vec2(0.0, -10.5),
-        Align2::CENTER_CENTER,
-        iata,
-        FontId::monospace(9.5),
-        palette.text_primary,
-    );
-}
-
-/// Paint a crisp rotated vector airplane centered at `center`, oriented along `angle_rad`
-/// (`0.0` = pointing right `+X`).
-fn paint_rotated_plane(
-    p: &egui::Painter,
-    center: Pos2,
-    angle_rad: f32,
-    scale: f32,
-    color: Color32,
-) {
-    let (s, c) = angle_rad.sin_cos();
-    let xform = |x: f32, y: f32| -> Pos2 {
-        pos2(
-            center.x + (x * c - y * s) * scale,
-            center.y + (x * s + y * c) * scale,
-        )
-    };
-    // Fuselage + swept wings + tail (two clean convex polygons)
-    let fuselage = vec![
-        xform(1.25, 0.0),
-        xform(0.25, 0.24),
-        xform(-1.05, 0.14),
-        xform(-1.05, -0.14),
-        xform(0.25, -0.24),
-    ];
-    let wings = vec![
-        xform(0.28, 0.0),
-        xform(-0.32, 1.15),
-        xform(-0.58, 1.05),
-        xform(-0.18, 0.0),
-    ];
-    let wings_r = vec![
-        xform(0.28, 0.0),
-        xform(-0.18, 0.0),
-        xform(-0.58, -1.05),
-        xform(-0.32, -1.15),
-    ];
-    let tail = vec![
-        xform(-0.68, 0.0),
-        xform(-1.08, 0.52),
-        xform(-1.18, 0.44),
-        xform(-0.96, 0.0),
-    ];
-    let tail_r = vec![
-        xform(-0.68, 0.0),
-        xform(-0.96, 0.0),
-        xform(-1.18, -0.44),
-        xform(-1.08, -0.52),
-    ];
-    p.add(Shape::convex_polygon(fuselage, color, Stroke::NONE));
-    p.add(Shape::convex_polygon(wings, color, Stroke::NONE));
-    p.add(Shape::convex_polygon(wings_r, color, Stroke::NONE));
-    p.add(Shape::convex_polygon(tail, color, Stroke::NONE));
-    p.add(Shape::convex_polygon(tail_r, color, Stroke::NONE));
-}
-
-fn paint_dashed_line(
-    p: &egui::Painter,
-    a: Pos2,
-    b: Pos2,
-    dash: f32,
-    gap: f32,
-    stroke: Stroke,
-) {
+fn paint_dashed_line(p: &egui::Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, stroke: Stroke) {
     let delta = b - a;
     let len = delta.length();
     if len <= 1.0 {
@@ -2878,7 +2353,7 @@ fn paint_passport_stamp_badge(
     width: f32,
     palette: &YejianPalette,
 ) {
-    let h = 104.0;
+    let h = 114.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
@@ -2918,7 +2393,13 @@ fn paint_passport_stamp_badge(
     );
 
     let city = airport
-        .map(|a| if crate::i18n::is_en() { a.city_en } else { a.city_zh })
+        .map(|a| {
+            if crate::i18n::is_en() {
+                a.city_en
+            } else {
+                a.city_zh
+            }
+        })
         .unwrap_or(stamp.iata.as_str());
     let motto = airport
         .map(|a| {
@@ -2975,10 +2456,35 @@ fn paint_passport_stamp_badge(
 // Small UI Helpers
 // ============================================================================
 
+fn metrics(ui: &mut Ui, items: &[(&str, String)], palette: &YejianPalette) {
+    let columns = if ui.available_width() < 550.0 { 2 } else { 4 };
+    for row in items.chunks(columns) {
+        ui.columns(columns, |cols| {
+            for ((label, value), col) in row.iter().zip(cols) {
+                metric_tile(col, label, value, palette);
+            }
+        });
+    }
+}
+
+fn flight_track(ui: &mut Ui, progress: f64, p: &YejianPalette) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+    let y = r.center().y;
+    let a = pos2(r.left() + 9.0, y);
+    let b = pos2(r.right() - 9.0, y);
+    let center = a + (b - a) * progress.clamp(0.0, 1.0) as f32;
+    let painter = ui.painter();
+    paint_dashed_line(painter, center, b, 4.0, 4.0, Stroke::new(1.6, p.track));
+    painter.line_segment([a, center], Stroke::new(2.0, p.accent));
+    painter.circle_filled(a, 3.0, p.accent);
+    painter.circle_stroke(b, 3.0, Stroke::new(1.5, p.accent));
+    paint_rotated_plane(painter, center, 0.0, 10.0, p.accent);
+}
+
 fn metric_tile(ui: &mut Ui, label: &str, value: &str, palette: &YejianPalette) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(label).size(10.5).color(palette.text_muted));
+        ui.label(RichText::new(label).size(11.5).color(palette.text_muted));
         ui.label(
             RichText::new(value)
                 .size(13.0)
@@ -3013,16 +2519,6 @@ fn format_mm_ss(total_secs: u64) -> String {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     format!("{mins:02}:{secs:02}")
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
 }
 
 #[cfg(test)]

@@ -5,14 +5,12 @@
 //! normalized frame (see [`yejian_core::InkStroke`]), so they stay on the same words at any
 //! zoom level or rotation.
 
-use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, Vec2, pos2, vec2,
-};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, pos2, vec2};
 use yejian_core::{InkStroke, InkTool, PageRotation};
 
 use crate::glass_ui;
 use crate::i18n::tr;
-use crate::icons::{IconKind, paint_icon};
+use crate::icons::IconKind;
 use crate::style::{YejianPalette, hex_to_color32};
 
 /// A brush in the ink toolbar.
@@ -75,7 +73,7 @@ pub const SIZES: [f32; 3] = [0.65, 1.0, 1.7];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InkMode {
-    /// Not drawing (on the web, an Apple Pencil still writes; see [`InkState::pencil_writes`]).
+    /// Not drawing with the mouse. A web reader may still allow Apple Pencil input.
     #[default]
     Off,
     Draw,
@@ -275,9 +273,7 @@ pub fn current_pressure(ctx: &egui::Context) -> f32 {
     .unwrap_or(0.5)
 }
 
-/// Drive drawing or erasing on one page. `resp` must sense drags over the page.
-/// `allow` is false while a gesture should not draw (e.g. a finger on iPad when only the
-/// Apple Pencil writes).
+/// Drive drawing or erasing on one page. The caller filters gestures that must not draw.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_page_input(
     ui: &egui::Ui,
@@ -306,13 +302,41 @@ pub fn handle_page_input(
     // Two fingers mean pan / zoom, never ink.
     let multi = ui.ctx().input(|i| i.multi_touch().is_some());
 
+    // A fine outline previews the actual footprint before committing a mark.
+    // A light outer ring keeps the eraser visible on dark or photographic paper.
+    const ERASER_RADIUS: f32 = 9.0;
+    if on_page
+        && !multi
+        && let Some(p) = pos
+    {
+        let painter = ui.painter().with_clip_rect(page_rect);
+        if erase {
+            painter.circle_stroke(
+                p,
+                ERASER_RADIUS + 1.0,
+                Stroke::new(1.5, Color32::from_white_alpha(190)),
+            );
+            painter.circle_stroke(
+                p,
+                ERASER_RADIUS,
+                Stroke::new(1.0, Color32::from_black_alpha(165)),
+            );
+        } else if !down && !released {
+            let (brush, width) = state.brush();
+            let radius = (width * page_ref_width(rotation, page_rect) * 0.5).max(1.0);
+            let color = hex_to_color32(brush.color);
+            painter.circle_filled(p, radius, color.gamma_multiply(0.45));
+            painter.circle_stroke(p, radius, Stroke::new(0.8, color));
+        }
+    }
+
     if erase {
         if on_page
             && !multi
             && (pressed || down)
             && let Some(p) = pos
         {
-            let hit = strokes_near(strokes, page, p, 9.0, rotation, page_rect);
+            let hit = strokes_near(strokes, page, p, ERASER_RADIUS, rotation, page_rect);
             if !hit.is_empty() {
                 out.push(InkEvent::Erase(hit));
             }
@@ -452,8 +476,9 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 /// The floating ink toolbar: brushes, eraser, size, undo, clear page, close.
 pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette) -> Vec<InkEvent> {
     let mut out = Vec::new();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    let compact = ui.ctx().content_rect().width() < 544.0;
+    let brushes = |ui: &mut egui::Ui, state: &mut InkState| {
+        ui.spacing_mut().item_spacing.x = 4.0;
         for (i, b) in BRUSHES.iter().enumerate() {
             let selected = state.mode == InkMode::Draw && state.brush == i;
             if brush_swatch(ui, b, selected, palette)
@@ -465,17 +490,14 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette)
                 state.mode = InkMode::Draw;
             }
         }
-        glass_ui::vdivider(ui, palette, 18.0);
+        glass_ui::vdivider(ui, palette, 20.0);
         if glass_ui::icon_button(
             ui,
             IconKind::Eraser,
-            tr(
-                "橡皮擦：划过笔迹即可擦除",
-                "Eraser: drag across a stroke to remove it",
-            ),
+            tr("划过笔迹即可擦除", "Drag across a stroke to erase it"),
             state.mode == InkMode::Erase,
             palette,
-            30.0,
+            32.0,
         )
         .clicked()
         {
@@ -485,29 +507,27 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette)
                 InkMode::Erase
             };
         }
-        let sizes = [
-            (tr("细", "S"), 0usize),
-            (tr("中", "M"), 1),
-            (tr("粗", "L"), 2),
-        ];
-        let segs: Vec<glass_ui::Seg<'_>> =
-            sizes.iter().map(|(l, _)| glass_ui::Seg::text(l)).collect();
+    };
+    let mut tools = |ui: &mut egui::Ui, state: &mut InkState| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let sizes = [tr("细", "S"), tr("中", "M"), tr("粗", "L")].map(glass_ui::Seg::text);
         if let Some(i) = glass_ui::segmented(
             ui,
             "yejian_ink_size",
-            &segs,
+            &sizes,
             state.size.min(2),
             palette,
-            28.0,
+            30.0,
             false,
         ) {
-            state.size = sizes[i].1;
+            state.size = i;
+            state.mode = InkMode::Draw;
         }
         glass_ui::vdivider(ui, palette, 18.0);
         if glass_ui::icon_button(
             ui,
             IconKind::Undo,
-            tr("撤销上一笔 (⌘Z)", "Undo last stroke (⌘Z)"),
+            tr("撤销上一笔 (⌘Z / Ctrl+Z)", "Undo last stroke (⌘Z / Ctrl+Z)"),
             false,
             palette,
             30.0,
@@ -540,7 +560,17 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette)
         {
             out.push(InkEvent::Close);
         }
-    });
+    };
+    if compact {
+        ui.horizontal(|ui| brushes(ui, state));
+        ui.horizontal(|ui| tools(ui, state));
+    } else {
+        ui.horizontal(|ui| {
+            brushes(ui, state);
+            ui.add_space(4.0);
+            tools(ui, state);
+        });
+    }
     out
 }
 
@@ -550,33 +580,75 @@ fn brush_swatch(
     selected: bool,
     palette: &YejianPalette,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(31.0, 36.0), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::RadioButton,
+            true,
+            selected,
+            tr(b.name_zh, b.name_en),
+        )
+    });
     let c = hex_to_color32(b.color);
-    let center = rect.center();
-    let lift = if resp.hovered() { 1.0 } else { 0.0 };
+    let painter = ui.painter();
+    let lift = if selected {
+        3.0
+    } else if resp.hovered() {
+        1.5
+    } else {
+        0.0
+    };
+    if selected || resp.hovered() || resp.has_focus() {
+        painter.rect_filled(
+            rect,
+            8,
+            if selected {
+                palette.accent.gamma_multiply(0.14)
+            } else {
+                palette.card_hover
+            },
+        );
+    }
+    // Pens have a fine nib, highlighters a bevelled edge. The colored barrel
+    // remains visible even when the swatch nearly matches the paper.
+    let center = rect.center() - vec2(0.0, lift);
+    let p = |x, y| center + vec2(x, y);
+    let marker = b.tool == InkTool::Highlighter;
+    let half = if marker { 7.0 } else { 5.2 };
+    let edge = Stroke::new(0.8, palette.border_strong.gamma_multiply(0.6));
+    let tip = if marker {
+        vec![p(-4.8, -10.0), p(4.8, -13.0), p(4.8, -4.0), p(-4.8, -4.0)]
+    } else {
+        vec![p(0.0, -13.0), p(half, -4.0), p(-half, -4.0)]
+    };
+    painter.add(egui::Shape::convex_polygon(tip, c, edge));
+    let barrel = Rect::from_min_max(p(-half, -4.0), p(half, 11.0));
+    painter.rect_filled(barrel, CornerRadius::same(2), c);
+    painter.rect_stroke(barrel, 2, edge, egui::StrokeKind::Inside);
+    painter.line_segment(
+        [p(-half + 2.0, -2.0), p(-half + 2.0, 9.0)],
+        Stroke::new(1.3, Color32::from_white_alpha(90)),
+    );
+    painter.line_segment(
+        [p(-half, -3.0), p(half, -3.0)],
+        Stroke::new(1.6, Color32::from_white_alpha(150)),
+    );
+    if marker {
+        crate::icons::paint_icon(
+            painter,
+            Rect::from_center_size(p(0.0, 4.0), vec2(10.0, 10.0)),
+            IconKind::Highlighter,
+            Color32::from_black_alpha(125),
+        );
+    }
     if selected {
-        ui.painter()
-            .circle_stroke(center, 12.5, Stroke::new(2.0, palette.accent));
+        painter.rect_filled(
+            Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(14.0, 2.5)),
+            2,
+            palette.accent,
+        );
     }
-    match b.tool {
-        InkTool::Pen => {
-            ui.painter().circle_filled(center, 8.0 + lift, c);
-            ui.painter()
-                .circle_stroke(center, 8.0 + lift, Stroke::new(1.0, palette.border_strong));
-        }
-        InkTool::Highlighter => {
-            let r = Rect::from_center_size(center, vec2(16.0 + lift, 10.0 + lift));
-            ui.painter()
-                .rect_filled(r, CornerRadius::same(3), c.gamma_multiply(0.85));
-            paint_icon(
-                ui.painter(),
-                Rect::from_center_size(center, Vec2::splat(12.0)),
-                IconKind::Highlighter,
-                Color32::from_black_alpha(140),
-            );
-        }
-    }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

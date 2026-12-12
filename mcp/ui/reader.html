@@ -16,10 +16,10 @@
       /* Brand & semantic tokens */
       --seal-bg: #b8442e;
       --seal-border: rgba(255, 232, 224, 0.34);
-      --accent: #c9563c;
-      --accent-hover: #b4462d;
-      --accent-soft: rgba(201, 86, 60, 0.18);
-      --accent-ring: rgba(201, 86, 60, 0.45);
+      --accent: #0e6661;
+      --accent-hover: #085952;
+      --accent-soft: rgba(14, 102, 97, 0.14);
+      --accent-ring: rgba(14, 102, 97, 0.36);
       --danger: #d9534f;
       --success: #3e9c6f;
 
@@ -160,7 +160,7 @@
       left: 0;
       height: 2px;
       width: 0%;
-      background: linear-gradient(90deg, var(--accent), #e39f72);
+      background: linear-gradient(90deg, var(--accent), #3eb8a9);
       z-index: 50;
       transition: width 0.2s ease;
       pointer-events: none;
@@ -195,13 +195,13 @@
     .focus-ruler-top {
       top: 0;
       height: max(0px, calc(var(--ruler-y) - var(--ruler-h) / 2));
-      border-bottom: 1px solid rgba(201, 86, 60, 0.42);
+      border-bottom: 1px solid var(--accent-ring);
     }
 
     .focus-ruler-bottom {
       top: calc(var(--ruler-y) + var(--ruler-h) / 2);
       bottom: 0;
-      border-top: 1px solid rgba(201, 86, 60, 0.42);
+      border-top: 1px solid var(--accent-ring);
     }
 
     .focus-ruler-band {
@@ -288,7 +288,8 @@
     }
 
     .brand-name {
-      font-size: 13.5px;
+      font-family: "Kaiti SC", "KaiTi", var(--font-serif);
+      font-size: 16px;
       font-weight: 600;
       letter-spacing: 0.04em;
       color: var(--ui-fg);
@@ -1158,7 +1159,7 @@
 
     .ink-aa {
       font-family: var(--font-serif);
-      font-size: 15px;
+      font-size: 21px;
       font-weight: 600;
       line-height: 1;
     }
@@ -1720,51 +1721,54 @@
        ========================================================================= */
     :root {
       --glass-blur: 24px;
-      --glass-sat: 1.65;
-      --glass-tint: rgba(34, 36, 42, 0.56);
-      --glass-tint-strong: rgba(30, 31, 36, 0.80);
+      --glass-sat: 1.32;
+      --glass-tint: rgba(24, 38, 43, 0.83);
+      --glass-tint-strong: rgba(21, 35, 40, 0.93);
       --glass-rim: rgba(255, 255, 255, 0.34);
       --glass-rim-far: rgba(255, 255, 255, 0.16);
       --glass-edge: rgba(0, 0, 0, 0.55);
       --glass-fresnel: rgba(255, 255, 255, 0.07);
       --glass-spec: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 52%);
       --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.46), 0 1px 4px rgba(0, 0, 0, 0.34);
-      --glass-lens: rgba(120, 122, 132, 0.42);
+      --glass-lens: rgba(77, 106, 111, 0.46);
       --glass-lens-rim: rgba(255, 255, 255, 0.42);
       --glass-lens-shadow: 0 3px 10px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.3);
       --glass-well: rgba(255, 255, 255, 0.06);
       --glass-hover: rgba(255, 255, 255, 0.08);
       --glass-light: rgba(255, 255, 255, 0.16);
-      --glass-track: #34353b;
-      --accent: #f0705c;
-      --accent-hover: #e2604c;
-      --accent-soft: rgba(240, 112, 92, 0.18);
-      --accent-ring: rgba(240, 112, 92, 0.42);
+      --glass-track: #3e4c51;
+      --accent: #6edac7;
+      --on-accent: #082c2d;
+      --accent-hover: #89e6d6;
+      --accent-soft: rgba(110, 218, 199, 0.16);
+      --accent-ring: rgba(110, 218, 199, 0.32);
       --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
       --spring-soft: cubic-bezier(0.22, 1.2, 0.36, 1);
       --topbar-h: 58px;
     }
 
     :root[data-glass-tone="light"] {
-      --glass-tint: rgba(246, 246, 249, 0.64);
-      --glass-tint-strong: rgba(251, 251, 253, 0.86);
+      --glass-tint: rgba(252, 250, 245, 0.84);
+      --glass-tint-strong: rgba(255, 253, 248, 0.93);
       --glass-rim: rgba(255, 255, 255, 0.96);
       --glass-rim-far: rgba(255, 255, 255, 0.58);
       --glass-edge: rgba(0, 0, 0, 0.10);
       --glass-fresnel: rgba(255, 255, 255, 0.28);
       --glass-spec: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 55%);
-      --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.09);
+      --glass-shadow: 0 8px 24px rgba(12, 36, 36, 0.12), 0 1px 4px rgba(12, 36, 36, 0.08);
       --glass-lens: rgba(255, 255, 255, 0.94);
       --glass-lens-rim: rgba(255, 255, 255, 1);
       --glass-lens-shadow: 0 3px 10px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.12);
-      --glass-well: rgba(0, 0, 0, 0.055);
+      --glass-well: rgba(14, 54, 52, 0.065);
       --glass-hover: rgba(255, 255, 255, 0.55);
       --glass-light: rgba(255, 255, 255, 0.30);
-      --glass-track: #c6c5c9;
-      --accent: #d44c3a;
-      --accent-hover: #c2402f;
-      --accent-soft: rgba(212, 76, 58, 0.14);
-      --accent-ring: rgba(212, 76, 58, 0.36);
+      --glass-track: #c1cfcd;
+      --accent: #0e6661;
+      --on-accent: #fffaf6;
+      --page-shadow: 0 12px 36px rgba(12, 36, 36, 0.15), 0 2px 5px rgba(12, 36, 36, 0.10);
+      --accent-hover: #085952;
+      --accent-soft: rgba(14, 102, 97, 0.12);
+      --accent-ring: rgba(14, 102, 97, 0.23);
     }
 
     /* --- The glass recipe, shared by every floating surface -------------------------------- */
@@ -1904,7 +1908,7 @@
     .btn[aria-expanded="true"] {
       background: var(--glass-lens);
       border: none;
-      color: var(--ui-fg);
+      color: var(--accent);
       box-shadow:
         inset 0 1px 0 var(--glass-lens-rim),
         inset 0 -1px 0 rgba(255, 255, 255, 0.12),
@@ -1939,9 +1943,9 @@
     .topbar .action-cluster .btn-pill-appearance.active,
     .topbar .action-cluster .btn-pill-appearance[aria-expanded="true"],
     .btn-accent {
-      color: #fffaf6;
+      color: var(--on-accent);
       background:
-        linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 55%),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.16), transparent 50%),
         var(--accent);
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.55),
@@ -2133,7 +2137,7 @@
     .seg-tab.active,
     .underline-tab.active {
       background: var(--glass-lens);
-      color: var(--ui-fg);
+      color: var(--accent);
       border: none;
       box-shadow:
         inset 0 1px 0 var(--glass-lens-rim),
@@ -2161,9 +2165,9 @@
     }
 
     .group-pill.active {
-      color: #fffaf6;
+      color: var(--on-accent);
       background:
-        linear-gradient(180deg, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0) 55%),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.16), transparent 50%),
         var(--accent);
       box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.5),
@@ -2197,7 +2201,7 @@
     }
 
     .thumb-item.active img {
-      box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px var(--accent-ring);
+      box-shadow: 0 0 0 2px var(--accent);
     }
 
     .bg-card,
@@ -2212,13 +2216,67 @@
 
     .bg-swatch,
     .ink-preview {
-      border-radius: 14px !important;
+      border-radius: 10px !important;
       box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.25);
     }
 
     .bg-card.active .bg-swatch,
     .ink-card.active .ink-preview {
-      box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px var(--accent-ring), 0 6px 16px rgba(0, 0, 0, 0.22) !important;
+      box-shadow: 0 0 0 1px var(--accent), 0 3px 10px var(--accent-ring) !important;
+    }
+
+    .thumb-item.active span,
+    .bg-card.active .bg-swatch::before,
+    .ink-card.active .ink-preview::before {
+      background: var(--accent);
+      color: var(--on-accent);
+      border-radius: var(--radius-pill);
+      text-align: center;
+      font-weight: 600;
+    }
+
+    .thumb-item span {
+      padding: 1px 9px;
+      min-width: 30px;
+      text-align: center;
+    }
+
+    .bg-card.active .bg-swatch::before,
+    .ink-card.active .ink-preview::before {
+      content: "✓";
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      width: 17px;
+      line-height: 17px;
+      font-size: 12px;
+    }
+
+    .ink-color-badge {
+      top: auto;
+      bottom: 5px;
+    }
+
+    .bg-card,
+    .ink-card {
+      align-items: center;
+    }
+
+    .bg-card.active .bg-card-name,
+    .ink-card.active .ink-card-name {
+      color: var(--accent);
+    }
+
+    .thumb-item.active,
+    .outline-btn.active,
+    .search-hit.current {
+      background: var(--accent-soft);
+    }
+
+    .outline-btn.active,
+    .search-hit.current {
+      box-shadow: inset 3px 0 var(--accent);
+      border-radius: 8px;
     }
 
     /* Switch: accent track, a glass lens for a thumb that swells while held. */
@@ -2346,6 +2404,67 @@
       box-shadow: 0 0 10px var(--accent-ring);
     }
 
+    /* Keep document controls reachable in an MCP host's narrow side pane. */
+    .search-input-wrap,
+    .row-flex .input-field,
+    .color-picker-item {
+      min-width: 0;
+    }
+
+    .floating-panel {
+      max-height: calc(100% - var(--topbar-h) - 16px);
+      overflow-y: auto;
+    }
+
+    /* Keep the fixed navigation capsule clear of the drawer footer. */
+    @media (max-width: 1120px) {
+      .side-drawer {
+        height: calc(100% - 78px);
+      }
+    }
+
+    @media (max-width: 480px) {
+      .topbar {
+        gap: 6px;
+        padding: 0 8px;
+      }
+
+      .topbar .brand-cluster {
+        padding-right: 8px;
+        gap: 6px;
+      }
+
+      .topbar .action-cluster .btn-pill-appearance,
+      .topbar #askAiBtn {
+        width: 32px;
+        padding: 0;
+      }
+
+      .topbar .btn-pill-appearance .btn-label,
+      #askAiBtn span {
+        display: none;
+      }
+
+      .bottombar {
+        padding: 4px;
+        gap: 1px;
+      }
+
+      .bottombar .zoom-pill-btn {
+        min-width: 48px;
+        padding: 0 3px;
+      }
+
+      .page-input {
+        width: 38px;
+        min-width: 26px;
+      }
+
+      .color-pickers-row {
+        flex-wrap: wrap;
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .btn,
       .seg-tab,
@@ -2389,7 +2508,7 @@
 
     <!-- Drag & Drop Overlay -->
     <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
-      <svg class="icon-svg" style="width:36px;height:36px;color:#e3866a;" viewBox="0 0 24 24">
+      <svg class="icon-svg" style="width:36px;height:36px;color:#6edac7;" viewBox="0 0 24 24">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
         <polyline points="14 2 14 8 20 8"></polyline>
         <line x1="12" y1="18" x2="12" y2="12"></line>
@@ -2475,7 +2594,7 @@
           </svg>
         </button>
 
-        <button class="btn outlined hidden" id="askAiBtn" title="发送当前页给 AI 助手提炼要点">
+        <button class="btn outlined hidden" id="askAiBtn" aria-label="AI 总结" title="发送当前页给 AI 助手提炼要点">
           <svg class="icon-svg" viewBox="0 0 24 24">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"></path>
           </svg>
@@ -4338,25 +4457,25 @@
           state.uiTone === 'dark' ? true : state.uiTone === 'light' ? false : baseDark;
 
         if (effectiveDark) {
-          root.style.setProperty('--ui-fg', '#f2f4f8');
-          root.style.setProperty('--ui-fg-muted', '#b8c0d0');
-          root.style.setProperty('--ui-fg-subtle', '#8e98ab');
-          root.style.setProperty('--ui-surface', 'rgba(17, 20, 27, 0.90)');
-          root.style.setProperty('--ui-surface-solid', '#171b24');
-          root.style.setProperty('--ui-surface-elevated', 'rgba(25, 29, 39, 0.96)');
+          root.style.setProperty('--ui-fg', '#f5f5f7');
+          root.style.setProperty('--ui-fg-muted', '#bfcdd0');
+          root.style.setProperty('--ui-fg-subtle', '#a2b4b8');
+          root.style.setProperty('--ui-surface', 'rgba(24, 38, 43, 0.92)');
+          root.style.setProperty('--ui-surface-solid', '#18262b');
+          root.style.setProperty('--ui-surface-elevated', 'rgba(28, 45, 50, 0.96)');
           root.style.setProperty('--ui-hover', 'rgba(255, 255, 255, 0.09)');
           root.style.setProperty('--ui-border', 'rgba(255, 255, 255, 0.14)');
           root.style.setProperty('--ui-border-strong', 'rgba(255, 255, 255, 0.24)');
         } else {
-          root.style.setProperty('--ui-fg', '#1c2026');
-          root.style.setProperty('--ui-fg-muted', '#535b68');
-          root.style.setProperty('--ui-fg-subtle', '#737c8b');
+          root.style.setProperty('--ui-fg', '#1a2c2e');
+          root.style.setProperty('--ui-fg-muted', '#415458');
+          root.style.setProperty('--ui-fg-subtle', '#57696d');
           root.style.setProperty('--ui-surface', 'rgba(252, 251, 248, 0.92)');
           root.style.setProperty('--ui-surface-solid', '#faf9f5');
           root.style.setProperty('--ui-surface-elevated', 'rgba(255, 255, 255, 0.97)');
-          root.style.setProperty('--ui-hover', 'rgba(20, 24, 32, 0.07)');
-          root.style.setProperty('--ui-border', 'rgba(20, 24, 32, 0.12)');
-          root.style.setProperty('--ui-border-strong', 'rgba(20, 24, 32, 0.22)');
+          root.style.setProperty('--ui-hover', 'rgba(26, 44, 46, 0.07)');
+          root.style.setProperty('--ui-border', 'rgba(26, 44, 46, 0.12)');
+          root.style.setProperty('--ui-border-strong', 'rgba(26, 44, 46, 0.22)');
         }
         root.dataset.glassTone = effectiveDark ? 'dark' : 'light';
 
@@ -4405,7 +4524,7 @@
           .map(
             (b) => `
             <button class="bg-card ${!state.customBgUrl && b.id === state.background ? 'active' : ''}" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})">
-              <span class="bg-swatch" style="background:${b.css}"></span>
+              <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
               <span class="bg-card-name">${b.nameZh}</span>
             </button>`
           )

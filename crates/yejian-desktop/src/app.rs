@@ -14,9 +14,9 @@ use eframe::egui::{
 use image::RgbaImage;
 use yejian_core::{
     AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, DocumentMemory,
-    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor,
-    NewReadingSession, NormRect, PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions,
-    YejianError, current_unix_secs_f64, export_annotations_to_markdown, find_airport, now_iso8601,
+    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, NewReadingSession,
+    NormRect, PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions, YejianError,
+    current_unix_secs_f64, export_annotations_to_markdown, find_airport, now_iso8601,
     resolve_background, resolve_paper_ink, suggest_ui_polarity_for_image,
 };
 
@@ -30,8 +30,8 @@ use crate::cli::{
 use crate::panels::{
     appearance::{AppearanceAction, show_appearance_drawer},
     flight::{
-        FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
-        show_focus_flight_modal,
+        FlightDocContext, FlightModalTab, FlightUiAction, FocusFlightController,
+        show_flight_mini_hud, show_focus_flight_modal,
     },
     hud::{
         ChromeAction, paint_bottom_progress_bar, show_bottom_floating_pill, show_focus_timer_hud,
@@ -98,6 +98,7 @@ pub struct YejianDesktopApp {
     focus_ruler_y: f32,
     focus_timer: FocusTimerState,
     focus_flight: FocusFlightController,
+    sound: crate::sound::Soundscape,
     fullscreen: bool,
 
     page_jump_editing: bool,
@@ -322,6 +323,7 @@ impl YejianDesktopApp {
                 ..Default::default()
             },
             focus_flight,
+            sound: Default::default(),
             fullscreen: false,
             page_jump_editing: false,
             page_jump_buf: String::new(),
@@ -411,12 +413,20 @@ impl YejianDesktopApp {
             InitialPanel::Toolkit => {
                 app.toolkit_modal.open = true;
             }
-            InitialPanel::Flight => {
-                app.focus_flight.open = true;
+            panel => {
+                app.focus_flight.open_boarding();
+                match panel {
+                    InitialPanel::Seat => app.focus_flight.seats_open = true,
+                    InitialPanel::WindowView => app.focus_flight.window_view = true,
+                    InitialPanel::Sound => app.focus_flight.tab = FlightModalTab::Sound,
+                    InitialPanel::Passport => app.focus_flight.tab = FlightModalTab::Passport,
+                    InitialPanel::FlightLog => app.focus_flight.tab = FlightModalTab::Log,
+                    _ => {}
+                }
             }
         }
 
-        if cli.focus_flight {
+        if cli.focus_flight || cli.panel == InitialPanel::WindowView {
             let doc_ctx = app.active_flight_doc_ctx();
             app.focus_flight.seed_demo_in_flight(&doc_ctx, 0.44);
         }
@@ -902,6 +912,9 @@ impl YejianDesktopApp {
                 .remove_bookmark(&doc_key, &existing.id)
             {
                 tab.annotations.bookmarks.retain(|b| b.id != existing.id);
+                if self.focus_flight.log.sound.reading {
+                    self.sound.play(crate::sound::Cue::Bookmark);
+                }
                 self.push_toast(
                     crate::trf!("已取消第 {page} 页书签", "Removed bookmark on page {page}"),
                     false,
@@ -912,6 +925,9 @@ impl YejianDesktopApp {
             if let Ok(entry) = self.annotation_store.add_bookmark(&doc_key, page, title) {
                 tab.annotations.bookmarks.push(entry);
                 tab.annotations.bookmarks.sort_by_key(|b| b.page);
+                if self.focus_flight.log.sound.reading {
+                    self.sound.play(crate::sound::Cue::Bookmark);
+                }
                 self.push_toast(
                     crate::trf!("已收藏第 {page} 页书签", "Bookmarked page {page}"),
                     false,
@@ -1491,6 +1507,8 @@ impl YejianDesktopApp {
                 }
                 ChromeAction::ToggleFocusTimer => {
                     self.focus_timer.visible = !self.focus_timer.visible;
+                    self.focus_timer.last_tick =
+                        (self.focus_timer.visible && self.focus_timer.running).then(Instant::now);
                 }
                 ChromeAction::ToggleFocusFlight => {
                     self.focus_flight.open = !self.focus_flight.open;
@@ -1624,8 +1642,11 @@ impl YejianDesktopApp {
                 SidebarAction::RemoveBookmark(id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if self.annotation_store.remove_bookmark(&key, &id).is_ok() {
+                        if let Ok(removed) = self.annotation_store.remove_bookmark(&key, &id) {
                             tab.annotations.bookmarks.retain(|b| b.id != id);
+                            if removed && self.focus_flight.log.sound.reading {
+                                self.sound.play(crate::sound::Cue::Bookmark);
+                            }
                         }
                     }
                 }
@@ -1964,23 +1985,27 @@ impl YejianDesktopApp {
 }
 
 impl eframe::App for YejianDesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.frame_count += 1;
-        let ppp = ctx.pixels_per_point();
-
-        self.drain_worker_events(&ctx);
-
+    // eframe also calls logic when a minimized window or background tab isn't painted.
+    // Drive clocks from elapsed time and stop the cabin bed even if no UI pass follows.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.focus_timer.visible {
+            let cycles = self.focus_timer.completed_cycles;
             self.focus_timer.tick();
+            if self.focus_timer.completed_cycles > cycles {
+                self.sound.play(crate::sound::Cue::Timer);
+                self.push_toast(
+                    crate::i18n::tr(
+                        "专注结束，休息片刻吧",
+                        "Session complete. Time for a break.",
+                    ),
+                    false,
+                );
+            }
             if self.focus_timer.running && !self.qa_mode {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
         if self.focus_flight.is_flying() {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                self.focus_flight.note_page_visit(tab.current_page);
-            }
             if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
                 if !self.qa_mode {
                     let _ = self.flight_store.save_state(&self.focus_flight.log);
@@ -2008,6 +2033,20 @@ impl eframe::App for YejianDesktopApp {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
+        self.focus_flight.sync_sound(&mut self.sound);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let previous = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| (tab.id, tab.current_page));
+        self.frame_count += 1;
+        let ppp = ctx.pixels_per_point();
+
+        self.drain_worker_events(&ctx);
+
         if let Some(t) = &self.toast
             && t.created_at.elapsed() >= Duration::from_secs(4)
         {
@@ -2245,6 +2284,7 @@ impl eframe::App for YejianDesktopApp {
             match wa {
                 WelcomeAction::OpenFileDialog => self.open_file_dialog(),
                 WelcomeAction::OpenSample => self.open_sample_pdf(),
+                WelcomeAction::OpenFlight => self.focus_flight.open_boarding(),
                 WelcomeAction::OpenRecentPath(p) => self.open_pdf_path(&p, None, false),
             }
         }
@@ -2286,28 +2326,19 @@ impl eframe::App for YejianDesktopApp {
             self.apply_chrome_actions(&ctx, ink_actions);
         }
 
-        let mini_hud_offset = if self.focus_timer.visible && !self.tabs.is_empty() {
-            218.0
-        } else {
-            0.0
-        };
         show_flight_mini_hud(
             &ctx,
             &mut self.focus_flight,
             central_viewport_rect,
-            mini_hud_offset,
+            self.focus_timer.visible && !self.tabs.is_empty(),
             &palette,
         );
 
         let flight_doc_ctx = self.active_flight_doc_ctx();
-        let flight_actions = show_focus_flight_modal(
-            &ctx,
-            &mut self.focus_flight,
-            &flight_doc_ctx,
-            &palette,
-        );
+        let flight_actions =
+            show_focus_flight_modal(&ctx, &mut self.focus_flight, &flight_doc_ctx, &palette);
         self.apply_flight_actions(flight_actions);
-
+        self.focus_flight.sync_sound(&mut self.sound);
         let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let search_actions = show_floating_search_bar(
@@ -2319,6 +2350,19 @@ impl eframe::App for YejianDesktopApp {
                 &palette,
             );
             self.apply_search_actions(search_actions);
+        }
+
+        if self.focus_flight.is_flying()
+            && let Some(tab) = self.tabs.get(self.active_tab)
+        {
+            self.focus_flight.note_page_visit(tab.current_page);
+        }
+        if self.focus_flight.log.sound.reading
+            && let (Some((id, page)), Some(tab)) = (previous, self.tabs.get(self.active_tab))
+            && id == tab.id
+            && page != tab.current_page
+        {
+            self.sound.play(crate::sound::Cue::Page);
         }
 
         let toolkit_busy = self.worker.is_toolkit_busy();

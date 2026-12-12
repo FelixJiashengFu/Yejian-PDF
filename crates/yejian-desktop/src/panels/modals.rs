@@ -1,6 +1,6 @@
 //! Encrypted PDF password modal (never bypasses encryption) and non-blocking toast overlay.
 
-use eframe::egui::{self, Margin, RichText, Sense, Vec2, pos2};
+use eframe::egui::{self, Align2, Margin, RichText, Sense, Stroke, Vec2, vec2};
 
 use crate::glass::Surface;
 use crate::icons::{IconKind, paint_icon};
@@ -35,19 +35,19 @@ pub fn show_password_modal(
                     .cover(0.95),
                 Margin::same(20),
                 |ui| {
-                    ui.set_width(360.0);
+                    ui.set_width((ctx.content_rect().width() - 72.0).clamp(212.0, 360.0));
                     ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
                         ui.painter().add(
                             palette
                                 .glass(Surface::Lens)
-                                .radius(15.0)
+                                .radius(12.0)
                                 .tint(palette.accent)
                                 .shape(ui.ctx(), ir),
                         );
                         paint_icon(
                             ui.painter(),
-                            ir.shrink(8.0),
+                            ir.shrink(10.0),
                             IconKind::Lock,
                             palette.accent_fg,
                         );
@@ -67,24 +67,25 @@ pub fn show_password_modal(
                                 .file_name()
                                 .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| modal.path.display().to_string());
-                            ui.label(
-                                RichText::new(crate::trf!(
-                                    "请输入「{name}」的打开密码",
-                                    "Enter the password for “{name}”"
-                                ))
-                                .size(12.0)
-                                .color(palette.text_secondary),
-                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&name)
+                                        .size(12.0)
+                                        .color(palette.text_secondary),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(name);
                         });
                     });
 
-                    ui.add_space(14.0);
+                    ui.add_space(10.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut modal.password_input)
                             .password(true)
                             .desired_width(f32::INFINITY)
                             .margin(Margin::symmetric(12, 8))
-                            .hint_text(crate::i18n::tr("输入 PDF 密码...", "PDF password...")),
+                            .hint_text(crate::i18n::tr("输入打开密码", "Enter the PDF password")),
                     );
                     if modal.focus_requested {
                         resp.request_focus();
@@ -93,39 +94,46 @@ pub fn show_password_modal(
 
                     if let Some(err) = &modal.error_message {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(err).size(11.5).color(palette.danger));
+                        ui.add(
+                            egui::Label::new(RichText::new(err).size(12.0).color(palette.danger))
+                                .wrap(),
+                        );
                     }
 
-                    ui.add_space(16.0);
+                    ui.add_space(10.0);
                     let submit_enter =
                         resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        if crate::glass_ui::button(
-                            ui,
-                            crate::i18n::tr("解锁打开", "Unlock"),
-                            true,
-                            palette,
-                        )
-                        .clicked()
-                            || submit_enter
-                        {
-                            action = Some(PasswordModalAction::Submit {
-                                path: modal.path.clone(),
-                                password: modal.password_input.clone(),
-                            });
-                        }
-                        if crate::glass_ui::button(
-                            ui,
-                            crate::i18n::tr("取消", "Cancel"),
-                            false,
-                            palette,
-                        )
-                        .clicked()
-                        {
-                            action = Some(PasswordModalAction::Cancel);
-                        }
-                    });
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 30.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if crate::glass_ui::button(
+                                ui,
+                                crate::i18n::tr("解锁打开", "Unlock"),
+                                true,
+                                palette,
+                            )
+                            .clicked()
+                                || submit_enter
+                            {
+                                action = Some(PasswordModalAction::Submit {
+                                    path: modal.path.clone(),
+                                    password: modal.password_input.clone(),
+                                });
+                            }
+                            if crate::glass_ui::button(
+                                ui,
+                                crate::i18n::tr("取消", "Cancel"),
+                                false,
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                action = Some(PasswordModalAction::Cancel);
+                            }
+                        },
+                    );
                 },
             );
         });
@@ -140,30 +148,64 @@ pub fn show_toast_overlay(
     palette: &YejianPalette,
 ) {
     let screen = ctx.content_rect();
-    let pos = pos2(
-        (screen.right() - right_panel_width - 320.0).max(16.0),
-        (screen.bottom() - 78.0).max(52.0),
-    );
+    let width = (screen.width() - right_panel_width - 60.0).clamp(200.0, 358.0);
+    let right_margin = (right_panel_width + 16.0)
+        .min(screen.width() - width - 38.0)
+        .max(8.0);
+    let elapsed = toast.created_at.elapsed().as_secs_f32();
+    // A brief arrival and exit. Stay idle for the rest of the four-second lifetime.
+    let alpha = (elapsed / 0.14).min((4.0 - elapsed) / 0.22).clamp(0.0, 1.0);
+    if alpha < 1.0 {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+            (3.78 - elapsed).max(0.0),
+        ));
+    }
     egui::Area::new(egui::Id::unique("yejian_toast_overlay"))
-        .fixed_pos(pos)
+        .anchor(
+            Align2::RIGHT_BOTTOM,
+            vec2(-right_margin, -84.0 + 6.0 * (1.0 - alpha)),
+        )
         .order(egui::Order::Tooltip)
+        .interactable(false)
         .show(ctx, |ui| {
-            floating_glass(ui, palette, 18.0, Margin::symmetric(14, 9), |ui| {
-                ui.set_max_width(320.0);
+            ui.multiply_opacity(alpha);
+            floating_glass(ui, palette, 15.0, Margin::symmetric(14, 10), |ui| {
+                ui.set_max_width(width);
                 ui.horizontal(|ui| {
-                    let dot_c = if toast.is_error {
+                    let color = if toast.is_error {
                         palette.danger
                     } else {
                         palette.success
                     };
-                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                    let (badge, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    let c = badge.center();
                     ui.painter()
-                        .circle_filled(dr.center(), 6.0, dot_c.gamma_multiply(0.25));
-                    ui.painter().circle_filled(dr.center(), 3.6, dot_c);
-                    ui.label(
-                        RichText::new(&toast.message)
-                            .size(12.0)
-                            .color(palette.text_primary),
+                        .circle_filled(c, 12.0, color.gamma_multiply(0.16));
+                    if toast.is_error {
+                        ui.painter().line_segment(
+                            [c - vec2(0.0, 5.0), c + vec2(0.0, 1.0)],
+                            Stroke::new(2.0, color),
+                        );
+                        ui.painter().circle_filled(c + vec2(0.0, 4.5), 1.2, color);
+                    } else {
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                c + vec2(-5.0, 0.0),
+                                c + vec2(-1.4, 3.6),
+                                c + vec2(5.0, -4.0),
+                            ],
+                            Stroke::new(1.8, color),
+                        ));
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&toast.message)
+                                .size(12.5)
+                                .color(palette.text_primary),
+                        )
+                        .wrap(),
                     );
                 });
             });

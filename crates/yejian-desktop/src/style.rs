@@ -9,6 +9,9 @@ use yejian_core::{Polarity, UiTone};
 
 use crate::glass::{Glass, Surface};
 
+#[path = "style/art.rs"]
+pub mod art;
+
 /// Iconic Yejian vermilion seal color (`页` stamp).
 pub const YEJIAN_SEAL_BG: Color32 = Color32::from_rgb(194, 70, 56);
 pub const YEJIAN_SEAL_BORDER: Color32 = Color32::from_rgb(218, 96, 80);
@@ -34,7 +37,7 @@ pub struct YejianPalette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent_warm: Color32,
-    /// Interactive accent: the seal vermilion, tuned for glass (switches, slider fills, tinted glass).
+    /// Interactive accent: deep jade, tuned for glass (switches, slider fills, tinted glass).
     pub accent: Color32,
     /// Text on tinted accent glass.
     pub accent_fg: Color32,
@@ -58,7 +61,7 @@ impl YejianPalette {
         if is_dark {
             Self {
                 is_dark: true,
-                pill_bg: u(34, 35, 41, 214),
+                pill_bg: u(24, 38, 43, 214),
                 card_bg: u(255, 255, 255, 14),
                 card_hover: u(255, 255, 255, 26),
                 card_active: u(255, 255, 255, 38),
@@ -67,19 +70,19 @@ impl YejianPalette {
                 border_strong: u(245, 245, 247, 150),
                 divider: u(255, 255, 255, 20),
                 text_primary: Color32::from_rgb(245, 245, 247),
-                text_secondary: Color32::from_rgb(178, 179, 188),
-                text_muted: Color32::from_rgb(141, 141, 149),
+                text_secondary: Color32::from_rgb(191, 205, 208),
+                text_muted: Color32::from_rgb(162, 180, 184),
                 accent_warm: Color32::from_rgb(232, 184, 112),
-                accent: Color32::from_rgb(240, 112, 92),
-                accent_fg: Color32::from_rgb(255, 250, 246),
-                track: Color32::from_rgb(52, 53, 59),
+                accent: Color32::from_rgb(110, 218, 199),
+                accent_fg: Color32::from_rgb(8, 44, 45),
+                track: Color32::from_rgb(62, 76, 81),
                 page_shadow: u(0, 0, 0, 120),
                 search_fill: u(235, 180, 48, 86),
                 search_active_fill: u(246, 152, 42, 130),
                 search_active_stroke: Color32::from_rgb(255, 188, 72),
-                selection_fill: u(92, 158, 245, 92),
+                selection_fill: u(85, 198, 185, 92),
                 ruler_dim: u(4, 6, 10, 72),
-                ruler_line: u(240, 112, 92, 140),
+                ruler_line: u(110, 218, 199, 140),
                 badge_bg: u(255, 255, 255, 22),
                 danger: Color32::from_rgb(255, 108, 98),
                 success: Color32::from_rgb(98, 210, 146),
@@ -93,22 +96,22 @@ impl YejianPalette {
                 card_active: u(255, 255, 255, 225),
                 input_bg: u(255, 255, 255, 150),
                 border_subtle: u(0, 0, 0, 20),
-                border_strong: u(29, 29, 31, 150),
+                border_strong: u(26, 44, 46, 150),
                 divider: u(0, 0, 0, 18),
-                text_primary: Color32::from_rgb(29, 29, 31),
-                text_secondary: Color32::from_rgb(84, 84, 92),
-                text_muted: Color32::from_rgb(120, 120, 128),
-                accent_warm: Color32::from_rgb(184, 112, 40),
-                accent: Color32::from_rgb(212, 76, 58),
+                text_primary: Color32::from_rgb(26, 44, 46),
+                text_secondary: Color32::from_rgb(65, 84, 88),
+                text_muted: Color32::from_rgb(87, 105, 109),
+                accent_warm: Color32::from_rgb(148, 87, 24),
+                accent: Color32::from_rgb(14, 102, 97),
                 accent_fg: Color32::from_rgb(255, 250, 246),
-                track: Color32::from_rgb(198, 197, 201),
-                page_shadow: u(24, 20, 14, 46),
+                track: Color32::from_rgb(193, 207, 205),
+                page_shadow: u(12, 36, 36, 44),
                 search_fill: u(244, 190, 48, 96),
                 search_active_fill: u(238, 138, 32, 135),
                 search_active_stroke: Color32::from_rgb(214, 108, 18),
-                selection_fill: u(54, 126, 232, 74),
+                selection_fill: u(22, 150, 138, 70),
                 ruler_dim: u(26, 22, 18, 46),
-                ruler_line: u(212, 76, 58, 140),
+                ruler_line: u(14, 102, 97, 140),
                 badge_bg: u(0, 0, 0, 14),
                 danger: Color32::from_rgb(214, 52, 48),
                 success: Color32::from_rgb(40, 150, 92),
@@ -231,9 +234,9 @@ pub fn apply_palette_to_context(ctx: &egui::Context, p: &YejianPalette) {
 
     let u = Color32::from_rgba_unmultiplied;
     let popup_fill = if p.is_dark {
-        u(36, 37, 43, 246)
+        u(24, 38, 43, 246)
     } else {
-        u(251, 251, 253, 248)
+        u(251, 251, 248, 248)
     };
     let rim = if p.is_dark {
         u(255, 255, 255, 30)
@@ -314,6 +317,7 @@ pub fn apply_palette_to_context(ctx: &egui::Context, p: &YejianPalette) {
 pub fn hex_to_color32(hex: &str) -> Color32 {
     let trimmed = hex.trim().trim_start_matches('#');
     if trimmed.len() == 6
+        && trimmed.is_ascii()
         && let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&trimmed[0..2], 16),
             u8::from_str_radix(&trimmed[2..4], 16),
@@ -338,5 +342,13 @@ pub fn floating_glass<R>(
     pad: Margin,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    crate::glass_ui::card(ui, p.glass(Surface::Float).radius(corner_radius), pad, add)
+    crate::glass_ui::card(
+        ui,
+        p.glass(Surface::Float)
+            .radius(corner_radius)
+            .frost(true)
+            .cover(0.96),
+        pad,
+        add,
+    )
 }

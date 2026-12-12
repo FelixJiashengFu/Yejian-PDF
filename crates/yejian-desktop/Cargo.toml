@@ -20,6 +20,10 @@ image.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+# Core Audio / WASAPI for native readers. Browsers use Web Audio directly.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+cpal = "0.18.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Enable the Linux window backends without pulling in eframe's optional GL renderer.
 egui-winit = { version = "0.38.0", default-features = false, features = ["wayland", "x11"] }

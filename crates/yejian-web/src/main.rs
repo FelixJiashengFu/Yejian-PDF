@@ -31,6 +31,9 @@ mod style;
 #[path = "../../yejian-desktop/src/panels/flight.rs"]
 #[allow(dead_code)]
 mod flight;
+#[path = "../../yejian-desktop/src/sound.rs"]
+#[allow(dead_code)]
+mod sound;
 
 mod app;
 mod platform;
