@@ -1125,6 +1125,36 @@ impl WebReaderApp {
 }
 
 impl eframe::App for WebReaderApp {
+    // eframe also calls logic when a minimized window or background tab isn't painted.
+    // Drive clocks from elapsed time and stop the cabin bed even if no UI pass follows.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.focus_flight.is_flying() {
+            if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
+                self.settings.flight_log = self.focus_flight.log.clone();
+                let city = find_airport(&rec.to_iata)
+                    .map(|a| {
+                        if crate::i18n::is_en() {
+                            a.city_en
+                        } else {
+                            a.city_zh
+                        }
+                    })
+                    .unwrap_or(rec.to_iata.as_str());
+                let msg = crate::trf!(
+                    "安全降落：{city} ({}) · +{:.0} km",
+                    "Landed in {city} ({}) · +{:.0} km",
+                    rec.to_iata,
+                    rec.distance_km
+                );
+                self.toast(ctx, msg);
+            }
+            if self.focus_flight.is_running() {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+        self.focus_flight.sync_sound(&mut self.sound);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_incoming(&ctx);
@@ -1172,32 +1202,8 @@ impl eframe::App for WebReaderApp {
             });
         self.show_bottom_pill(&ctx, &palette);
         self.show_ink_toolbar(&ctx, &palette);
-        if self.focus_flight.is_flying() {
-            if self.doc.is_some() {
-                self.focus_flight.note_page_visit(self.current_page);
-            }
-            if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
-                self.settings.flight_log = self.focus_flight.log.clone();
-                let city = find_airport(&rec.to_iata)
-                    .map(|a| {
-                        if crate::i18n::is_en() {
-                            a.city_en
-                        } else {
-                            a.city_zh
-                        }
-                    })
-                    .unwrap_or(rec.to_iata.as_str());
-                let msg = crate::trf!(
-                    "安全降落：{city} ({}) · +{:.0} km",
-                    "Landed in {city} ({}) · +{:.0} km",
-                    rec.to_iata,
-                    rec.distance_km
-                );
-                self.toast(&ctx, msg);
-            }
-            if self.focus_flight.is_running() {
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
-            }
+        if self.focus_flight.is_flying() && self.doc.is_some() {
+            self.focus_flight.note_page_visit(self.current_page);
         }
         show_flight_mini_hud(&ctx, &mut self.focus_flight, screen, false, &palette);
         let flight_doc = self

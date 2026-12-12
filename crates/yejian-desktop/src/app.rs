@@ -1642,8 +1642,11 @@ impl YejianDesktopApp {
                 SidebarAction::RemoveBookmark(id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if self.annotation_store.remove_bookmark(&key, &id).is_ok() {
+                        if let Ok(removed) = self.annotation_store.remove_bookmark(&key, &id) {
                             tab.annotations.bookmarks.retain(|b| b.id != id);
+                            if removed && self.focus_flight.log.sound.reading {
+                                self.sound.play(crate::sound::Cue::Bookmark);
+                            }
                         }
                     }
                 }
@@ -1982,17 +1985,9 @@ impl YejianDesktopApp {
 }
 
 impl eframe::App for YejianDesktopApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let previous = self
-            .tabs
-            .get(self.active_tab)
-            .map(|tab| (tab.id, tab.current_page));
-        self.frame_count += 1;
-        let ppp = ctx.pixels_per_point();
-
-        self.drain_worker_events(&ctx);
-
+    // eframe also calls logic when a minimized window or background tab isn't painted.
+    // Drive clocks from elapsed time and stop the cabin bed even if no UI pass follows.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.focus_timer.visible {
             let cycles = self.focus_timer.completed_cycles;
             self.focus_timer.tick();
@@ -2011,9 +2006,6 @@ impl eframe::App for YejianDesktopApp {
             }
         }
         if self.focus_flight.is_flying() {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                self.focus_flight.note_page_visit(tab.current_page);
-            }
             if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
                 if !self.qa_mode {
                     let _ = self.flight_store.save_state(&self.focus_flight.log);
@@ -2041,6 +2033,20 @@ impl eframe::App for YejianDesktopApp {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
+        self.focus_flight.sync_sound(&mut self.sound);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let previous = self
+            .tabs
+            .get(self.active_tab)
+            .map(|tab| (tab.id, tab.current_page));
+        self.frame_count += 1;
+        let ppp = ctx.pixels_per_point();
+
+        self.drain_worker_events(&ctx);
+
         if let Some(t) = &self.toast
             && t.created_at.elapsed() >= Duration::from_secs(4)
         {
@@ -2333,14 +2339,6 @@ impl eframe::App for YejianDesktopApp {
             show_focus_flight_modal(&ctx, &mut self.focus_flight, &flight_doc_ctx, &palette);
         self.apply_flight_actions(flight_actions);
         self.focus_flight.sync_sound(&mut self.sound);
-        if self.focus_flight.log.sound.reading
-            && let (Some((id, page)), Some(tab)) = (previous, self.tabs.get(self.active_tab))
-            && id == tab.id
-            && page != tab.current_page
-        {
-            self.sound.play(crate::sound::Cue::Page);
-        }
-
         let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let search_actions = show_floating_search_bar(
@@ -2352,6 +2350,19 @@ impl eframe::App for YejianDesktopApp {
                 &palette,
             );
             self.apply_search_actions(search_actions);
+        }
+
+        if self.focus_flight.is_flying()
+            && let Some(tab) = self.tabs.get(self.active_tab)
+        {
+            self.focus_flight.note_page_visit(tab.current_page);
+        }
+        if self.focus_flight.log.sound.reading
+            && let (Some((id, page)), Some(tab)) = (previous, self.tabs.get(self.active_tab))
+            && id == tab.id
+            && page != tab.current_page
+        {
+            self.sound.play(crate::sound::Cue::Page);
         }
 
         let toolkit_busy = self.worker.is_toolkit_busy();
