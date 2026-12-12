@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>页间 PDF · Yejian PDF</title>
+  <meta name="description" content="页间 PDF 网页版：在 iPad 和浏览器里静心阅读 PDF，文件只在本机打开。Yejian PDF for iPad and the web.">
+  <meta name="theme-color" content="#f2efe6">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="页间">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f2efe6; overscroll-behavior: none; }
+    body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    #yejian_canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+    #yejian_loading {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; font: 15px/1.5 "Kaiti SC", "STKaiti", "KaiTi", serif; color: #274f4e; background: #f2efe6;
+    }
+    #yejian_loading img { width: 84px; height: 84px; border-radius: 20px; box-shadow: 0 10px 30px rgba(60, 40, 20, .18); }
+    #yejian_loading pre { max-width: 80vw; white-space: pre-wrap; font: 12px ui-monospace, monospace; }
+    .bar { width: 120px; height: 3px; border-radius: 3px; background: rgba(0,0,0,.08); overflow: hidden; }
+    .bar::after { content: ""; display: block; width: 40%; height: 100%; background: #0e6661; animation: slide 1.1s ease-in-out infinite; }
+    @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+    @media (prefers-color-scheme: dark) {
+      html, body, #yejian_loading { background: #15252c; color: #e2f1ed; }
+      .bar { background: #34464c; }
+      .bar::after { background: #6edac7; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .bar::after { animation: none; width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="yejian_canvas"></canvas>
+  <div id="yejian_loading">
+    <img src="icons/icon-192.png" alt="">
+    <div>正在载入页间 PDF · Loading</div>
+    <div class="bar"></div>
+  </div>
+  <noscript>页间 PDF 需要启用 JavaScript。Yejian PDF needs JavaScript.</noscript>
+  <script type="module">
+    // Apple Pencil: remember whether the current contact is a pen, so the reader can let the
+    // pencil write while fingers keep scrolling.
+    window.__yejianPen = false;
+    const markPointer = (e) => { window.__yejianPen = e.pointerType === "pen"; };
+    addEventListener("pointerdown", markPointer, { capture: true, passive: true });
+    addEventListener("pointermove", (e) => { if (e.buttons) markPointer(e); }, { capture: true, passive: true });
+    import init from "./yejian-web.js";
+    init().catch((e) => {
+      const el = document.getElementById("yejian_loading");
+      if (el) el.innerHTML = "<p>页间 PDF 无法启动 · Could not start</p><pre>" + String(e) + "</pre>";
+    });
+    if ("serviceWorker" in navigator && location.protocol === "https:") {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>
