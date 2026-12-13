@@ -33,3 +33,9 @@ egui-winit = { version = "0.38.0", default-features = false, features = ["waylan
 # taskbar, and the installer show the Yejian PDF icon instead of a generic
 # Rust binary icon.
 winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSURL", "objc2-core-services"] }
+objc2-core-services = { version = "0.3.2", default-features = false, features = ["AE", "AEDataModel", "AppleEvents"] }

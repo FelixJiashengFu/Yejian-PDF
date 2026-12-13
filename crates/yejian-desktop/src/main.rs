@@ -6,6 +6,8 @@ mod i18n;
 mod app;
 mod cache;
 mod cli;
+#[cfg(target_os = "macos")]
+mod finder;
 mod glass;
 mod glass_ui;
 mod icons;
@@ -99,9 +101,19 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    #[cfg(target_os = "macos")]
+    let finder = finder::Finder::install();
+
     eframe::run_native(
         "yejian_pdf_desktop",
         options,
-        Box::new(move |cc| Ok(Box::new(YejianDesktopApp::new(cc, cli)))),
+        Box::new(move |cc| {
+            Ok(Box::new(YejianDesktopApp::new(
+                cc,
+                cli,
+                #[cfg(target_os = "macos")]
+                finder,
+            )))
+        }),
     )
 }

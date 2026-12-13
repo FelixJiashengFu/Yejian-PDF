@@ -149,6 +149,12 @@ def package_mac(build, pdfium, package, version):
         plistlib.dump({
             "CFBundleDevelopmentRegion": "zh_CN",
             "CFBundleDisplayName": "页间 PDF",
+            "CFBundleDocumentTypes": [{
+                "CFBundleTypeName": "PDF Document",
+                "CFBundleTypeRole": "Viewer",
+                "LSItemContentTypes": ["com.adobe.pdf"],
+                "LSHandlerRank": "Alternate",
+            }],
             "CFBundleExecutable": desktop.name,
             "CFBundleIconFile": "Yejian.icns",
             "CFBundleIdentifier": "io.github.felixjiashengfu.yejian-pdf.rust",
