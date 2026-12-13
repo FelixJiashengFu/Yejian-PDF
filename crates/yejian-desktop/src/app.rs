@@ -73,6 +73,8 @@ struct QaScreenshotState {
 
 /// Top-level native Rust Desktop PDF Reader application.
 pub struct YejianDesktopApp {
+    #[cfg(target_os = "macos")]
+    finder: crate::finder::Finder,
     engine: PdfEngine,
     memory_store: ReadingMemoryStore,
     annotation_store: AnnotationStore,
@@ -132,7 +134,11 @@ pub struct YejianDesktopApp {
 }
 
 impl YejianDesktopApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, cli: CliArgs) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        cli: CliArgs,
+        #[cfg(target_os = "macos")] finder: crate::finder::Finder,
+    ) -> Self {
         configure_fonts_and_base_style(&cc.egui_ctx);
 
         let max_texture_dim = cc
@@ -298,6 +304,8 @@ impl YejianDesktopApp {
             0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0
         };
         let mut app = Self {
+            #[cfg(target_os = "macos")]
+            finder: finder.attach(&cc.egui_ctx),
             engine,
             memory_store,
             annotation_store,
@@ -1988,6 +1996,21 @@ impl eframe::App for YejianDesktopApp {
     // eframe also calls logic when a minimized window or background tab isn't painted.
     // Drive clocks from elapsed time and stop the cabin bed even if no UI pass follows.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Pause a multi-file request until the current password dialog is resolved.
+        #[cfg(target_os = "macos")]
+        if self.password_modal.is_none()
+            && let Some(path) = self.finder.next_path()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.open_pdf_path(&path, None, false);
+            while self.password_modal.is_none()
+                && let Some(path) = self.finder.next_path()
+            {
+                self.open_pdf_path(&path, None, false);
+            }
+        }
+
         if self.focus_timer.visible {
             let cycles = self.focus_timer.completed_cycles;
             self.focus_timer.tick();
