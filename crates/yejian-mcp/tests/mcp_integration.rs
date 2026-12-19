@@ -1243,3 +1243,89 @@ fn cli_doctor_print_config_and_toolkit_test() {
     assert!(Path::new(&rendered_png).is_file());
     assert!(render_json["width"].as_u64().unwrap() > 1100);
 }
+
+#[tokio::test]
+async fn mcp_enforces_page_range_and_split_limits() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    let server = McpServer::new(cfg);
+
+    // Oversized visited_pages in yejian_reading_stats must be rejected (not expanded or silently ignored)
+    let resp = rpc_call(
+        &server,
+        1,
+        "tools/call",
+        json!({
+            "name": "yejian_reading_stats",
+            "arguments": {
+                "action": "record_session",
+                "doc_key": "dos-check",
+                "total_pages": 100000,
+                "visited_pages": "1-100000"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resp["result"]["isError"], json!(true));
+    let err_text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        err_text.contains("visited_pages") || err_text.contains("maximum allowed"),
+        "Expected clear validation error for oversized visited_pages, got: {err_text}"
+    );
+    assert!(
+        server.stats_store.get_book_stats("dos-check").is_none(),
+        "Rejected record_session must not persist book stats"
+    );
+
+    // Valid visited_pages within the per-session limit still succeeds
+    let ok_res = call_tool_ok(
+        &server,
+        "yejian_reading_stats",
+        json!({
+            "action": "record_session",
+            "doc_key": "valid-book",
+            "total_pages": 20,
+            "start_page": 1,
+            "end_page": 5,
+            "visited_pages": "1-3,5,10-8"
+        }),
+    )
+    .await;
+    let ok_json: Value =
+        serde_json::from_str(ok_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ok_json["recorded"], json!(true));
+    assert_eq!(ok_json["session"]["pagesRead"], json!(7));
+
+    // Excessive semicolon-separated split ranges in yejian_pdf_toolkit must be rejected
+    let sample_path = tmp.path().join("sample.pdf");
+    fs::write(&sample_path, EMBEDDED_SAMPLE_PDF).unwrap();
+    let split_dir = tmp.path().join("split-out");
+    let too_many_ranges = std::iter::repeat_n("1", yejian_core::MAX_SPLIT_RANGES + 1)
+        .collect::<Vec<_>>()
+        .join(";");
+    let split_resp = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "split",
+                "file_path": sample_path.to_str().unwrap(),
+                "output_dir": split_dir.to_str().unwrap(),
+                "split_mode": "ranges",
+                "pages": too_many_ranges
+            }
+        }),
+    )
+    .await;
+    assert_eq!(split_resp["result"]["isError"], json!(true));
+    let split_err = split_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        split_err.contains("maximum allowed"),
+        "Expected clear validation error for excessive split ranges, got: {split_err}"
+    );
+}
