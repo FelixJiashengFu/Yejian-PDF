@@ -2,14 +2,15 @@
 //!
 //! Features:
 //! - Automatic runtime discovery (`YEJIAN_PDFIUM_PATH`, `YEJIAN_PDFIUM_LIB_DIR`, exe dir,
-//!   macOS `.app` `../Frameworks`, `./vendor/pdfium`, `~/.local/share/yejian-pdf/pdfium`, system).
+//!   exe dir `vendor/pdfium`, macOS `.app` `../Frameworks`, `~/.local/share/yejian-pdf/pdfium`,
+//!   system).
 //! - Always sets `use_lcd_text_rendering(false)` to avoid ClearType color fringing under dark themes.
 //! - Exact physical-pixel rendering up to 16384px + verified >250% tiled rendering.
 //! - Line-ordered text extraction + exact char/word bounding boxes, image object boxes (>16px),
 //!   recursive outline tree, page links, rotation, and encrypted PDF detection (never bypassed).
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::*;
@@ -64,27 +65,18 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         dirs.push(exe_dir.join("..").join("Frameworks"));
     }
 
-    // 3. Current working directory & ancestors' vendor/pdfium (works from workspace root or crate subdirs)
-    if let Ok(cwd) = std::env::current_dir() {
-        let mut cur = Some(cwd.as_path());
-        for _ in 0..5 {
-            let Some(c) = cur else { break };
-            dirs.push(c.join("vendor").join("pdfium"));
-            dirs.push(c.join("vendor").join("pdfium").join("lib"));
-            dirs.push(c.join("vendor").join("pdfium").join("bin"));
-            cur = c.parent();
+    // 3. Compile-time workspace manifest ancestor fallback (test builds only)
+    #[cfg(test)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(ws_root) = manifest_dir.parent().and_then(std::path::Path::parent) {
+            dirs.push(ws_root.join("vendor").join("pdfium"));
+            dirs.push(ws_root.join("vendor").join("pdfium").join("lib"));
+            dirs.push(ws_root.join("vendor").join("pdfium").join("bin"));
         }
     }
 
-    // 4. Compile-time workspace manifest ancestor fallback (helpful for cargo test in any cwd)
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(ws_root) = manifest_dir.parent().and_then(Path::parent) {
-        dirs.push(ws_root.join("vendor").join("pdfium"));
-        dirs.push(ws_root.join("vendor").join("pdfium").join("lib"));
-        dirs.push(ws_root.join("vendor").join("pdfium").join("bin"));
-    }
-
-    // 5. User-local shared installation directories
+    // 4. User-local shared installation directories
     if let Some(base) = directories::BaseDirs::new() {
         let home = base.home_dir();
         dirs.push(
@@ -727,4 +719,46 @@ fn group_chars_into_words(chars: &[CharBox]) -> Vec<TextRect> {
     }
 
     words
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    struct CwdGuard(PathBuf);
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn candidate_library_paths_excludes_cwd_and_ancestors() {
+        let original_cwd = std::env::current_dir().expect("current_dir should succeed");
+        let _guard = CwdGuard(original_cwd);
+
+        let temp = tempfile::tempdir().expect("tempdir should succeed");
+        let ancestor = temp.path().join("ancestor");
+        let workdir = ancestor.join("untrusted");
+        std::fs::create_dir_all(ancestor.join("vendor").join("pdfium")).unwrap();
+        std::fs::create_dir_all(workdir.join("vendor").join("pdfium")).unwrap();
+
+        std::env::set_current_dir(&workdir).expect("set_current_dir should succeed");
+        let current_cwd = std::env::current_dir().expect("current_dir after chdir should succeed");
+        let current_ancestor = current_cwd
+            .parent()
+            .expect("workdir should have a parent directory");
+
+        let candidates = candidate_library_paths();
+        for candidate in &candidates {
+            assert!(
+                !candidate.starts_with(&current_cwd)
+                    && !candidate.starts_with(current_ancestor)
+                    && !candidate.starts_with(temp.path()),
+                "unexpected CWD/ancestor candidate path: {}",
+                candidate.display()
+            );
+        }
+    }
 }
