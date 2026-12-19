@@ -117,8 +117,29 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool> {
     ))
 }
 
-/// Parse a 1-based page range specification (e.g. `"1-3,5,8-10"`) against `total_pages`.
+/// Maximum number of comma-separated segments accepted by [`parse_page_ranges`].
+pub const MAX_PAGE_RANGE_SEGMENTS: usize = 1024;
+
+/// Default maximum number of expanded pages returned by [`parse_page_ranges`].
+pub const MAX_EXPANDED_PAGES: usize = 10_000;
+
+/// Maximum number of range parts accepted by [`split_pdf`] in [`SplitMode::Ranges`].
+pub const MAX_SPLIT_RANGES: usize = 256;
+
+/// Parse a 1-based page range specification (e.g. `"1-3,5,8-10"`) against `total_pages`,
+/// enforcing [`MAX_PAGE_RANGE_SEGMENTS`] and [`MAX_EXPANDED_PAGES`].
 pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
+    parse_page_ranges_with_limit(spec, total_pages, MAX_EXPANDED_PAGES)
+}
+
+/// Parse a 1-based page range specification (e.g. `"1-3,5,8-10"`) against `total_pages`,
+/// rejecting inputs with more than [`MAX_PAGE_RANGE_SEGMENTS`] comma-separated segments or
+/// more than `max_pages` total expanded pages.
+pub fn parse_page_ranges_with_limit(
+    spec: &str,
+    total_pages: u32,
+    max_pages: usize,
+) -> Result<Vec<u32>> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
         return Err(YejianError::InvalidPageRange {
@@ -132,9 +153,25 @@ pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
             reason: "Document has 0 pages".to_string(),
         });
     }
+    if max_pages == 0 {
+        return Err(YejianError::InvalidPageRange {
+            spec: spec.to_string(),
+            reason: "Maximum allowed page count must be at least 1".to_string(),
+        });
+    }
 
     let mut pages = Vec::new();
+    let mut segment_count = 0usize;
     for part in trimmed.split(',') {
+        segment_count += 1;
+        if segment_count > MAX_PAGE_RANGE_SEGMENTS {
+            return Err(YejianError::InvalidPageRange {
+                spec: format!("{segment_count} segments"),
+                reason: format!(
+                    "Page range exceeds maximum allowed {MAX_PAGE_RANGE_SEGMENTS} segments"
+                ),
+            });
+        }
         let token = part.trim();
         if token.is_empty() {
             continue;
@@ -160,6 +197,21 @@ pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
                     reason: format!("Range {start}-{end} outside 1..={total_pages}"),
                 });
             }
+            let (lo, hi) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let range_len = u64::from(hi) - u64::from(lo) + 1;
+            let remaining = max_pages.saturating_sub(pages.len()) as u64;
+            if range_len > remaining {
+                return Err(YejianError::InvalidPageRange {
+                    spec: spec.to_string(),
+                    reason: format!(
+                        "Page range expands to more than the maximum allowed {max_pages} pages"
+                    ),
+                });
+            }
             if start <= end {
                 for p in start..=end {
                     pages.push(p);
@@ -178,6 +230,14 @@ pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
                 return Err(YejianError::InvalidPageRange {
                     spec: spec.to_string(),
                     reason: format!("Page {p} outside 1..={total_pages}"),
+                });
+            }
+            if pages.len() >= max_pages {
+                return Err(YejianError::InvalidPageRange {
+                    spec: spec.to_string(),
+                    reason: format!(
+                        "Page range expands to more than the maximum allowed {max_pages} pages"
+                    ),
                 });
             }
             pages.push(p);
@@ -335,6 +395,14 @@ pub fn split_pdf(
                 return Err(YejianError::InvalidPageRange {
                     spec: String::new(),
                     reason: "SplitMode::Ranges requires at least one range".to_string(),
+                });
+            }
+            if specs.len() > MAX_SPLIT_RANGES {
+                return Err(YejianError::InvalidPageRange {
+                    spec: format!("{} ranges", specs.len()),
+                    reason: format!(
+                        "SplitMode::Ranges exceeds maximum allowed {MAX_SPLIT_RANGES} range parts"
+                    ),
                 });
             }
             specs

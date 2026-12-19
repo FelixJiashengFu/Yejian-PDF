@@ -12,16 +12,19 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use yejian_core::{
     BACKGROUNDS, BackgroundGroup, DocumentMemoryPatch, GlobalPreferencesPatch, HighlightColor,
-    HtmlExportOptions, ImageOutputFormat, KEYBOARD_SHORTCUTS, NewReadingSession, PAPER_INKS,
-    PRESET_COMBINATIONS_COUNT, PRODUCT_SCOPE, PageRotation, Polarity, RELEASE_ASSETS,
+    HtmlExportOptions, ImageOutputFormat, KEYBOARD_SHORTCUTS, MAX_SPLIT_RANGES, NewReadingSession,
+    PAPER_INKS, PRESET_COMBINATIONS_COUNT, PRODUCT_SCOPE, PageRotation, Polarity, RELEASE_ASSETS,
     RenderPageRequest, SearchOptions, SplitMode, ThemeRenderOptions, YEJIAN_LEGACY_RELEASE_VERSION,
     YEJIAN_RELEASE_TAG_URL, YEJIAN_REPO_URL, YEJIAN_RUST_VERSION, atomic_write_file,
     compose_page_on_scene, compose_thumbnail_grid, encode_image, export_interactive_reader_html,
     extract_pages, filter_backgrounds, filter_paper_inks, flatten_outline, inspect_pdf_details,
-    make_doc_key, merge_pdfs, now_iso8601, parse_page_ranges, recommend_themes, resolve_background,
-    resolve_paper_ink, resolve_safe_local_path, rotate_pages_and_save, search_document, split_pdf,
-    verify_release_asset,
+    make_doc_key, merge_pdfs, now_iso8601, parse_page_ranges_with_limit, recommend_themes,
+    resolve_background, resolve_paper_ink, resolve_safe_local_path, rotate_pages_and_save,
+    search_document, split_pdf, verify_release_asset,
 };
+
+/// Maximum number of expanded pages accepted in a single `record_session` MCP call.
+const MAX_SESSION_VISITED_PAGES: usize = 1_000;
 
 use crate::pdf_loader::{format_bytes, load_pdf_source};
 use crate::protocol::McpServer;
@@ -980,12 +983,19 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
                             "Parameter \"pages\" (semicolon-separated ranges e.g. \"1-2;3-4\") is required when split_mode=ranges"
                         )
                     })?;
-                    let parsed: Vec<String> = raw_ranges
+                    let mut parsed = Vec::new();
+                    for part in raw_ranges
                         .split(';')
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .collect();
+                    {
+                        if parsed.len() >= MAX_SPLIT_RANGES {
+                            bail!(
+                                "Parameter \"pages\" exceeds maximum allowed {MAX_SPLIT_RANGES} semicolon-separated ranges"
+                            );
+                        }
+                        parsed.push(part.to_string());
+                    }
                     if parsed.is_empty() {
                         bail!("No valid ranges provided in \"pages\"");
                     }
@@ -1101,8 +1111,12 @@ pub fn tool_reading_stats(server: &McpServer, args: &Map<String, Value>) -> Resu
             let start_page = get_opt_u32(args, "start_page").unwrap_or(1).max(1);
             let end_page = get_opt_u32(args, "end_page").unwrap_or(start_page).max(1);
             let visited_pages = match get_opt_str(args, "visited_pages") {
-                Some(spec) => parse_page_ranges(&spec, total_pages.max(end_page))
-                    .unwrap_or_else(|_| vec![start_page, end_page]),
+                Some(spec) => parse_page_ranges_with_limit(
+                    &spec,
+                    total_pages.max(end_page),
+                    MAX_SESSION_VISITED_PAGES,
+                )
+                .map_err(|e| anyhow!("Invalid \"visited_pages\": {e}"))?,
                 None => {
                     let lo = start_page.min(end_page);
                     let hi = start_page.max(end_page);
