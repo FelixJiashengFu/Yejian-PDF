@@ -141,6 +141,16 @@ impl PdfBackendImpl for HayroDocument {
     }
 
     fn extract_page_text(&self, page: u32) -> Result<PageTextData> {
+        let text = self.extract_plain_text(page)?;
+        Ok(PageTextData {
+            page,
+            text,
+            chars: Vec::new(),
+            words: Vec::new(),
+        })
+    }
+
+    fn extract_plain_text(&self, page: u32) -> Result<String> {
         // Basic text fallback via lopdf when PDFium is absent
         let text = lopdf::Document::load_mem(&self.bytes)
             .ok()
@@ -152,12 +162,7 @@ impl PdfBackendImpl for HayroDocument {
                 doc.extract_text(&[page]).ok()
             })
             .unwrap_or_default();
-        Ok(PageTextData {
-            page,
-            text,
-            chars: Vec::new(),
-            words: Vec::new(),
-        })
+        Ok(text)
     }
 
     fn image_object_boxes(
