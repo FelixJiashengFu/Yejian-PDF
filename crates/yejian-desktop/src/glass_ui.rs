@@ -507,11 +507,25 @@ pub fn segmented(
 
 /// Glass switch (Switch: flip). The thumb is a glass lens that swells while held.
 pub fn switch(ui: &mut Ui, on: &mut bool, palette: &YejianPalette) -> Response {
+    switch_labeled(ui, on, "", palette)
+}
+
+/// Glass switch with an explicit programmatic accessibility label.
+pub fn switch_labeled(
+    ui: &mut Ui,
+    on: &mut bool,
+    label: &str,
+    palette: &YejianPalette,
+) -> Response {
     let size = vec2(44.0, 26.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if ui.is_rect_visible(rect) {
         let ctx = ui.ctx().clone();
@@ -554,6 +568,14 @@ pub fn switch(ui: &mut Ui, on: &mut bool, palette: &YejianPalette) -> Response {
             .opacity(1.0 - 0.35 * held.clamp(0.0, 1.0))
             .lit(light, at);
         ui.painter().add(glass.shape(&ctx, thumb));
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                size.y * 0.5,
+                egui::Stroke::new(1.5, palette.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
     }
     resp
 }
@@ -565,11 +587,13 @@ pub fn switch_row(
     label: impl Into<egui::WidgetText>,
     palette: &YejianPalette,
 ) -> Response {
+    let widget_text: egui::WidgetText = label.into();
+    let name = widget_text.text().to_owned();
     let mut out = None;
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(label).wrap());
+        ui.add(egui::Label::new(widget_text).wrap());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            out = Some(switch(ui, on, palette));
+            out = Some(switch_labeled(ui, on, &name, palette));
         });
     });
     out.expect("switch row always shows its switch")
@@ -581,6 +605,17 @@ pub fn slider(
     ui: &mut Ui,
     value: &mut f32,
     range: RangeInclusive<f32>,
+    palette: &YejianPalette,
+) -> Response {
+    slider_labeled(ui, value, range, "", palette)
+}
+
+/// Glass range slider with an explicit programmatic accessibility label.
+pub fn slider_labeled(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    label: &str,
     palette: &YejianPalette,
 ) -> Response {
     let height = 24.0;
@@ -620,6 +655,13 @@ pub fn slider(
             resp.mark_changed();
         }
     }
+
+    resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label));
+    ui.ctx().accesskit_node_builder(resp.id, |b| {
+        b.set_min_numeric_value(f64::from(lo));
+        b.set_max_numeric_value(f64::from(hi));
+        b.set_numeric_value(f64::from(*value));
+    });
 
     if ui.is_rect_visible(rect) {
         let ctx = ui.ctx().clone();
@@ -661,6 +703,14 @@ pub fn slider(
             .opacity(1.0 - 0.3 * swell.clamp(0.0, 1.0))
             .lit(light, at);
         ui.painter().add(glass.shape(&ctx, thumb));
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                height * 0.5,
+                egui::Stroke::new(1.5, palette.accent),
+                egui::StrokeKind::Outside,
+            );
+        }
         if active {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
