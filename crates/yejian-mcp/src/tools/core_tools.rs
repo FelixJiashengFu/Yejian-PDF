@@ -113,7 +113,7 @@ pub fn tool_list_themes(args: &Map<String, Value>) -> Result<Value> {
 // =============================================================================
 // 2. yejian_get_product_info
 // =============================================================================
-pub fn tool_get_product_info(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
+pub async fn tool_get_product_info(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let section = get_opt_str(args, "section").unwrap_or_else(|| "all".to_string());
     let mut obj = Map::new();
     obj.insert("product".into(), json!("Yejian PDF (页间 PDF)"));
@@ -155,8 +155,12 @@ pub fn tool_get_product_info(server: &McpServer, args: &Map<String, Value>) -> R
     }
 
     if let Some(verify_path) = get_opt_str(args, "verify_file_path") {
-        let safe_path = resolve_safe_local_path(&verify_path, &server.config.allowed_dirs)?;
-        let verification = verify_release_asset(&safe_path)?;
+        let allowed_dirs = server.config.allowed_dirs.clone();
+        let verification = tokio::task::spawn_blocking(move || -> Result<_> {
+            let safe_path = resolve_safe_local_path(&verify_path, &allowed_dirs)?;
+            Ok(verify_release_asset(&safe_path)?)
+        })
+        .await??;
         obj.insert("verification".into(), serde_json::to_value(verification)?);
     }
 
@@ -171,21 +175,31 @@ pub fn tool_get_product_info(server: &McpServer, args: &Map<String, Value>) -> R
 pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
     let include_outline = get_opt_bool(args, "include_outline").unwrap_or(true);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
 
     let doc = loaded.doc.clone();
-    let (page_count, page1_size, metadata, outline_tree) = tokio::task::spawn_blocking(move || {
-        let count = doc.page_count();
-        let size1 = if count >= 1 {
-            doc.page_size_pt(1).ok()
-        } else {
-            None
-        };
-        let meta = doc.metadata().unwrap_or_default();
-        let outline = doc.outline().unwrap_or_default();
-        (count, size1, meta, outline)
-    })
-    .await?;
+    let memory_store = server.memory_store.clone();
+    let (page_count, page1_size, metadata, outline_tree, saved_memory) =
+        tokio::task::spawn_blocking(move || {
+            let count = doc.page_count();
+            let size1 = if count >= 1 {
+                doc.page_size_pt(1).ok()
+            } else {
+                None
+            };
+            let meta = doc.metadata().unwrap_or_default();
+            let outline = doc.outline().unwrap_or_default();
+            let saved = memory_store.get_document(doc.doc_key());
+            (count, size1, meta, outline, saved)
+        })
+        .await?;
 
     let outline_count = count_outline_nodes(&outline_tree);
     let outline_flat = if include_outline {
@@ -193,7 +207,6 @@ pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Res
     } else {
         Vec::new()
     };
-    let saved_memory = server.memory_store.get_document(loaded.doc.doc_key());
 
     let payload = json!({
         "fileName": loaded.doc.file_name(),
@@ -218,7 +231,14 @@ pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Res
 // =============================================================================
 pub async fn tool_read_pages(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -260,17 +280,18 @@ pub async fn tool_read_pages(server: &McpServer, args: &Map<String, Value>) -> R
         .await??;
 
     if save_progress && let Some(&(last_read, _)) = pages_out.last() {
-        let _ = server.memory_store.save_document(
-            loaded.doc.doc_key(),
-            DocumentMemoryPatch {
-                file_name: Some(loaded.doc.file_name().to_string()),
-                file_size_bytes: Some(loaded.doc.file_size_bytes()),
-                last_page: Some(last_read),
-                total_pages: Some(total_pages),
-                file_path: loaded.local_file_path.clone(),
-                ..Default::default()
-            },
-        );
+        let memory_store = server.memory_store.clone();
+        let doc_key = loaded.doc.doc_key().to_string();
+        let patch = DocumentMemoryPatch {
+            file_name: Some(loaded.doc.file_name().to_string()),
+            file_size_bytes: Some(loaded.doc.file_size_bytes()),
+            last_page: Some(last_read),
+            total_pages: Some(total_pages),
+            file_path: loaded.local_file_path.clone(),
+            ..Default::default()
+        };
+        let _ =
+            tokio::task::spawn_blocking(move || memory_store.save_document(&doc_key, patch)).await;
     }
 
     let actual_end = pages_out.last().map(|(p, _)| *p).unwrap_or(end_page);
@@ -314,7 +335,14 @@ pub async fn tool_search_pdf(server: &McpServer, args: &Map<String, Value>) -> R
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Missing required parameter \"query\" / 缺少搜索关键词 query"))?;
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
 
     let opts = SearchOptions {
         query,
@@ -336,7 +364,14 @@ pub async fn tool_search_pdf(server: &McpServer, args: &Map<String, Value>) -> R
 // =============================================================================
 pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let page = get_opt_u32(args, "page").unwrap_or(1);
@@ -398,42 +433,70 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
 
     let doc = loaded.doc.clone();
     let theme_opts_render = theme_opts.clone();
-    let encoded = tokio::task::spawn_blocking(move || -> Result<_> {
-        let req = RenderPageRequest::at_scale(page, scale)
-            .with_rotation(rotation)
-            .with_image_boxes(theme_opts_render.preserve_images);
-        let bmp = doc.render_page_themed(&req, &theme_opts_render)?;
-        let composed = if let Some(bg) = bg_preset {
-            compose_page_on_scene(&bmp.image, bg, dim_percent, blur_px)
-        } else {
-            bmp.image
-        };
-        Ok(encode_image(&composed, format)?)
-    })
-    .await??;
+    let allowed_dirs = server.config.allowed_dirs.clone();
+    let (width, height, encoded_format, mime_type, byte_len, saved_out, b64) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let req = RenderPageRequest::at_scale(page, scale)
+                .with_rotation(rotation)
+                .with_image_boxes(theme_opts_render.preserve_images);
+            let bmp = doc.render_page_themed(&req, &theme_opts_render)?;
+            let composed = if let Some(bg) = bg_preset {
+                compose_page_on_scene(&bmp.image, bg, dim_percent, blur_px)
+            } else {
+                bmp.image
+            };
+            let encoded = encode_image(&composed, format)?;
+            let byte_len = encoded.bytes.len();
+            if let Some(out_raw) = output_path {
+                let safe_out = resolve_safe_local_path(&out_raw, &allowed_dirs)?;
+                atomic_write_file(&safe_out, &encoded.bytes)?;
+                Ok((
+                    encoded.width,
+                    encoded.height,
+                    encoded.format,
+                    encoded.mime_type,
+                    byte_len,
+                    Some(safe_out),
+                    None,
+                ))
+            } else {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
+                Ok((
+                    encoded.width,
+                    encoded.height,
+                    encoded.format,
+                    encoded.mime_type,
+                    byte_len,
+                    None,
+                    Some(b64),
+                ))
+            }
+        })
+        .await??;
 
     if save_progress {
-        let _ = server.memory_store.save_document(
-            loaded.doc.doc_key(),
-            DocumentMemoryPatch {
-                file_name: Some(loaded.doc.file_name().to_string()),
-                file_size_bytes: Some(loaded.doc.file_size_bytes()),
-                last_page: Some(page),
-                total_pages: Some(total_pages),
-                zoom: Some(zoom),
-                background: Some(bg_preset.map(|b| b.id).unwrap_or("none").to_string()),
-                paper_ink: Some(resolved_ink.id.clone()),
-                custom_paper_color: custom_paper,
-                custom_ink_color: custom_ink,
-                file_path: loaded.local_file_path.clone(),
-                rotation: Some(rotation),
-                preserve_images: Some(theme_opts.preserve_images),
-                contrast: Some(theme_opts.contrast),
-                gamma: Some(theme_opts.gamma),
-                sharpen: Some(theme_opts.sharpen),
-                ..Default::default()
-            },
-        );
+        let memory_store = server.memory_store.clone();
+        let doc_key = loaded.doc.doc_key().to_string();
+        let patch = DocumentMemoryPatch {
+            file_name: Some(loaded.doc.file_name().to_string()),
+            file_size_bytes: Some(loaded.doc.file_size_bytes()),
+            last_page: Some(page),
+            total_pages: Some(total_pages),
+            zoom: Some(zoom),
+            background: Some(bg_preset.map(|b| b.id).unwrap_or("none").to_string()),
+            paper_ink: Some(resolved_ink.id.clone()),
+            custom_paper_color: custom_paper,
+            custom_ink_color: custom_ink,
+            file_path: loaded.local_file_path.clone(),
+            rotation: Some(rotation),
+            preserve_images: Some(theme_opts.preserve_images),
+            contrast: Some(theme_opts.contrast),
+            gamma: Some(theme_opts.gamma),
+            sharpen: Some(theme_opts.sharpen),
+            ..Default::default()
+        };
+        let _ =
+            tokio::task::spawn_blocking(move || memory_store.save_document(&doc_key, patch)).await;
     }
 
     let bg_label = match bg_preset {
@@ -446,8 +509,8 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
         page,
         total_pages,
         loaded.doc.backend_name(),
-        encoded.width,
-        encoded.height,
+        width,
+        height,
         zoom,
         dpr,
         rotation.degrees(),
@@ -455,24 +518,21 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
         resolved_ink.id,
         resolved_ink.name_zh,
         theme_opts.preserve_images,
-        encoded.format.as_str(),
-        format_bytes(encoded.bytes.len() as u64)
+        encoded_format.as_str(),
+        format_bytes(byte_len as u64)
     );
 
-    if let Some(out_raw) = output_path {
-        let safe_out = resolve_safe_local_path(&out_raw, &server.config.allowed_dirs)?;
-        atomic_write_file(&safe_out, &encoded.bytes)?;
+    if let Some(safe_out) = saved_out {
         return Ok(text_result(format!(
             "{summary}\nSaved to: {}",
             safe_out.display()
         )));
     }
 
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
     Ok(json!({
         "content": [
             { "type": "text", "text": summary },
-            { "type": "image", "data": b64, "mimeType": encoded.mime_type }
+            { "type": "image", "data": b64.unwrap_or_default(), "mimeType": mime_type }
         ]
     }))
 }
@@ -485,7 +545,14 @@ pub async fn tool_render_thumbnails(
     args: &Map<String, Value>,
 ) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -509,41 +576,61 @@ pub async fn tool_render_thumbnails(
 
     let thumb_width = (220.0 * dpr).round().clamp(160.0, 720.0) as u32;
     let doc = loaded.doc.clone();
-    let encoded = tokio::task::spawn_blocking(move || -> Result<_> {
-        let mut thumbs = Vec::with_capacity((end_page - start_page + 1) as usize);
-        for p in start_page..=end_page {
-            let req = RenderPageRequest::at_width(p, thumb_width)
-                .with_image_boxes(theme_opts.preserve_images);
-            let bmp = doc.render_page_themed(&req, &theme_opts)?;
-            thumbs.push((p, bmp.image));
-        }
-        let grid_img = compose_thumbnail_grid(&thumbs, columns, bg_preset);
-        Ok(encode_image(&grid_img, format)?)
-    })
-    .await??;
+    let allowed_dirs = server.config.allowed_dirs.clone();
+    let (width, height, mime_type, byte_len, saved_out, b64) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut thumbs = Vec::with_capacity((end_page - start_page + 1) as usize);
+            for p in start_page..=end_page {
+                let req = RenderPageRequest::at_width(p, thumb_width)
+                    .with_image_boxes(theme_opts.preserve_images);
+                let bmp = doc.render_page_themed(&req, &theme_opts)?;
+                thumbs.push((p, bmp.image));
+            }
+            let grid_img = compose_thumbnail_grid(&thumbs, columns, bg_preset);
+            let encoded = encode_image(&grid_img, format)?;
+            let byte_len = encoded.bytes.len();
+            if let Some(out_raw) = output_path {
+                let safe_out = resolve_safe_local_path(&out_raw, &allowed_dirs)?;
+                atomic_write_file(&safe_out, &encoded.bytes)?;
+                Ok((
+                    encoded.width,
+                    encoded.height,
+                    encoded.mime_type,
+                    byte_len,
+                    Some(safe_out),
+                    None,
+                ))
+            } else {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
+                Ok((
+                    encoded.width,
+                    encoded.height,
+                    encoded.mime_type,
+                    byte_len,
+                    None,
+                    Some(b64),
+                ))
+            }
+        })
+        .await??;
 
     let summary = format!(
-        "Thumbnail grid for {}: pages {start_page}-{end_page} of {total_pages} ({}x{}, dpr={dpr:.2}, {})",
+        "Thumbnail grid for {}: pages {start_page}-{end_page} of {total_pages} ({width}x{height}, dpr={dpr:.2}, {})",
         loaded.doc.file_name(),
-        encoded.width,
-        encoded.height,
-        format_bytes(encoded.bytes.len() as u64)
+        format_bytes(byte_len as u64)
     );
 
-    if let Some(out_raw) = output_path {
-        let safe_out = resolve_safe_local_path(&out_raw, &server.config.allowed_dirs)?;
-        atomic_write_file(&safe_out, &encoded.bytes)?;
+    if let Some(safe_out) = saved_out {
         return Ok(text_result(format!(
             "{summary}\nSaved to: {}",
             safe_out.display()
         )));
     }
 
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
     Ok(json!({
         "content": [
             { "type": "text", "text": summary },
-            { "type": "image", "data": b64, "mimeType": encoded.mime_type }
+            { "type": "image", "data": b64.unwrap_or_default(), "mimeType": mime_type }
         ]
     }))
 }
@@ -551,7 +638,7 @@ pub async fn tool_render_thumbnails(
 // =============================================================================
 // 8. yejian_reading_memory
 // =============================================================================
-pub fn tool_reading_memory(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
+pub async fn tool_reading_memory(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let action = get_opt_str(args, "action")
         .ok_or_else(|| anyhow!("Missing required parameter \"action\""))?;
 
@@ -588,77 +675,88 @@ pub fn tool_reading_memory(server: &McpServer, args: &Map<String, Value>) -> Res
         None => None,
     };
 
+    let store = server.memory_store.clone();
     let payload = match action.as_str() {
         "list" => {
-            let docs = server.memory_store.list_documents();
-            let prefs = server.memory_store.get_preferences();
-            json!({
-                "storagePath": server.memory_store.storage_path(),
-                "preferences": prefs,
-                "documents": docs
+            tokio::task::spawn_blocking(move || {
+                let docs = store.list_documents();
+                let prefs = store.get_preferences();
+                json!({
+                    "storagePath": store.storage_path(),
+                    "preferences": prefs,
+                    "documents": docs
+                })
             })
+            .await?
         }
         "get" => {
             let key = resolve_doc_key()?;
-            let doc = server.memory_store.get_document(&key);
-            json!({
-                "docKey": key,
-                "found": doc.is_some(),
-                "document": doc
+            tokio::task::spawn_blocking(move || {
+                let doc = store.get_document(&key);
+                json!({
+                    "docKey": key,
+                    "found": doc.is_some(),
+                    "document": doc
+                })
             })
+            .await?
         }
         "save" => {
             let key = resolve_doc_key()?;
-            let saved = server.memory_store.save_document(
-                &key,
-                DocumentMemoryPatch {
-                    file_name: get_opt_str(args, "file_name"),
-                    file_size_bytes: get_opt_u64(args, "file_size_bytes"),
-                    last_page: get_opt_u32(args, "last_page"),
-                    total_pages: get_opt_u32(args, "total_pages"),
-                    scroll_ratio: get_opt_f64(args, "scroll_ratio"),
-                    zoom: get_opt_u32(args, "zoom"),
-                    background: normalized_bg,
-                    paper_ink: normalized_ink,
-                    custom_paper_color: custom_paper,
-                    custom_ink_color: custom_ink,
-                    note: get_opt_str(args, "note"),
-                    preserve_images: get_opt_bool(args, "preserve_images"),
-                    contrast: get_opt_f32(args, "contrast"),
-                    sharpen: get_opt_f32(args, "sharpen"),
-                    ..Default::default()
-                },
-            )?;
+            let patch = DocumentMemoryPatch {
+                file_name: get_opt_str(args, "file_name"),
+                file_size_bytes: get_opt_u64(args, "file_size_bytes"),
+                last_page: get_opt_u32(args, "last_page"),
+                total_pages: get_opt_u32(args, "total_pages"),
+                scroll_ratio: get_opt_f64(args, "scroll_ratio"),
+                zoom: get_opt_u32(args, "zoom"),
+                background: normalized_bg,
+                paper_ink: normalized_ink,
+                custom_paper_color: custom_paper,
+                custom_ink_color: custom_ink,
+                note: get_opt_str(args, "note"),
+                preserve_images: get_opt_bool(args, "preserve_images"),
+                contrast: get_opt_f32(args, "contrast"),
+                sharpen: get_opt_f32(args, "sharpen"),
+                ..Default::default()
+            };
+            let saved =
+                tokio::task::spawn_blocking(move || store.save_document(&key, patch)).await??;
             json!({ "saved": true, "document": saved })
         }
         "delete" => {
             let key = resolve_doc_key()?;
-            let deleted = server.memory_store.delete_document(&key)?;
+            let key_clone = key.clone();
+            let deleted =
+                tokio::task::spawn_blocking(move || store.delete_document(&key_clone)).await??;
             json!({ "docKey": key, "deleted": deleted })
         }
         "get_preferences" => {
-            let prefs = server.memory_store.get_preferences();
-            json!({
-                "storagePath": server.memory_store.storage_path(),
-                "preferences": prefs
+            tokio::task::spawn_blocking(move || {
+                let prefs = store.get_preferences();
+                json!({
+                    "storagePath": store.storage_path(),
+                    "preferences": prefs
+                })
             })
+            .await?
         }
         "save_preferences" => {
-            let prefs = server
-                .memory_store
-                .save_preferences(GlobalPreferencesPatch {
-                    background: normalized_bg,
-                    paper_ink: normalized_ink,
-                    zoom: get_opt_u32(args, "zoom"),
-                    dim_percent: get_opt_f32(args, "dim_percent"),
-                    blur_px: get_opt_f32(args, "blur_px"),
-                    custom_paper_color: custom_paper,
-                    custom_ink_color: custom_ink,
-                    preserve_images: get_opt_bool(args, "preserve_images"),
-                    contrast: get_opt_f32(args, "contrast"),
-                    sharpen: get_opt_f32(args, "sharpen"),
-                    ..Default::default()
-                })?;
+            let patch = GlobalPreferencesPatch {
+                background: normalized_bg,
+                paper_ink: normalized_ink,
+                zoom: get_opt_u32(args, "zoom"),
+                dim_percent: get_opt_f32(args, "dim_percent"),
+                blur_px: get_opt_f32(args, "blur_px"),
+                custom_paper_color: custom_paper,
+                custom_ink_color: custom_ink,
+                preserve_images: get_opt_bool(args, "preserve_images"),
+                contrast: get_opt_f32(args, "contrast"),
+                sharpen: get_opt_f32(args, "sharpen"),
+                ..Default::default()
+            };
+            let prefs =
+                tokio::task::spawn_blocking(move || store.save_preferences(patch)).await??;
             json!({ "saved": true, "preferences": prefs })
         }
         other => bail!("Invalid action \"{other}\" for yejian_reading_memory"),
@@ -675,7 +773,14 @@ pub async fn tool_export_reader_html(
     args: &Map<String, Value>,
 ) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
     let output_path = get_opt_str(args, "output_path");
 
     let opts = HtmlExportOptions {
@@ -695,12 +800,21 @@ pub async fn tool_export_reader_html(
     };
 
     let doc = loaded.doc.clone();
-    let exported =
-        tokio::task::spawn_blocking(move || export_interactive_reader_html(&doc, &opts)).await??;
+    let allowed_dirs = server.config.allowed_dirs.clone();
+    let (exported, saved_out) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let exported = export_interactive_reader_html(&doc, &opts)?;
+        let saved_out = if let Some(out_raw) = output_path {
+            let safe_out = resolve_safe_local_path(&out_raw, &allowed_dirs)?;
+            atomic_write_file(&safe_out, exported.html.as_bytes())?;
+            Some(safe_out)
+        } else {
+            None
+        };
+        Ok((exported, saved_out))
+    })
+    .await??;
 
-    if let Some(out_raw) = output_path {
-        let safe_out = resolve_safe_local_path(&out_raw, &server.config.allowed_dirs)?;
-        atomic_write_file(&safe_out, exported.html.as_bytes())?;
+    if let Some(safe_out) = saved_out {
         return Ok(text_result(format!(
             "Exported interactive HiDPI Yejian HTML reader for {} (pages {}-{}/{}, {}) to: {}",
             loaded.doc.file_name(),
@@ -720,7 +834,14 @@ pub async fn tool_export_reader_html(
 // =============================================================================
 pub async fn tool_get_outline(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        None,
+    )
+    .await?;
     let doc = loaded.doc.clone();
     let outline_tree = tokio::task::spawn_blocking(move || doc.outline()).await??;
     let total_items = count_outline_nodes(&outline_tree);
@@ -753,7 +874,7 @@ pub fn parse_highlight_color(raw: Option<&str>) -> HighlightColor {
     }
 }
 
-pub fn execute_bookmarks_notes_action(
+pub async fn execute_bookmarks_notes_action(
     server: &McpServer,
     args: &Map<String, Value>,
 ) -> Result<(String, Value)> {
@@ -771,161 +892,167 @@ pub fn execute_bookmarks_notes_action(
         bail!("Provide doc_key or both file_name and file_size_bytes");
     };
 
-    let store = &server.annotation_store;
+    let store = server.annotation_store.clone();
+    let allowed_dirs = server.config.allowed_dirs.clone();
+    let args_owned = args.clone();
 
-    match action.as_str() {
-        "list" => {
-            let ann = store.get_document_annotations(&doc_key);
-            let payload = json!({
-                "storagePath": store.storage_path(),
-                "docKey": ann.doc_key,
-                "bookmarks": ann.bookmarks,
-                "highlights": ann.highlights,
-                "notes": ann.notes
-            });
-            Ok(("ok".to_string(), payload))
-        }
-        "add_bookmark" => {
-            let page = get_opt_u32(args, "page").unwrap_or(1).max(1);
-            let title = get_opt_str(args, "title").unwrap_or_else(|| format!("第 {page} 页"));
-            let entry = store.add_bookmark(&doc_key, page, title)?;
-            let ann = store.get_document_annotations(&doc_key);
-            Ok((
-                format!("Added bookmark on page {page}"),
-                json!({
-                    "added": true,
-                    "bookmark": entry,
-                    "bookmarks": ann.bookmarks
-                }),
-            ))
-        }
-        "remove_bookmark" => {
-            let removed = if let Some(id) = get_opt_str(args, "bookmark_id") {
-                store.remove_bookmark(&doc_key, &id)?
-            } else if let Some(page) = get_opt_u32(args, "page") {
-                let existing = store.get_document_annotations(&doc_key);
-                let mut any = false;
-                for bm in existing.bookmarks.into_iter().filter(|b| b.page == page) {
-                    if store.remove_bookmark(&doc_key, &bm.id)? {
-                        any = true;
+    tokio::task::spawn_blocking(move || -> Result<(String, Value)> {
+        match action.as_str() {
+            "list" => {
+                let ann = store.get_document_annotations(&doc_key);
+                let payload = json!({
+                    "storagePath": store.storage_path(),
+                    "docKey": ann.doc_key,
+                    "bookmarks": ann.bookmarks,
+                    "highlights": ann.highlights,
+                    "notes": ann.notes
+                });
+                Ok(("ok".to_string(), payload))
+            }
+            "add_bookmark" => {
+                let page = get_opt_u32(&args_owned, "page").unwrap_or(1).max(1);
+                let title =
+                    get_opt_str(&args_owned, "title").unwrap_or_else(|| format!("第 {page} 页"));
+                let entry = store.add_bookmark(&doc_key, page, title)?;
+                let ann = store.get_document_annotations(&doc_key);
+                Ok((
+                    format!("Added bookmark on page {page}"),
+                    json!({
+                        "added": true,
+                        "bookmark": entry,
+                        "bookmarks": ann.bookmarks
+                    }),
+                ))
+            }
+            "remove_bookmark" => {
+                let removed = if let Some(id) = get_opt_str(&args_owned, "bookmark_id") {
+                    store.remove_bookmark(&doc_key, &id)?
+                } else if let Some(page) = get_opt_u32(&args_owned, "page") {
+                    let existing = store.get_document_annotations(&doc_key);
+                    let mut any = false;
+                    for bm in existing.bookmarks.into_iter().filter(|b| b.page == page) {
+                        if store.remove_bookmark(&doc_key, &bm.id)? {
+                            any = true;
+                        }
                     }
-                }
-                any
-            } else {
-                bail!("Provide bookmark_id or page for remove_bookmark");
-            };
-            let ann = store.get_document_annotations(&doc_key);
-            Ok((
-                format!("remove_bookmark removed={removed}"),
-                json!({ "removed": removed, "bookmarks": ann.bookmarks }),
-            ))
-        }
-        "add_highlight" => {
-            let page = get_opt_u32(args, "page").unwrap_or(1).max(1);
-            let quote = get_opt_str(args, "quote")
-                .ok_or_else(|| anyhow!("Parameter \"quote\" is required for add_highlight"))?;
-            let color = parse_highlight_color(get_opt_str(args, "color").as_deref());
-            let note = get_opt_str(args, "note");
-            let entry = store.add_highlight(&doc_key, page, color, quote, note, Vec::new())?;
-            Ok((
-                format!("Added highlight on page {page}"),
-                json!({ "added": true, "highlight": entry }),
-            ))
-        }
-        "remove_highlight" => {
-            let id = get_opt_str(args, "highlight_id").ok_or_else(|| {
-                anyhow!("Parameter \"highlight_id\" is required for remove_highlight")
-            })?;
-            let removed = store.remove_highlight(&doc_key, &id)?;
-            Ok((
-                format!("remove_highlight removed={removed}"),
-                json!({ "removed": removed, "highlightId": id }),
-            ))
-        }
-        "add_note" => {
-            let page = get_opt_u32(args, "page").unwrap_or(1).max(1);
-            let content = get_opt_str(args, "note")
-                .ok_or_else(|| anyhow!("Parameter \"note\" is required for add_note"))?;
-            let entry = store.add_note(&doc_key, page, content, None)?;
-            let ann = store.get_document_annotations(&doc_key);
-            Ok((
-                format!("Added note on page {page}"),
-                json!({ "added": true, "note": entry, "notes": ann.notes }),
-            ))
-        }
-        "save_note" => {
-            // Upsert note for a page (used by reader.html's per-page note editor)
-            let page = get_opt_u32(args, "page").unwrap_or(1).max(1);
-            let content = get_opt_str(args, "note")
-                .ok_or_else(|| anyhow!("Parameter \"note\" is required for save_note"))?;
-            let existing = store.get_document_annotations(&doc_key);
-            let saved = if let Some(first) = existing.notes.iter().find(|n| n.page == page) {
-                store
-                    .update_note(&doc_key, &first.id, content)?
-                    .context("Failed to update note")?
-            } else {
-                store.add_note(&doc_key, page, content, None)?
-            };
-            let ann = store.get_document_annotations(&doc_key);
-            Ok((
-                format!("Saved note on page {page}"),
-                json!({ "saved": true, "note": saved, "notes": ann.notes }),
-            ))
-        }
-        "delete_note" => {
-            let removed = if let Some(id) = get_opt_str(args, "note_id") {
-                store.remove_note(&doc_key, &id)?
-            } else if let Some(page) = get_opt_u32(args, "page") {
+                    any
+                } else {
+                    bail!("Provide bookmark_id or page for remove_bookmark");
+                };
+                let ann = store.get_document_annotations(&doc_key);
+                Ok((
+                    format!("remove_bookmark removed={removed}"),
+                    json!({ "removed": removed, "bookmarks": ann.bookmarks }),
+                ))
+            }
+            "add_highlight" => {
+                let page = get_opt_u32(&args_owned, "page").unwrap_or(1).max(1);
+                let quote = get_opt_str(&args_owned, "quote")
+                    .ok_or_else(|| anyhow!("Parameter \"quote\" is required for add_highlight"))?;
+                let color = parse_highlight_color(get_opt_str(&args_owned, "color").as_deref());
+                let note = get_opt_str(&args_owned, "note");
+                let entry = store.add_highlight(&doc_key, page, color, quote, note, Vec::new())?;
+                Ok((
+                    format!("Added highlight on page {page}"),
+                    json!({ "added": true, "highlight": entry }),
+                ))
+            }
+            "remove_highlight" => {
+                let id = get_opt_str(&args_owned, "highlight_id").ok_or_else(|| {
+                    anyhow!("Parameter \"highlight_id\" is required for remove_highlight")
+                })?;
+                let removed = store.remove_highlight(&doc_key, &id)?;
+                Ok((
+                    format!("remove_highlight removed={removed}"),
+                    json!({ "removed": removed, "highlightId": id }),
+                ))
+            }
+            "add_note" => {
+                let page = get_opt_u32(&args_owned, "page").unwrap_or(1).max(1);
+                let content = get_opt_str(&args_owned, "note")
+                    .ok_or_else(|| anyhow!("Parameter \"note\" is required for add_note"))?;
+                let entry = store.add_note(&doc_key, page, content, None)?;
+                let ann = store.get_document_annotations(&doc_key);
+                Ok((
+                    format!("Added note on page {page}"),
+                    json!({ "added": true, "note": entry, "notes": ann.notes }),
+                ))
+            }
+            "save_note" => {
+                // Upsert note for a page (used by reader.html's per-page note editor)
+                let page = get_opt_u32(&args_owned, "page").unwrap_or(1).max(1);
+                let content = get_opt_str(&args_owned, "note")
+                    .ok_or_else(|| anyhow!("Parameter \"note\" is required for save_note"))?;
                 let existing = store.get_document_annotations(&doc_key);
-                let mut any = false;
-                for n in existing.notes.into_iter().filter(|n| n.page == page) {
-                    if store.remove_note(&doc_key, &n.id)? {
-                        any = true;
+                let saved = if let Some(first) = existing.notes.iter().find(|n| n.page == page) {
+                    store
+                        .update_note(&doc_key, &first.id, content)?
+                        .context("Failed to update note")?
+                } else {
+                    store.add_note(&doc_key, page, content, None)?
+                };
+                let ann = store.get_document_annotations(&doc_key);
+                Ok((
+                    format!("Saved note on page {page}"),
+                    json!({ "saved": true, "note": saved, "notes": ann.notes }),
+                ))
+            }
+            "delete_note" => {
+                let removed = if let Some(id) = get_opt_str(&args_owned, "note_id") {
+                    store.remove_note(&doc_key, &id)?
+                } else if let Some(page) = get_opt_u32(&args_owned, "page") {
+                    let existing = store.get_document_annotations(&doc_key);
+                    let mut any = false;
+                    for n in existing.notes.into_iter().filter(|n| n.page == page) {
+                        if store.remove_note(&doc_key, &n.id)? {
+                            any = true;
+                        }
                     }
+                    any
+                } else {
+                    bail!("Provide note_id or page for delete_note");
+                };
+                let ann = store.get_document_annotations(&doc_key);
+                Ok((
+                    format!("delete_note removed={removed}"),
+                    json!({ "removed": removed, "notes": ann.notes }),
+                ))
+            }
+            "export_markdown" => {
+                let doc_title = get_opt_str(&args_owned, "title")
+                    .or_else(|| doc_key.split("::").next().map(ToString::to_string))
+                    .unwrap_or_else(|| doc_key.clone());
+                let markdown = store.export_notes_markdown(&doc_key, &doc_title);
+                if let Some(out_raw) = get_opt_str(&args_owned, "output_path") {
+                    let safe_out = resolve_safe_local_path(&out_raw, &allowed_dirs)?;
+                    atomic_write_file(&safe_out, markdown.as_bytes())?;
+                    return Ok((
+                        format!("Exported Markdown to {}", safe_out.display()),
+                        json!({
+                            "docKey": doc_key,
+                            "savedTo": safe_out.display().to_string(),
+                            "bytes": markdown.len(),
+                            "markdown": markdown
+                        }),
+                    ));
                 }
-                any
-            } else {
-                bail!("Provide note_id or page for delete_note");
-            };
-            let ann = store.get_document_annotations(&doc_key);
-            Ok((
-                format!("delete_note removed={removed}"),
-                json!({ "removed": removed, "notes": ann.notes }),
-            ))
-        }
-        "export_markdown" => {
-            let doc_title = get_opt_str(args, "title")
-                .or_else(|| doc_key.split("::").next().map(ToString::to_string))
-                .unwrap_or_else(|| doc_key.clone());
-            let markdown = store.export_notes_markdown(&doc_key, &doc_title);
-            if let Some(out_raw) = get_opt_str(args, "output_path") {
-                let safe_out = resolve_safe_local_path(&out_raw, &server.config.allowed_dirs)?;
-                atomic_write_file(&safe_out, markdown.as_bytes())?;
-                return Ok((
-                    format!("Exported Markdown to {}", safe_out.display()),
+                Ok((
+                    markdown.clone(),
                     json!({
                         "docKey": doc_key,
-                        "savedTo": safe_out.display().to_string(),
                         "bytes": markdown.len(),
                         "markdown": markdown
                     }),
-                ));
+                ))
             }
-            Ok((
-                markdown.clone(),
-                json!({
-                    "docKey": doc_key,
-                    "bytes": markdown.len(),
-                    "markdown": markdown
-                }),
-            ))
+            other => bail!("Invalid action \"{other}\" for bookmarks/notes tool"),
         }
-        other => bail!("Invalid action \"{other}\" for bookmarks/notes tool"),
-    }
+    })
+    .await?
 }
 
-pub fn tool_bookmarks_notes(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let (_summary, payload) = execute_bookmarks_notes_action(server, args)?;
+pub async fn tool_bookmarks_notes(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
+    let (_summary, payload) = execute_bookmarks_notes_action(server, args).await?;
     Ok(text_result(serde_json::to_string_pretty(&payload)?))
 }
 
@@ -941,8 +1068,11 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
         "inspect" => {
             let raw = get_opt_str(args, "file_path")
                 .ok_or_else(|| anyhow!("Parameter \"file_path\" is required for action=inspect"))?;
-            let safe = resolve_safe_local_path(&raw, &allowed)?;
-            let details = tokio::task::spawn_blocking(move || inspect_pdf_details(&safe)).await??;
+            let details = tokio::task::spawn_blocking(move || -> Result<_> {
+                let safe = resolve_safe_local_path(&raw, &allowed)?;
+                Ok(inspect_pdf_details(&safe)?)
+            })
+            .await??;
             Ok(text_result(serde_json::to_string_pretty(&details)?))
         }
         "extract" => {
@@ -953,11 +1083,12 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
             })?;
             let pages = get_opt_str(args, "pages")
                 .ok_or_else(|| anyhow!("Parameter \"pages\" is required for action=extract"))?;
-            let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
-            let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
-            let summary =
-                tokio::task::spawn_blocking(move || extract_pages(&safe_in, &safe_out, &pages))
-                    .await??;
+            let summary = tokio::task::spawn_blocking(move || -> Result<_> {
+                let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
+                let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
+                Ok(extract_pages(&safe_in, &safe_out, &pages)?)
+            })
+            .await??;
             Ok(text_result(serde_json::to_string_pretty(&summary)?))
         }
         "split" => {
@@ -965,8 +1096,6 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
                 .ok_or_else(|| anyhow!("Parameter \"file_path\" is required for action=split"))?;
             let raw_dir = get_opt_str(args, "output_dir")
                 .ok_or_else(|| anyhow!("Parameter \"output_dir\" is required for action=split"))?;
-            let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
-            let safe_dir = resolve_safe_local_path(&raw_dir, &allowed)?;
             let split_mode_str =
                 get_opt_str(args, "split_mode").unwrap_or_else(|| "single".to_string());
             let split_mode = match split_mode_str.as_str() {
@@ -993,10 +1122,14 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
                 }
                 other => bail!("Invalid split_mode \"{other}\". Use single, every, or ranges."),
             };
-            let out_dir_display = safe_dir.display().to_string();
-            let outputs =
-                tokio::task::spawn_blocking(move || split_pdf(&safe_in, &safe_dir, split_mode))
-                    .await??;
+            let (out_dir_display, outputs) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
+                let safe_dir = resolve_safe_local_path(&raw_dir, &allowed)?;
+                let out_dir_display = safe_dir.display().to_string();
+                let outputs = split_pdf(&safe_in, &safe_dir, split_mode)?;
+                Ok((out_dir_display, outputs))
+            })
+            .await??;
             let payload = json!({
                 "outputDir": out_dir_display,
                 "fileCount": outputs.len(),
@@ -1012,21 +1145,27 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
             })?;
             let raw_out = get_opt_str(args, "output_path")
                 .ok_or_else(|| anyhow!("Parameter \"output_path\" is required for action=merge"))?;
-            let mut safe_inputs: Vec<PathBuf> = Vec::new();
-            for item in raw_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                safe_inputs.push(resolve_safe_local_path(item, &allowed)?);
-            }
-            if safe_inputs.len() < 2 {
+            let raw_items: Vec<String> = raw_list
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if raw_items.len() < 2 {
                 bail!(
                     "action=merge requires at least 2 comma-separated PDF paths in \"file_paths\""
                 );
             }
-            let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
             let add_bookmarks = get_opt_bool(args, "add_bookmarks").unwrap_or(true);
-            let summary = tokio::task::spawn_blocking(move || {
+            let summary = tokio::task::spawn_blocking(move || -> Result<_> {
+                let mut safe_inputs: Vec<PathBuf> = Vec::with_capacity(raw_items.len());
+                for item in &raw_items {
+                    safe_inputs.push(resolve_safe_local_path(item, &allowed)?);
+                }
+                let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
                 let refs: Vec<&std::path::Path> =
                     safe_inputs.iter().map(PathBuf::as_path).collect();
-                merge_pdfs(&refs, &safe_out, add_bookmarks)
+                Ok(merge_pdfs(&refs, &safe_out, add_bookmarks)?)
             })
             .await??;
             Ok(text_result(serde_json::to_string_pretty(&summary)?))
@@ -1040,10 +1179,15 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
             let degrees = get_opt_i32(args, "degrees")
                 .ok_or_else(|| anyhow!("Parameter \"degrees\" is required for action=rotate"))?;
             let pages = get_opt_str(args, "pages");
-            let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
-            let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
-            let summary = tokio::task::spawn_blocking(move || {
-                rotate_pages_and_save(&safe_in, &safe_out, pages.as_deref(), degrees)
+            let summary = tokio::task::spawn_blocking(move || -> Result<_> {
+                let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
+                let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
+                Ok(rotate_pages_and_save(
+                    &safe_in,
+                    &safe_out,
+                    pages.as_deref(),
+                    degrees,
+                )?)
             })
             .await??;
             Ok(text_result(serde_json::to_string_pretty(&summary)?))
@@ -1055,39 +1199,49 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
 // =============================================================================
 // 13. yejian_reading_stats (NEW Model-Visible Tool)
 // =============================================================================
-pub fn tool_reading_stats(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
+pub async fn tool_reading_stats(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let action = get_opt_str(args, "action")
         .ok_or_else(|| anyhow!("Missing required parameter \"action\""))?;
     let limit = get_opt_u32(args, "limit").unwrap_or(10).clamp(1, 100) as usize;
+    let store = server.stats_store.clone();
 
     let payload = match action.as_str() {
         "summary" => {
-            let summary = server.stats_store.summary(limit);
-            json!({
-                "storagePath": server.stats_store.storage_path(),
-                "summary": summary
+            tokio::task::spawn_blocking(move || {
+                let summary = store.summary(limit);
+                json!({
+                    "storagePath": store.storage_path(),
+                    "summary": summary
+                })
             })
+            .await?
         }
         "recent" => {
-            let books = server.stats_store.recent_books(limit);
-            json!({
-                "storagePath": server.stats_store.storage_path(),
-                "recentBooks": books
+            tokio::task::spawn_blocking(move || {
+                let books = store.recent_books(limit);
+                json!({
+                    "storagePath": store.storage_path(),
+                    "recentBooks": books
+                })
             })
+            .await?
         }
         "book" => {
             let doc_key = get_opt_str(args, "doc_key")
                 .ok_or_else(|| anyhow!("Parameter \"doc_key\" is required for action=book"))?;
-            let stats = server.stats_store.get_book_stats(&doc_key);
-            let progress_ratio = stats.as_ref().map(|b| b.progress_ratio());
-            let avg_secs_per_page = stats.as_ref().map(|b| b.avg_secs_per_page());
-            json!({
-                "docKey": doc_key,
-                "found": stats.is_some(),
-                "book": stats,
-                "progressRatio": progress_ratio,
-                "avgSecsPerPage": avg_secs_per_page
+            tokio::task::spawn_blocking(move || {
+                let stats = store.get_book_stats(&doc_key);
+                let progress_ratio = stats.as_ref().map(|b| b.progress_ratio());
+                let avg_secs_per_page = stats.as_ref().map(|b| b.avg_secs_per_page());
+                json!({
+                    "docKey": doc_key,
+                    "found": stats.is_some(),
+                    "book": stats,
+                    "progressRatio": progress_ratio,
+                    "avgSecsPerPage": avg_secs_per_page
+                })
             })
+            .await?
         }
         "record_session" => {
             let doc_key = get_opt_str(args, "doc_key").ok_or_else(|| {
@@ -1114,7 +1268,7 @@ pub fn tool_reading_stats(server: &McpServer, args: &Map<String, Value>) -> Resu
                 }
             };
             let now = now_iso8601();
-            let session = server.stats_store.record_session(NewReadingSession {
+            let new_session = NewReadingSession {
                 doc_key: doc_key.clone(),
                 file_name,
                 file_path: get_opt_str(args, "file_path"),
@@ -1125,13 +1279,17 @@ pub fn tool_reading_stats(server: &McpServer, args: &Map<String, Value>) -> Resu
                 start_page,
                 end_page,
                 visited_pages,
-            })?;
-            let book = server.stats_store.get_book_stats(&doc_key);
-            json!({
-                "recorded": true,
-                "session": session,
-                "book": book
+            };
+            tokio::task::spawn_blocking(move || -> Result<Value> {
+                let session = store.record_session(new_session)?;
+                let book = store.get_book_stats(&doc_key);
+                Ok(json!({
+                    "recorded": true,
+                    "session": session,
+                    "book": book
+                }))
             })
+            .await??
         }
         other => bail!("Invalid action \"{other}\" for yejian_reading_stats"),
     };
