@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,8 +14,9 @@ use reqwest::redirect::Policy;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 use yejian_core::{
-    MAX_REMOTE_REDIRECTS, PdfEngine, YejianDocument, YejianError, resolve_safe_local_path,
-    validate_pdf_magic_header, validate_redirect_hop, validate_remote_pdf_url,
+    MAX_REMOTE_REDIRECTS, PdfEngine, ValidatedRemoteUrl, YejianDocument, YejianError,
+    resolve_safe_local_path, validate_pdf_magic_header, validate_redirect_hop,
+    validate_remote_pdf_url,
 };
 
 use crate::assets::{EMBEDDED_SAMPLE_PDF, SAMPLE_PDF_FILE_NAME};
@@ -263,28 +265,77 @@ pub async fn load_pdf_source(
     })
 }
 
+fn build_remote_http_client(
+    validated: &ValidatedRemoteUrl,
+    allow_private_urls: bool,
+) -> std::result::Result<reqwest::Client, YejianError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(20))
+        .user_agent("yejian-pdf-mcp/2.0");
+
+    if !allow_private_urls {
+        builder = builder.no_proxy();
+        if matches!(validated.url.host(), Some(url::Host::Domain(_))) {
+            if validated.resolved_ips.is_empty() {
+                return Err(YejianError::SsrfBlocked {
+                    url: validated.url.to_string(),
+                    reason: format!(
+                        "No validated IP addresses available for host \"{}\"",
+                        validated.hostname
+                    ),
+                });
+            }
+            let port = validated.url.port_or_known_default().unwrap_or(443);
+            let socket_addrs: Vec<SocketAddr> = validated
+                .resolved_ips
+                .iter()
+                .map(|ip| SocketAddr::new(*ip, port))
+                .collect();
+            builder = builder.resolve_to_addrs(&validated.hostname, &socket_addrs);
+        }
+    }
+
+    builder
+        .build()
+        .map_err(|e| YejianError::Backend(format!("Failed to build HTTP client: {e}")))
+}
+
 async fn fetch_remote_pdf(
     raw_url: &str,
     allow_private_urls: bool,
     max_pdf_bytes: usize,
 ) -> std::result::Result<(Vec<u8>, String), YejianError> {
-    let mut current = validate_remote_pdf_url(raw_url, allow_private_urls)?.url;
+    let initial = validate_remote_pdf_url(raw_url, allow_private_urls)?;
+    fetch_validated_remote_pdf(
+        initial,
+        allow_private_urls,
+        max_pdf_bytes,
+        |current, location, hop| validate_redirect_hop(current, location, hop, allow_private_urls),
+    )
+    .await
+}
 
-    let client = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(20))
-        .user_agent("yejian-pdf-mcp/2.0")
-        .build()
-        .map_err(|e| YejianError::Backend(format!("Failed to build HTTP client: {e}")))?;
+async fn fetch_validated_remote_pdf<F>(
+    initial: ValidatedRemoteUrl,
+    allow_private_urls: bool,
+    max_pdf_bytes: usize,
+    mut validate_next_hop: F,
+) -> std::result::Result<(Vec<u8>, String), YejianError>
+where
+    F: FnMut(&url::Url, &str, usize) -> std::result::Result<ValidatedRemoteUrl, YejianError>,
+{
+    let mut current = initial;
 
     for hop in 0..=MAX_REMOTE_REDIRECTS {
+        let client = build_remote_http_client(&current, allow_private_urls)?;
         let resp =
             client
-                .get(current.clone())
+                .get(current.url.clone())
                 .send()
                 .await
                 .map_err(|e| YejianError::InvalidUrl {
-                    url: current.to_string(),
+                    url: current.url.to_string(),
                     reason: format!("Remote fetch failed: {e}"),
                 })?;
 
@@ -295,18 +346,16 @@ async fn fetch_remote_pdf(
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(|| YejianError::InvalidUrl {
-                    url: current.to_string(),
+                    url: current.url.to_string(),
                     reason: "Redirect response missing Location header".to_string(),
                 })?;
-            let validated_next =
-                validate_redirect_hop(&current, location, hop, allow_private_urls)?;
-            current = validated_next.url;
+            current = validate_next_hop(&current.url, location, hop)?;
             continue;
         }
 
         if !status.is_success() {
             return Err(YejianError::InvalidUrl {
-                url: current.to_string(),
+                url: current.url.to_string(),
                 reason: format!("Remote server returned HTTP {}", status.as_u16()),
             });
         }
@@ -323,7 +372,7 @@ async fn fetch_remote_pdf(
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| YejianError::InvalidUrl {
-                url: current.to_string(),
+                url: current.url.to_string(),
                 reason: format!("Failed while streaming remote PDF: {e}"),
             })?;
             if buf.len().saturating_add(chunk.len()) > max_pdf_bytes {
@@ -334,11 +383,110 @@ async fn fetch_remote_pdf(
             buf.extend_from_slice(&chunk);
         }
 
-        return Ok((buf, current.to_string()));
+        return Ok((buf, current.url.to_string()));
     }
 
     Err(YejianError::SsrfBlocked {
-        url: current.to_string(),
+        url: current.url.to_string(),
         reason: format!("Too many redirects (max {MAX_REMOTE_REDIRECTS})"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::HeaderMap, response::Redirect, routing::get};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn fetch_validated_remote_pdf_pins_dns_across_redirect_hops() {
+        let hop1_hits = Arc::new(AtomicUsize::new(0));
+        let hop2_hits = Arc::new(AtomicUsize::new(0));
+
+        // Hop 2 server: serves a minimal valid PDF payload and checks Host header
+        let hop2_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop2_port = hop2_listener.local_addr().unwrap().port();
+        let hop2_hits_clone = Arc::clone(&hop2_hits);
+        let hop2_app = Router::new().route(
+            "/final.pdf",
+            get(move |headers: HeaderMap| {
+                let hits = Arc::clone(&hop2_hits_clone);
+                async move {
+                    let host = headers
+                        .get(axum::http::header::HOST)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    assert_eq!(host, format!("hop2.invalid:{hop2_port}"));
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    b"%PDF-1.7\n%%EOF\n".as_slice()
+                }
+            }),
+        );
+        let hop2_handle = tokio::spawn(async move {
+            let _ = axum::serve(hop2_listener, hop2_app).await;
+        });
+
+        // Hop 1 server: redirects to an unresolvable `.invalid` domain on hop2_port
+        let hop1_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop1_port = hop1_listener.local_addr().unwrap().port();
+        let hop1_hits_clone = Arc::clone(&hop1_hits);
+        let redirect_target = format!("http://hop2.invalid:{hop2_port}/final.pdf");
+        let hop1_app = Router::new().route(
+            "/start.pdf",
+            get(move |headers: HeaderMap| {
+                let hits = Arc::clone(&hop1_hits_clone);
+                let target = redirect_target.clone();
+                async move {
+                    let host = headers
+                        .get(axum::http::header::HOST)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default();
+                    assert_eq!(host, format!("hop1.invalid:{hop1_port}"));
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Redirect::temporary(&target)
+                }
+            }),
+        );
+        let hop1_handle = tokio::spawn(async move {
+            let _ = axum::serve(hop1_listener, hop1_app).await;
+        });
+
+        let initial_url =
+            url::Url::parse(&format!("http://hop1.invalid:{hop1_port}/start.pdf")).unwrap();
+        let initial = ValidatedRemoteUrl {
+            url: initial_url,
+            hostname: "hop1.invalid".to_string(),
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        };
+
+        let (bytes, final_url) =
+            fetch_validated_remote_pdf(initial, false, 1024 * 1024, |current, location, hop| {
+                assert_eq!(hop, 0);
+                let next_url = current.join(location).unwrap();
+                assert_eq!(next_url.host_str(), Some("hop2.invalid"));
+                Ok(ValidatedRemoteUrl {
+                    url: next_url,
+                    hostname: "hop2.invalid".to_string(),
+                    resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                })
+            })
+            .await
+            .expect("pinned DNS across redirect hops should succeed");
+
+        assert_eq!(bytes, b"%PDF-1.7\n%%EOF\n");
+        assert_eq!(
+            final_url,
+            format!("http://hop2.invalid:{hop2_port}/final.pdf")
+        );
+        assert_eq!(hop1_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hop2_hits.load(Ordering::SeqCst), 1);
+
+        hop1_handle.abort();
+        hop2_handle.abort();
+    }
 }
