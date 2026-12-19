@@ -266,6 +266,54 @@ impl AppearanceState {
     }
 }
 
+/// Comparable key representation of [`ZoomMode`] using `f32::to_bits()` for custom zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomModeKey {
+    FitWidth,
+    FitPage,
+    Custom(u32),
+}
+
+impl From<ZoomMode> for ZoomModeKey {
+    fn from(mode: ZoomMode) -> Self {
+        match mode {
+            ZoomMode::FitWidth => Self::FitWidth,
+            ZoomMode::FitPage => Self::FitPage,
+            ZoomMode::Custom(pct) => Self::Custom(pct.to_bits()),
+        }
+    }
+}
+
+/// Cache invalidation key for continuous scroll page geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinuousLayoutKey {
+    pub page_count: u32,
+    pub rotation: PageRotation,
+    pub zoom_mode: ZoomModeKey,
+    pub viewport_w_bits: u32,
+    pub viewport_h_bits: u32,
+    pub ppp_bits: u32,
+}
+
+/// Cached layout entry for one page in continuous scroll mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContinuousPageLayout {
+    pub page: u32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub effective_zoom_pct: f32,
+}
+
+/// Cached continuous scroll layout for all pages in a document tab.
+#[derive(Debug, Clone)]
+pub struct ContinuousLayoutCache {
+    pub key: ContinuousLayoutKey,
+    pub pages: Vec<ContinuousPageLayout>,
+    pub max_w: f32,
+    pub total_content_h: f32,
+}
+
 /// One open PDF document tab.
 /// A zoom step that should keep `point` (relative to the viewport) in place.
 #[derive(Debug, Clone, Copy)]
@@ -307,6 +355,8 @@ pub struct DocumentTab {
     /// Cached extracted page text & hyperlinks (loaded asynchronously on demand).
     pub page_text_cache: HashMap<u32, PageTextData>,
     pub page_links_cache: HashMap<u32, Vec<PageLink>>,
+    /// Cached continuous layout geometry, invalidated on rotation/zoom/viewport/DPI changes.
+    pub continuous_layout_cache: Option<Arc<ContinuousLayoutCache>>,
 
     pub search: SearchState,
     pub selection: Option<TextSelection>,
@@ -369,6 +419,7 @@ impl DocumentTab {
             last_page_phys_px: [0, 0],
             page_text_cache: HashMap::new(),
             page_links_cache: HashMap::new(),
+            continuous_layout_cache: None,
             search: SearchState::default(),
             selection: None,
             session_started_at: now_iso8601(),
