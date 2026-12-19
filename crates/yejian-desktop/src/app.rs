@@ -1398,8 +1398,20 @@ impl YejianDesktopApp {
         if k_minus {
             self.adjust_active_zoom(-15.0);
         }
-        if k_zero && let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.zoom_mode = ZoomMode::FitWidth;
+        if k_zero {
+            let changed = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.zoom_mode != ZoomMode::FitWidth {
+                    tab.zoom_mode = ZoomMode::FitWidth;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if changed {
+                self.worker.bump_viewport_render_generation();
+            }
         }
         if self.focus_ruler_enabled {
             if k_up {
@@ -1413,7 +1425,7 @@ impl YejianDesktopApp {
 
     /// Proportional zoom (wheel, trackpad or touch pinch) around `anchor`.
     fn zoom_active_by(&mut self, factor: f32, anchor: egui::Vec2) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        let changed = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let base = match tab.zoom_mode {
                 ZoomMode::Custom(pct) => pct,
                 ZoomMode::FitWidth | ZoomMode::FitPage => tab.effective_zoom_pct,
@@ -1436,18 +1448,32 @@ impl YejianDesktopApp {
             });
             tab.zoom_mode = ZoomMode::Custom(next);
             tab.effective_zoom_pct = next;
+            true
+        } else {
+            false
+        };
+        if changed {
+            self.worker.bump_viewport_render_generation();
         }
     }
 
     fn adjust_active_zoom(&mut self, delta_pct: f32) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+        let changed = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let base = match tab.zoom_mode {
                 ZoomMode::Custom(pct) => pct,
                 ZoomMode::FitWidth | ZoomMode::FitPage => tab.effective_zoom_pct,
             };
             let next = (base + delta_pct).clamp(25.0, 500.0);
+            let zoom_changed = tab.zoom_mode != ZoomMode::Custom(next)
+                || (tab.effective_zoom_pct - next).abs() >= 0.01;
             tab.zoom_mode = ZoomMode::Custom(next);
             tab.effective_zoom_pct = next;
+            zoom_changed
+        } else {
+            false
+        };
+        if changed {
+            self.worker.bump_viewport_render_generation();
         }
     }
 
@@ -1549,11 +1575,18 @@ impl YejianDesktopApp {
                 ChromeAction::ZoomIn => self.adjust_active_zoom(15.0),
                 ChromeAction::ZoomOut => self.adjust_active_zoom(-15.0),
                 ChromeAction::SetZoomMode(mode) => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let changed = if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let zoom_changed = tab.zoom_mode != mode;
                         tab.zoom_mode = mode;
                         if let ZoomMode::Custom(p) = mode {
                             tab.effective_zoom_pct = p;
                         }
+                        zoom_changed
+                    } else {
+                        false
+                    };
+                    if changed {
+                        self.worker.bump_viewport_render_generation();
                     }
                 }
                 ChromeAction::RotateCw => {
