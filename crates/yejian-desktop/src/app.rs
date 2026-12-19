@@ -17,7 +17,7 @@ use yejian_core::{
     DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, NewReadingSession,
     NormRect, PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions, YejianError,
     current_unix_secs_f64, export_annotations_to_markdown, find_airport, now_iso8601,
-    resolve_background, resolve_paper_ink, suggest_ui_polarity_for_image,
+    resolve_background, resolve_paper_ink, sanitize_pdf_link_uri, suggest_ui_polarity_for_image,
 };
 
 use crate::cache::{
@@ -1780,7 +1780,17 @@ impl YejianDesktopApp {
                     }
                 }
                 ViewportAction::OpenUrl(url) => {
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                    if let Some(safe_url) = sanitize_pdf_link_uri(&url) {
+                        ctx.open_url(egui::OpenUrl::new_tab(safe_url));
+                    } else {
+                        self.push_toast(
+                            crate::i18n::tr(
+                                "已拦截不安全的链接协议（仅允许 http/https/mailto）",
+                                "Blocked unsafe link scheme (only http/https/mailto allowed)",
+                            ),
+                            true,
+                        );
+                    }
                 }
                 ViewportAction::CopyText(txt) => {
                     ctx.copy_text(txt);
