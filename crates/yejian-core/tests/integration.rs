@@ -431,6 +431,111 @@ fn hayro_pure_rust_fallback_rendering_and_tiling() {
     assert_eq!(tile.backend, BackendKind::HayroFallback);
 }
 
+#[test]
+fn hayro_text_extraction_encrypted_and_concurrent_search() {
+    let engine = PdfEngine::hayro_only();
+    let sample_bytes = fs::read(sample_pdf_path()).unwrap();
+    let doc = engine
+        .open_bytes(sample_bytes.clone(), "sample-yejian.pdf", None)
+        .unwrap();
+
+    let expected_pages: Vec<String> = (1..=doc.page_count())
+        .map(|page| {
+            let data = doc.extract_page_text(page).unwrap();
+            assert_eq!(data.page, page);
+            assert!(data.chars.is_empty());
+            assert!(data.words.is_empty());
+            data.text
+        })
+        .collect();
+
+    // Concurrent extract_page_text across threads on a fresh Hayro YejianDocument
+    let concurrent_doc = engine
+        .open_bytes(sample_bytes.clone(), "sample-yejian.pdf", None)
+        .unwrap();
+    let threads = 8usize;
+    let barrier = std::sync::Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for tid in 0..threads {
+            let doc = concurrent_doc.clone();
+            let barrier = &barrier;
+            let expected_pages = &expected_pages;
+            scope.spawn(move || {
+                barrier.wait();
+                for offset in 0..expected_pages.len() {
+                    let page = ((tid + offset) % expected_pages.len()) as u32 + 1;
+                    let data = doc.extract_page_text(page).unwrap();
+                    assert_eq!(data.page, page);
+                    assert_eq!(data.text, expected_pages[(page - 1) as usize]);
+                    assert!(data.chars.is_empty());
+                    assert!(data.words.is_empty());
+                }
+            });
+        }
+    });
+
+    // Password-protected PDF text extraction via Hayro produces identical text
+    let mut lopdf_doc = lopdf::Document::load_mem(&sample_bytes).unwrap();
+    if !lopdf_doc.trailer.has(b"ID") {
+        let id_bytes = b"0123456789abcdef".to_vec();
+        lopdf_doc.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::String(id_bytes.clone(), lopdf::StringFormat::Hexadecimal),
+                lopdf::Object::String(id_bytes, lopdf::StringFormat::Hexadecimal),
+            ]),
+        );
+    }
+    let state =
+        lopdf::encryption::EncryptionState::try_from(lopdf::encryption::EncryptionVersion::V2 {
+            document: &lopdf_doc,
+            owner_password: "owner-password",
+            user_password: "yejian-user-pass",
+            key_length: 128,
+            permissions: lopdf::encryption::Permissions::PRINTABLE,
+        })
+        .unwrap();
+    lopdf_doc.encrypt(&state).unwrap();
+    let mut enc_bytes = Vec::new();
+    lopdf_doc.save_to(&mut enc_bytes).unwrap();
+
+    let enc_doc = engine
+        .open_bytes(
+            enc_bytes.clone(),
+            "encrypted-sample.pdf",
+            Some("yejian-user-pass"),
+        )
+        .unwrap();
+    for page in 1..=enc_doc.page_count() {
+        let expected_enc_text = lopdf::Document::load_mem(&enc_bytes)
+            .ok()
+            .and_then(|mut doc| {
+                if doc.is_encrypted() {
+                    doc.decrypt("yejian-user-pass").ok()?;
+                }
+                doc.extract_text(&[page]).ok()
+            })
+            .unwrap_or_default();
+        let data = enc_doc.extract_page_text(page).unwrap();
+        assert_eq!(data.page, page);
+        assert_eq!(data.text, expected_enc_text);
+        assert!(data.chars.is_empty());
+        assert!(data.words.is_empty());
+    }
+
+    // Multi-page search on nahan-luxun.pdf preserves all 3 matches on pages 1..=20
+    let demo_path = repo_root().join("media/demo/nahan-luxun.pdf");
+    if demo_path.exists() {
+        let demo_doc = engine.open_file(&demo_path, None).unwrap();
+        let mut opts = SearchOptions::literal("希望");
+        opts.start_page = Some(1);
+        opts.end_page = Some(20);
+        let res = search_document(&demo_doc, &opts).unwrap();
+        assert_eq!((res.searched_from, res.searched_to), (1, 20));
+        assert_eq!(res.total_matches, 3);
+    }
+}
+
 // ============================================================================
 // 4. lopdf Toolkit (Extract, Split, Merge, Rotate, Inspect Fonts, Checksums)
 // ============================================================================
