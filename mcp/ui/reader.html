@@ -244,7 +244,8 @@
     }
 
     .yejian-root.zen-mode.zen-reveal .topbar,
-    .yejian-root.zen-mode .topbar:focus-within {
+    .yejian-root.zen-mode .topbar:focus-within,
+    .yejian-root.zen-mode:has(#moreActionsPopover.open) .topbar {
       transform: translateY(0);
       opacity: 1;
     }
@@ -319,8 +320,10 @@
     }
 
     .doc-title {
+      margin: 0;
       font-size: 12.5px;
       font-weight: 500;
+      line-height: 1.3;
       color: var(--ui-fg);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -450,6 +453,8 @@
 
     .btn-sm {
       height: 26px;
+      min-height: 24px;
+      min-width: 24px;
       padding: 0 8px;
       font-size: 11.5px;
     }
@@ -511,6 +516,44 @@
       justify-content: space-between;
       font-size: 13px;
       font-weight: 600;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: 1.3;
+    }
+
+    .show-narrow {
+      display: none;
+    }
+
+    .more-actions-panel {
+      width: 224px;
+      gap: 6px;
+    }
+
+    .more-actions-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .more-action-item {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 0 10px;
+      min-height: 34px;
+      height: auto;
+      gap: 8px;
+    }
+
+    .more-action-kbd {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ui-fg-subtle);
     }
 
     .row-flex {
@@ -603,7 +646,7 @@
       font-family: var(--font-mono);
       font-size: 11px;
       font-weight: 600;
-      height: 22px;
+      min-height: 24px;
       min-width: 24px;
       padding: 0 5px;
       border-radius: 4px;
@@ -611,6 +654,9 @@
       background: transparent;
       color: var(--ui-fg-muted);
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
 
     .search-flag-btn:hover {
@@ -1020,6 +1066,7 @@
     }
 
     .section-label {
+      margin: 0;
       font-size: 12px;
       font-weight: 600;
       color: var(--ui-fg);
@@ -1565,6 +1612,10 @@
       border-radius: 6px;
     }
 
+    .zoom-control-wrap {
+      position: relative;
+    }
+
     .zoom-popover {
       position: absolute;
       bottom: 48px;
@@ -1671,6 +1722,10 @@
       .clarity-badge,
       .hide-narrow {
         display: none;
+      }
+
+      .show-narrow {
+        display: inline-flex;
       }
 
       .doc-title {
@@ -2465,6 +2520,39 @@
       }
     }
 
+    @media (max-width: 440px) {
+      .topbar .action-cluster .btn.icon-only,
+      .topbar .action-cluster .btn-pill-appearance,
+      .topbar #askAiBtn {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+      }
+
+      .bottombar {
+        width: max-content;
+        flex-wrap: wrap;
+        justify-content: center;
+        row-gap: 4px;
+        column-gap: 2px;
+        border-radius: 20px;
+        padding: 5px 8px;
+      }
+
+      .bottombar .v-divider {
+        display: none;
+      }
+
+      .bottombar .zoom-control-wrap {
+        position: static;
+      }
+
+      .zoom-popover {
+        bottom: calc(100% + 8px);
+        max-width: calc(100vw - 24px);
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .btn,
       .seg-tab,
@@ -2529,7 +2617,7 @@
         </div>
         <span class="v-divider" aria-hidden="true"></span>
         <div class="doc-meta">
-          <span class="doc-title" id="docTitle" title="安静的力量 · 页间示例">安静的力量 · 示例</span>
+          <h1 class="doc-title" id="docTitle" title="安静的力量 · 页间示例">安静的力量 · 示例</h1>
           <span class="doc-pages" id="docPagesBadge">· 4 页</span>
         </div>
         <span class="clarity-badge" id="clarityBadge" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
@@ -2594,6 +2682,14 @@
           </svg>
         </button>
 
+        <button class="btn icon-only show-narrow" id="moreActionsBtn" title="更多操作（双页 / 标尺 / 适合整页）" aria-label="更多操作" aria-expanded="false" aria-haspopup="true" aria-controls="moreActionsPopover">
+          <svg class="icon-svg" viewBox="0 0 24 24">
+            <circle cx="5" cy="12" r="1.5" fill="currentColor"></circle>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
+            <circle cx="19" cy="12" r="1.5" fill="currentColor"></circle>
+          </svg>
+        </button>
+
         <button class="btn outlined hidden" id="askAiBtn" aria-label="AI 总结" title="发送当前页给 AI 助手提炼要点">
           <svg class="icon-svg" viewBox="0 0 24 24">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"></path>
@@ -2606,7 +2702,7 @@
     <!-- Open Document / Recent Popover -->
     <div class="floating-panel" id="openPopover" role="dialog" aria-label="打开 PDF 文档">
       <div class="panel-title-row">
-        <span>打开文档</span>
+        <h2 class="panel-title">打开文档</h2>
         <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" aria-label="关闭">
           <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
@@ -2629,10 +2725,47 @@
       </div>
       <div>
         <div class="section-head" style="margin-bottom:6px;">
-          <span class="section-label">最近阅读</span>
+          <h3 class="section-label">最近阅读</h3>
           <span class="section-hint" id="modeIndicator">DEMO</span>
         </div>
         <div class="recent-list" id="recentList"></div>
+      </div>
+    </div>
+
+    <!-- Narrow-Viewport Overflow Menu (<= 780px) -->
+    <div class="floating-panel more-actions-panel" id="moreActionsPopover" role="dialog" aria-label="更多阅读操作">
+      <div class="panel-title-row">
+        <h2 class="panel-title">更多操作</h2>
+        <button class="btn icon-only btn-sm" id="closeMoreActionsBtn" aria-label="关闭更多操作">
+          <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="more-actions-list">
+        <button class="btn more-action-item" id="moreDualBtn" aria-pressed="false">
+          <svg class="icon-svg" viewBox="0 0 24 24">
+            <path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2z"></path>
+            <path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>
+          </svg>
+          <span>双页模式</span>
+          <span class="more-action-kbd" aria-hidden="true">D</span>
+        </button>
+        <button class="btn more-action-item" id="moreRulerBtn" aria-pressed="false">
+          <svg class="icon-svg" viewBox="0 0 24 24">
+            <line x1="3" y1="7" x2="21" y2="7"></line>
+            <rect x="3" y="10" width="18" height="4" rx="1"></rect>
+            <line x1="3" y1="17" x2="21" y2="17"></line>
+          </svg>
+          <span>阅读标尺</span>
+          <span class="more-action-kbd" aria-hidden="true">R</span>
+        </button>
+        <button class="btn more-action-item" id="moreFitPageBtn" aria-pressed="false">
+          <svg class="icon-svg" viewBox="0 0 24 24">
+            <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+            <polyline points="9 12 12 9 15 12"></polyline>
+            <polyline points="9 15 12 12 15 15"></polyline>
+          </svg>
+          <span>适合整页</span>
+        </button>
       </div>
     </div>
 
@@ -2699,7 +2832,7 @@
         <div class="drawer-body hidden" id="panelNotes" role="tabpanel">
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label">页签书签</span>
+              <h2 class="section-label">页签书签</h2>
               <button class="btn outlined btn-sm" id="toggleBookmarkBtn">收藏当前页</button>
             </div>
             <div id="bookmarksList" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -2707,7 +2840,7 @@
 
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label" id="noteEditorLabel">第 1 页阅读笔记</span>
+              <h2 class="section-label" id="noteEditorLabel">第 1 页阅读笔记</h2>
               <button class="btn btn-accent btn-sm" id="saveNoteBtn">保存笔记</button>
             </div>
             <textarea id="noteInput" class="textarea-field" rows="3" placeholder="在此记录关键结论、公式推导或批注…"></textarea>
@@ -2715,7 +2848,7 @@
 
           <div class="notes-section" style="flex:1;">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label">全部笔记</span>
+              <h2 class="section-label">全部笔记</h2>
               <span class="section-hint" id="notesCountHint">0 条</span>
             </div>
             <div id="notesList" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -2774,7 +2907,7 @@
           <div id="appTabInk" style="display:flex;flex-direction:column;gap:16px;">
             <div>
               <div class="section-head">
-                <span class="section-label">页面纸墨</span>
+                <h3 class="section-label">页面纸墨</h3>
                 <span class="section-hint">15 PRESETS</span>
               </div>
               <div class="ink-grid" id="inkGrid"></div>
@@ -2782,7 +2915,7 @@
 
             <div>
               <div class="section-head">
-                <span class="section-label">自定义纸墨</span>
+                <h3 class="section-label">自定义纸墨</h3>
                 <span class="section-hint">CUSTOM</span>
               </div>
               <div class="custom-ink-box" id="customInkPreview">
@@ -2811,7 +2944,7 @@
           <div id="appTabBg" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div class="section-head">
-                <span class="section-label">阅读背景</span>
+                <h3 class="section-label">阅读背景</h3>
                 <span class="section-hint">24 SCENES</span>
               </div>
               <div class="group-pills" role="tablist" aria-label="背景分组">
@@ -2825,7 +2958,7 @@
 
             <div class="control-card">
               <div class="section-head" style="margin-bottom:0;">
-                <span class="section-label">自定义背景图</span>
+                <h3 class="section-label">自定义背景图</h3>
                 <button class="btn btn-sm" id="clearCustomBgBtn" style="color:var(--ui-fg-muted);">清除</button>
               </div>
               <input type="file" id="customBgFile" accept="image/*" class="hidden" />
@@ -2862,7 +2995,7 @@
           <!-- Always-Accessible Clarity & Smart Image Controls -->
           <div class="control-card">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label">清晰度与护图</span>
+              <h3 class="section-label">清晰度与护图</h3>
               <span class="section-hint">CLARITY</span>
             </div>
             <label class="switch-row">
@@ -2913,7 +3046,7 @@
         <svg class="icon-svg" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
-      <div style="position:relative;">
+      <div class="zoom-control-wrap">
         <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-expanded="false">100%</button>
         <div class="zoom-popover" id="zoomPopover" role="menu" aria-label="缩放预设">
           <button class="zoom-preset-btn" data-zoom="50">50%</button>
@@ -2940,7 +3073,7 @@
         </svg>
       </button>
 
-      <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" title="适合整页" aria-label="适合整页">
+      <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" title="适合整页" aria-label="适合整页" aria-pressed="false">
         <svg class="icon-svg" viewBox="0 0 24 24">
           <rect x="4" y="4" width="16" height="16" rx="2"></rect>
           <polyline points="9 12 12 9 15 12"></polyline>
@@ -2970,7 +3103,7 @@
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
           </svg>
-          <strong id="passwordModalTitle" style="font-size:14px;">此 PDF 受密码保护</strong>
+          <h2 id="passwordModalTitle" style="margin:0;font-size:14px;font-weight:700;">此 PDF 受密码保护</h2>
         </div>
         <p id="passwordPromptHint" style="margin:0;font-size:12px;color:var(--ui-fg-muted);line-height:1.5;">
           请输入打开密码以继续阅读。
@@ -4639,12 +4772,19 @@
 
         $('toggleDualBtn').classList.toggle('active', state.dualPage);
         $('toggleDualBtn').setAttribute('aria-pressed', String(state.dualPage));
+        $('moreDualBtn').classList.toggle('active', state.dualPage);
+        $('moreDualBtn').setAttribute('aria-pressed', String(state.dualPage));
         $('toggleRulerBtn').classList.toggle('active', state.readingRuler);
         $('toggleRulerBtn').setAttribute('aria-pressed', String(state.readingRuler));
+        $('moreRulerBtn').classList.toggle('active', state.readingRuler);
+        $('moreRulerBtn').setAttribute('aria-pressed', String(state.readingRuler));
         $('toggleFullscreenBtn').classList.toggle('active', state.zenFullscreen);
         $('toggleFullscreenBtn').setAttribute('aria-pressed', String(state.zenFullscreen));
         $('fitWidthBtn').classList.toggle('active', state.fitMode === 'width');
         $('fitPageBtn').classList.toggle('active', state.fitMode === 'page');
+        $('fitPageBtn').setAttribute('aria-pressed', String(state.fitMode === 'page'));
+        $('moreFitPageBtn').classList.toggle('active', state.fitMode === 'page');
+        $('moreFitPageBtn').setAttribute('aria-pressed', String(state.fitMode === 'page'));
 
         const activePages = state.dualPage ? [state.page, state.page + 1] : [state.page];
         document.querySelectorAll('.thumb-item').forEach((item) => {
@@ -4951,8 +5091,8 @@
               (n) => `
               <div class="note-card">
                 <div class="note-card-head">
-                  <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 4px;height:20px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
-                  <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记" style="height:20px;width:20px;">
+                  <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 6px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
+                  <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记">
                     <svg class="icon-svg" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                   </button>
                 </div>
@@ -5378,6 +5518,10 @@
           $('toggleAppearanceBtn').setAttribute('aria-expanded', 'false');
         }
         if (id === 'zoomPopover') $('zoomBtn').setAttribute('aria-expanded', 'false');
+        if (id === 'moreActionsPopover') {
+          $('moreActionsBtn').classList.remove('active');
+          $('moreActionsBtn').setAttribute('aria-expanded', 'false');
+        }
       }
 
       function toggleLeftDrawer(forceOpen = null) {
@@ -5434,6 +5578,7 @@
         const bar = $('searchBar');
         const open = forceOpen !== null ? forceOpen : !bar.classList.contains('open');
         closeOverlay('openPopover');
+        closeOverlay('moreActionsPopover');
         bar.classList.toggle('open', open);
         $('toggleSearchBtn').classList.toggle('active', open);
         $('toggleSearchBtn').setAttribute('aria-expanded', String(open));
@@ -5451,6 +5596,7 @@
         $('yejianRoot').classList.toggle('zen-mode', next);
         if (next) {
           closeOverlay('openPopover');
+          closeOverlay('moreActionsPopover');
           closeOverlay('zoomPopover');
           if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
             document.documentElement.requestFullscreen().catch(() => {});
@@ -5492,12 +5638,46 @@
           const pop = $('openPopover');
           const next = !pop.classList.contains('open');
           closeOverlay('searchBar');
+          closeOverlay('moreActionsPopover');
           pop.classList.toggle('open', next);
           $('openMenuBtn').setAttribute('aria-expanded', String(next));
           $('standaloneServerBox').classList.toggle('hidden', state.mode === 'mcp-host');
           renderRecentList();
         };
         $('closeOpenPopoverBtn').onclick = () => closeOverlay('openPopover');
+
+        // Narrow-viewport overflow menu (<= 780px)
+        const closeMoreActions = (restoreFocus = false) => {
+          closeOverlay('moreActionsPopover');
+          if (restoreFocus && $('moreActionsBtn').offsetParent !== null) {
+            $('moreActionsBtn').focus();
+          }
+        };
+        $('moreActionsBtn').onclick = () => {
+          const pop = $('moreActionsPopover');
+          const next = !pop.classList.contains('open');
+          closeOverlay('openPopover');
+          closeOverlay('searchBar');
+          pop.classList.toggle('open', next);
+          $('moreActionsBtn').classList.toggle('active', next);
+          $('moreActionsBtn').setAttribute('aria-expanded', String(next));
+          if (next) {
+            window.setTimeout(() => $('moreDualBtn').focus(), 15);
+          }
+        };
+        $('closeMoreActionsBtn').onclick = () => closeMoreActions(true);
+        $('moreDualBtn').onclick = () => {
+          $('toggleDualBtn').click();
+          closeMoreActions(true);
+        };
+        $('moreRulerBtn').onclick = () => {
+          $('toggleRulerBtn').click();
+          closeMoreActions(true);
+        };
+        $('moreFitPageBtn').onclick = () => {
+          $('fitPageBtn').click();
+          closeMoreActions(true);
+        };
 
         $('openFileBtn').onclick = () => $('fileInput').click();
         $('fileInput').onchange = (e) => {
@@ -5890,6 +6070,9 @@
           if ($('openPopover').classList.contains('open') && !$('openPopover').contains(t) && !$('openMenuBtn').contains(t)) {
             closeOverlay('openPopover');
           }
+          if ($('moreActionsPopover').classList.contains('open') && !$('moreActionsPopover').contains(t) && !$('moreActionsBtn').contains(t)) {
+            closeOverlay('moreActionsPopover');
+          }
           if ($('zoomPopover').classList.contains('open') && !$('zoomPopover').contains(t) && !$('zoomBtn').contains(t)) {
             closeOverlay('zoomPopover');
           }
@@ -5898,6 +6081,9 @@
         // Window resize & DPR monitor change -> HiDPI re-render
         let resizeTimer = null;
         window.addEventListener('resize', () => {
+          if (window.innerWidth > 780 && $('moreActionsPopover').classList.contains('open')) {
+            closeOverlay('moreActionsPopover');
+          }
           updateAllDisplaySizes();
           if (resizeTimer !== null) window.clearTimeout(resizeTimer);
           resizeTimer = window.setTimeout(() => {
@@ -5945,6 +6131,8 @@
               $('passwordModal').classList.remove('open');
             } else if ($('searchBar').classList.contains('open')) {
               closeOverlay('searchBar');
+            } else if ($('moreActionsPopover').classList.contains('open')) {
+              closeMoreActions(true);
             } else if ($('openPopover').classList.contains('open')) {
               closeOverlay('openPopover');
             } else if ($('zoomPopover').classList.contains('open')) {
