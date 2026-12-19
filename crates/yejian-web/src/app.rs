@@ -34,6 +34,14 @@ const TOP_BAR_H: f32 = 58.0;
 const PAGE_GAP: f32 = 18.0;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
+const MIN_UI_SCALE: f32 = 1.0;
+const MAX_UI_SCALE: f32 = 2.0;
+const UI_SCALE_OPTIONS: [(f32, &str); 4] = [
+    (1.0, "100%"),
+    (1.25, "125%"),
+    (1.5, "150%"),
+    (2.0, "200%"),
+];
 /// WebGL on older iPads caps textures at 4096 px; stay under it.
 const MAX_TEXTURE_PX: f32 = 4096.0;
 /// Pages kept as textures on each side of what is on screen.
@@ -57,6 +65,8 @@ struct Settings {
     brand_collapsed: bool,
     /// An Apple Pencil writes straight away, without turning on handwriting first.
     pencil_writes: bool,
+    /// Interface chrome zoom factor (`1.0..=2.0`), independent of PDF page zoom.
+    ui_scale: f32,
 }
 
 impl Default for Settings {
@@ -71,8 +81,24 @@ impl Default for Settings {
             strokes: HashMap::new(),
             brand_collapsed: false,
             pencil_writes: true,
+            ui_scale: MIN_UI_SCALE,
         }
     }
+}
+
+fn clamp_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+    } else {
+        MIN_UI_SCALE
+    }
+}
+
+fn drawer_scroll_max_height(screen_height: f32) -> f32 {
+    // Reserve space for the top bar, drawer header, segmented tabs, and bottom margin
+    // so controls stay visible and scrollable even at 200% UI scale.
+    let available = (screen_height - TOP_BAR_H - 140.0).max(0.0);
+    available.clamp(80.0_f32.min(available), (screen_height - TOP_BAR_H - 24.0).max(0.0))
 }
 
 fn platform_lang() -> Lang {
@@ -100,7 +126,9 @@ pub struct DevArgs {
     pub background: Option<String>,
     pub ink: Option<String>,
     pub zoom: Option<f32>,
+    pub ui_scale: Option<f32>,
     pub appearance: bool,
+    pub interface: bool,
     pub flight: bool,
     pub window: Option<[f32; 2]>,
     pub screenshot: Option<PathBuf>,
@@ -116,6 +144,10 @@ impl DevArgs {
             match a.as_str() {
                 "--sample" => out.sample = true,
                 "--appearance" => out.appearance = true,
+                "--interface" => {
+                    out.appearance = true;
+                    out.interface = true;
+                }
                 "--flight" => out.flight = true,
                 "--pen" => out.pen = true,
                 "--page" => out.page = args.next().and_then(|v| v.parse().ok()),
@@ -123,6 +155,7 @@ impl DevArgs {
                 "--bg" => out.background = args.next(),
                 "--ink" => out.ink = args.next(),
                 "--zoom" => out.zoom = args.next().and_then(|v| v.parse().ok()),
+                "--ui-scale" => out.ui_scale = args.next().and_then(|v| v.parse().ok()),
                 "--window" => {
                     out.window = args.next().and_then(|v| {
                         let (w, h) = v.split_once('x')?;
@@ -207,6 +240,11 @@ impl WebReaderApp {
         if let Some(i) = &dev.ink {
             settings.ink = i.clone();
         }
+        if let Some(s) = dev.ui_scale {
+            settings.ui_scale = s;
+        }
+        settings.ui_scale = clamp_ui_scale(settings.ui_scale);
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         crate::i18n::set_lang(Lang::parse(&settings.lang).unwrap_or_default());
 
         let mut focus_flight = FocusFlightController::from_log(settings.flight_log.clone());
@@ -222,7 +260,11 @@ impl WebReaderApp {
             inbox: Inbox::default(),
             backdrop: None,
             drawer_open: dev.appearance,
-            drawer_tab: DrawerTab::Backdrop,
+            drawer_tab: if dev.interface {
+                DrawerTab::Interface
+            } else {
+                DrawerTab::Backdrop
+            },
             focus_flight,
             sound: Default::default(),
             zoom: dev.zoom.unwrap_or(1.0).clamp(MIN_ZOOM, MAX_ZOOM),
@@ -871,19 +913,20 @@ impl WebReaderApp {
 
     fn show_drawer(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> bool {
         let screen = ctx.content_rect();
-        let width = (screen.width() - 24.0).min(340.0);
+        let width = (screen.width() - 24.0).clamp(120.0, 340.0);
         let mut changed = false;
         egui::Area::new(egui::Id::unique("yejian-web-drawer"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP_BAR_H + 4.0))
+            .constrain_to(screen)
             .show(ctx, |ui| {
-                let max_h = screen.height() - TOP_BAR_H - 100.0;
+                let max_h = drawer_scroll_max_height(screen.height());
                 glass_ui::card(
                     ui,
                     palette.glass(Surface::Panel).radius(22.0),
                     Margin::same(16),
                     |ui| {
-                        ui.set_width(width - 32.0);
+                        ui.set_width((width - 32.0).max(88.0));
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(tr("阅读外观", "Reading appearance"))
@@ -927,7 +970,7 @@ impl WebReaderApp {
                         }
                         ui.add_space(10.0);
                         egui::ScrollArea::vertical()
-                            .max_height(max_h.max(200.0))
+                            .max_height(max_h)
                             .show(ui, |ui| match self.drawer_tab {
                                 DrawerTab::Backdrop => changed |= self.backdrop_grid(ui, palette),
                                 DrawerTab::Ink => changed |= self.ink_grid(ui, palette),
@@ -1003,6 +1046,34 @@ impl WebReaderApp {
         if let Some(i) = glass_ui::segmented(ui, "web-lang", &segs, cur, palette, 32.0, true) {
             self.settings.lang = langs[i].0.id().into();
             crate::i18n::set_lang(langs[i].0);
+            changed = true;
+        }
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr("界面缩放", "Interface scale"))
+                .size(12.5)
+                .color(palette.text_secondary),
+        );
+        ui.add_space(4.0);
+        let scale_cur = UI_SCALE_OPTIONS
+            .iter()
+            .enumerate()
+            .min_by(|(_, (a, _)), (_, (b, _))| {
+                (self.settings.ui_scale - a)
+                    .abs()
+                    .total_cmp(&(self.settings.ui_scale - b).abs())
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let scale_segs: Vec<Seg<'_>> = UI_SCALE_OPTIONS
+            .iter()
+            .map(|(_, label)| Seg::text(label))
+            .collect();
+        if let Some(i) =
+            glass_ui::segmented(ui, "web-ui-scale", &scale_segs, scale_cur, palette, 32.0, true)
+        {
+            self.settings.ui_scale = clamp_ui_scale(UI_SCALE_OPTIONS[i].0);
+            ui.ctx().set_zoom_factor(self.settings.ui_scale);
             changed = true;
         }
         ui.add_space(10.0);
@@ -1450,4 +1521,91 @@ fn make_frost(src: &image::RgbaImage) -> image::RgbaImage {
         px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::Storage as _;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct MemoryStorage(HashMap<String, String>);
+
+    impl eframe::Storage for MemoryStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_string(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn settings_default_ui_scale_is_one() {
+        let settings = Settings::default();
+        assert_eq!(settings.ui_scale, 1.0);
+    }
+
+    #[test]
+    fn clamp_ui_scale_bounds_and_non_finite() {
+        assert_eq!(clamp_ui_scale(0.5), 1.0);
+        assert_eq!(clamp_ui_scale(1.0), 1.0);
+        assert_eq!(clamp_ui_scale(1.25), 1.25);
+        assert_eq!(clamp_ui_scale(1.5), 1.5);
+        assert_eq!(clamp_ui_scale(2.0), 2.0);
+        assert_eq!(clamp_ui_scale(3.5), 2.0);
+        assert_eq!(clamp_ui_scale(-2.0), 1.0);
+        assert_eq!(clamp_ui_scale(f32::NAN), 1.0);
+        assert_eq!(clamp_ui_scale(f32::INFINITY), 1.0);
+        assert_eq!(clamp_ui_scale(f32::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn settings_ui_scale_serialization_roundtrip() {
+        let mut storage = MemoryStorage::default();
+        let settings = Settings {
+            ui_scale: 1.5,
+            ..Default::default()
+        };
+
+        eframe::set_value(&mut storage, "yejian-web", &settings);
+        let restored: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("settings should deserialize");
+        assert_eq!(restored.ui_scale, 1.5);
+    }
+
+    #[test]
+    fn settings_deserializes_legacy_payload_without_ui_scale() {
+        let mut storage = MemoryStorage::default();
+        // Legacy RON payload missing the new `ui_scale` field should fall back to default 1.0.
+        storage.set_string(
+            "yejian-web",
+            "(lang:\"en\",script_subtitle:true,background:\"sea_salt\",ink:\"original\")".into(),
+        );
+        let restored: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("legacy settings should deserialize");
+        assert_eq!(restored.lang, "en");
+        assert_eq!(restored.ui_scale, 1.0);
+    }
+
+    #[test]
+    fn drawer_scroll_max_height_stays_within_viewport_at_200_percent() {
+        // Desktop 1280x800 at 200% UI scale has a 400pt logical height.
+        let h_200 = drawer_scroll_max_height(400.0);
+        assert!(h_200 > 0.0);
+        assert!(TOP_BAR_H + 132.0 + h_200 <= 400.0);
+
+        // Smaller logical height should still clamp cleanly without overflowing.
+        let h_small = drawer_scroll_max_height(260.0);
+        assert!(h_small > 0.0);
+        assert!(TOP_BAR_H + 132.0 + h_small <= 260.0);
+    }
 }
