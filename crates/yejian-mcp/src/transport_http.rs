@@ -33,7 +33,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 use yejian_core::{YEJIAN_RUST_VERSION, timing_safe_equal_strings};
 
-use crate::config::HttpSessionMode;
+use crate::config::{HttpSessionMode, MAX_MAX_SESSIONS, MIN_MAX_SESSIONS};
 use crate::protocol::{
     McpServer, SUPPORTED_PROTOCOL_VERSIONS, contains_initialize_request, jsonrpc_error,
 };
@@ -47,11 +47,20 @@ const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 struct StreamableSession {
     last_active: Instant,
     push_tx: Option<mpsc::Sender<Event>>,
+    push_gen: u64,
 }
 
 struct LegacySseSession {
     last_active: Instant,
     tx: mpsc::Sender<Event>,
+}
+
+fn retain_active_streamable(map: &mut HashMap<String, StreamableSession>, now: Instant) {
+    map.retain(|_, s| now.duration_since(s.last_active) <= SESSION_IDLE_TTL);
+}
+
+fn retain_active_sse(map: &mut HashMap<String, LegacySseSession>, now: Instant) {
+    map.retain(|_, s| now.duration_since(s.last_active) <= SESSION_IDLE_TTL);
 }
 
 /// Shared state mounted on the Axum router.
@@ -70,23 +79,43 @@ impl HttpAppState {
         })
     }
 
+    fn max_sessions(&self) -> usize {
+        self.mcp
+            .config
+            .max_sessions
+            .clamp(MIN_MAX_SESSIONS, MAX_MAX_SESSIONS)
+    }
+
     pub async fn reap_idle_sessions(&self) {
         let now = Instant::now();
         {
             let mut map = self.streamable_sessions.write().await;
-            map.retain(|_, s| now.duration_since(s.last_active) <= SESSION_IDLE_TTL);
+            retain_active_streamable(&mut map, now);
         }
         {
             let mut map = self.sse_sessions.write().await;
-            map.retain(|_, s| now.duration_since(s.last_active) <= SESSION_IDLE_TTL);
+            retain_active_sse(&mut map, now);
         }
     }
 }
 
-/// Drop-aware SSE stream wrapper that automatically unregisters closed Legacy SSE sessions.
+enum SseCleanup {
+    LegacySse {
+        state: Arc<HttpAppState>,
+        session_id: String,
+    },
+    StreamablePush {
+        state: Arc<HttpAppState>,
+        session_id: String,
+        push_gen: u64,
+    },
+}
+
+/// Drop-aware SSE stream wrapper that automatically unregisters closed Legacy SSE sessions
+/// and clears disconnected Streamable HTTP push channels.
 struct ManagedSseStream {
     rx: mpsc::Receiver<Event>,
-    cleanup: Option<(Arc<HttpAppState>, String)>,
+    cleanup: Option<SseCleanup>,
 }
 
 impl Stream for ManagedSseStream {
@@ -103,11 +132,27 @@ impl Stream for ManagedSseStream {
 
 impl Drop for ManagedSseStream {
     fn drop(&mut self) {
-        if let Some((state, sid)) = self.cleanup.take()
+        if let Some(cleanup) = self.cleanup.take()
             && let Ok(handle) = tokio::runtime::Handle::try_current()
         {
             handle.spawn(async move {
-                state.sse_sessions.write().await.remove(&sid);
+                match cleanup {
+                    SseCleanup::LegacySse { state, session_id } => {
+                        state.sse_sessions.write().await.remove(&session_id);
+                    }
+                    SseCleanup::StreamablePush {
+                        state,
+                        session_id,
+                        push_gen,
+                    } => {
+                        let mut map = state.streamable_sessions.write().await;
+                        if let Some(sess) = map.get_mut(&session_id)
+                            && sess.push_gen == push_gen
+                        {
+                            sess.push_tx = None;
+                        }
+                    }
+                }
             });
         }
     }
@@ -492,12 +537,31 @@ async fn handle_mcp_post(
         let mode = state.mcp.config.http_mode;
 
         if is_init && mode != HttpSessionMode::Stateless {
+            let max_sessions = state.max_sessions();
+            let now = Instant::now();
+            let mut map = state.streamable_sessions.write().await;
+            if map.len() >= max_sessions {
+                retain_active_streamable(&mut map, now);
+            }
+            if map.len() >= max_sessions {
+                let req_id = parsed.get("id").cloned().unwrap_or(Value::Null);
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    jsonrpc_error(
+                        req_id,
+                        -32000,
+                        "Service Unavailable: maximum active sessions reached",
+                    ),
+                    None,
+                );
+            }
             let new_sid = Uuid::new_v4().to_string();
-            state.streamable_sessions.write().await.insert(
+            map.insert(
                 new_sid.clone(),
                 StreamableSession {
-                    last_active: Instant::now(),
+                    last_active: now,
                     push_tx: None,
+                    push_gen: 0,
                 },
             );
             Some(new_sid)
@@ -577,13 +641,15 @@ async fn handle_mcp_get(
         );
     };
 
-    let (tx, rx) = mpsc::channel::<Event>(32);
-    {
+    let (rx, push_gen) = {
         let mut map = state.streamable_sessions.write().await;
         match map.get_mut(sid) {
             Some(sess) => {
+                let (tx, rx) = mpsc::channel::<Event>(32);
                 sess.last_active = Instant::now();
+                sess.push_gen = sess.push_gen.wrapping_add(1);
                 sess.push_tx = Some(tx);
+                (rx, sess.push_gen)
             }
             None => {
                 return json_response(
@@ -593,9 +659,16 @@ async fn handle_mcp_get(
                 );
             }
         }
-    }
+    };
 
-    let stream = ManagedSseStream { rx, cleanup: None };
+    let stream = ManagedSseStream {
+        rx,
+        cleanup: Some(SseCleanup::StreamablePush {
+            state: Arc::clone(&state),
+            session_id: sid.to_string(),
+            push_gen,
+        }),
+    };
     let mut resp = Sse::new(stream)
         .keep_alive(
             KeepAlive::new()
@@ -669,35 +742,59 @@ async fn handle_legacy_sse(
         return unauth;
     }
 
-    let session_id = Uuid::new_v4().to_string();
-    let (tx, rx) = mpsc::channel::<Event>(64);
-
-    // Build RFC-safe messages callback endpoint forwarding ?api_key= if query-param auth was used
-    let mut endpoint_url = format!("/messages?sessionId={session_id}");
-    if let Some(ref key) = query.api_key {
-        let trimmed = key.trim();
-        if !trimmed.is_empty() {
-            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("api_key", trimmed)
-                .finish();
-            endpoint_url.push('&');
-            endpoint_url.push_str(&encoded);
+    let (session_id, rx) = {
+        let max_sessions = state.max_sessions();
+        let now = Instant::now();
+        let mut map = state.sse_sessions.write().await;
+        if map.len() >= max_sessions {
+            retain_active_sse(&mut map, now);
         }
-    }
+        if map.len() >= max_sessions {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                jsonrpc_error(
+                    Value::Null,
+                    -32000,
+                    "Service Unavailable: maximum active SSE sessions reached",
+                ),
+                None,
+            );
+        }
 
-    let _ = tx.try_send(Event::default().event("endpoint").data(endpoint_url));
+        let session_id = Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::channel::<Event>(64);
 
-    state.sse_sessions.write().await.insert(
-        session_id.clone(),
-        LegacySseSession {
-            last_active: Instant::now(),
-            tx,
-        },
-    );
+        // Build RFC-safe messages callback endpoint forwarding ?api_key= if query-param auth was used
+        let mut endpoint_url = format!("/messages?sessionId={session_id}");
+        if let Some(ref key) = query.api_key {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("api_key", trimmed)
+                    .finish();
+                endpoint_url.push('&');
+                endpoint_url.push_str(&encoded);
+            }
+        }
+
+        let _ = tx.try_send(Event::default().event("endpoint").data(endpoint_url));
+
+        map.insert(
+            session_id.clone(),
+            LegacySseSession {
+                last_active: now,
+                tx,
+            },
+        );
+        (session_id, rx)
+    };
 
     let stream = ManagedSseStream {
         rx,
-        cleanup: Some((Arc::clone(&state), session_id)),
+        cleanup: Some(SseCleanup::LegacySse {
+            state: Arc::clone(&state),
+            session_id,
+        }),
     };
 
     Sse::new(stream)
@@ -788,4 +885,175 @@ async fn handle_not_found() -> Response {
         }),
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ServerConfig;
+    use tempfile::TempDir;
+
+    fn test_state(max_sessions: usize) -> (TempDir, Arc<HttpAppState>) {
+        let tmp = TempDir::new().unwrap();
+        let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+        cfg.max_sessions = max_sessions;
+        let mcp = Arc::new(McpServer::new(cfg));
+        (tmp, HttpAppState::new(mcp))
+    }
+
+    fn init_payload(id: i64) -> Bytes {
+        Bytes::from(
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": { "name": "unit-test", "version": "1.0" }
+                }
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn expired_streamable_sessions_are_reaped_before_rejecting() {
+        let (_tmp, state) = test_state(1);
+        let stale_time = Instant::now() - SESSION_IDLE_TTL - Duration::from_secs(1);
+        state.streamable_sessions.write().await.insert(
+            "stale-sid".to_string(),
+            StreamableSession {
+                last_active: stale_time,
+                push_tx: None,
+                push_gen: 0,
+            },
+        );
+
+        let resp = handle_mcp_post(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+            init_payload(1),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let map = state.streamable_sessions.read().await;
+        assert_eq!(map.len(), 1);
+        assert!(!map.contains_key("stale-sid"));
+    }
+
+    #[tokio::test]
+    async fn expired_sse_sessions_are_reaped_before_rejecting() {
+        let (_tmp, state) = test_state(1);
+        let stale_time = Instant::now() - SESSION_IDLE_TTL - Duration::from_secs(1);
+        let (tx, _rx) = mpsc::channel::<Event>(1);
+        state.sse_sessions.write().await.insert(
+            "stale-sse".to_string(),
+            LegacySseSession {
+                last_active: stale_time,
+                tx,
+            },
+        );
+
+        let resp = handle_legacy_sse(
+            State(Arc::clone(&state)),
+            HeaderMap::new(),
+            Query(AuthQuery::default()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let map = state.sse_sessions.read().await;
+        assert_eq!(map.len(), 1);
+        assert!(!map.contains_key("stale-sse"));
+    }
+
+    #[tokio::test]
+    async fn streamable_get_drop_clears_push_tx_without_clobbering_newer_stream() {
+        let (_tmp, state) = test_state(4);
+        state.streamable_sessions.write().await.insert(
+            "sid-1".to_string(),
+            StreamableSession {
+                last_active: Instant::now(),
+                push_tx: None,
+                push_gen: 0,
+            },
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("mcp-session-id"),
+            HeaderValue::from_static("sid-1"),
+        );
+
+        let resp1 = handle_mcp_get(
+            State(Arc::clone(&state)),
+            headers.clone(),
+            Query(AuthQuery::default()),
+        )
+        .await;
+        assert_eq!(resp1.status(), StatusCode::OK);
+        assert!(
+            state.streamable_sessions.read().await["sid-1"]
+                .push_tx
+                .is_some()
+        );
+
+        // Dropping the first stream clears push_tx.
+        drop(resp1);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if state.streamable_sessions.read().await["sid-1"]
+                    .push_tx
+                    .is_none()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("push_tx should be cleared after stream drop");
+
+        // Opening a second stream while a first stream is still alive, then dropping the first,
+        // must not clear the newer stream's push_tx.
+        let resp_old = handle_mcp_get(
+            State(Arc::clone(&state)),
+            headers.clone(),
+            Query(AuthQuery::default()),
+        )
+        .await;
+        let resp_new = handle_mcp_get(
+            State(Arc::clone(&state)),
+            headers,
+            Query(AuthQuery::default()),
+        )
+        .await;
+        assert_eq!(resp_old.status(), StatusCode::OK);
+        assert_eq!(resp_new.status(), StatusCode::OK);
+
+        drop(resp_old);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            state.streamable_sessions.read().await["sid-1"]
+                .push_tx
+                .is_some(),
+            "dropping older stream must not clear newer stream's push_tx"
+        );
+
+        drop(resp_new);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if state.streamable_sessions.read().await["sid-1"]
+                    .push_tx
+                    .is_none()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("push_tx should be cleared after newer stream drops");
+    }
 }
