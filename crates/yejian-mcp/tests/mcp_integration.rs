@@ -1151,11 +1151,17 @@ async fn security_guardrails_test() {
     .await;
     assert_eq!(invalid_hdr["result"]["isError"], json!(true));
 
-    // SSRF localhost & cloud metadata blocked
+    // SSRF localhost, cloud metadata, and transition/reserved IPv6 blocked
     for blocked_url in [
         "http://127.0.0.1:9999/secret.pdf",
         "http://169.254.169.254/latest/meta-data/",
         "file:///etc/passwd",
+        "http://[64:ff9b::7f00:1]:1/canary.pdf",
+        "http://[64:ff9b:1::1]:1/canary.pdf",
+        "http://[fec0::1]:1/canary.pdf",
+        "http://[2002:7f00:0001::]:1/canary.pdf",
+        "http://[2001::1]:1/canary.pdf",
+        "http://[2001:db8::1]:1/canary.pdf",
     ] {
         let ssrf = rpc_call(
             &server,
@@ -1172,7 +1178,90 @@ async fn security_guardrails_test() {
             json!(true),
             "URL {blocked_url} must be blocked"
         );
+        if blocked_url.contains('[') {
+            let text = ssrf["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                text.contains("Blocked private/reserved IP"),
+                "URL {blocked_url} expected 'Blocked private/reserved IP', got: {text}"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn ssrf_ignores_http_proxy_when_private_urls_disallowed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    let tmp = TempDir::new().unwrap();
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let proxy_hits_clone = Arc::clone(&proxy_hits);
+
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = proxy_listener.accept().await {
+            proxy_hits_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n%PDF-1.7\n%%EOF\n")
+                .await;
+        }
+    });
+
+    let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+    let bin_path = env!("CARGO_BIN_EXE_yejian-pdf-mcp");
+    let mut child = Command::new(bin_path)
+        .args(["--stdio", "--data-dir"])
+        .arg(tmp.path())
+        .env("YEJIAN_ALLOW_REMOTE_URL", "true")
+        .env("YEJIAN_ALLOW_PRIVATE_URLS", "false")
+        .env("HTTP_PROXY", &proxy_url)
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn yejian-pdf-mcp binary");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout).lines();
+
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "yejian_pdf_info",
+            "arguments": { "pdf_url": "http://93.184.216.34:1/canary.pdf" }
+        }
+    });
+    stdin
+        .write_all(format!("{call_req}\n").as_bytes())
+        .await
+        .unwrap();
+    stdin.flush().await.unwrap();
+
+    // Wait briefly for either a direct-connect error response or timeout; if HTTP_PROXY
+    // were honored, the local proxy listener would be hit almost instantaneously.
+    if let Ok(Ok(Some(line))) =
+        tokio::time::timeout(Duration::from_secs(3), reader.next_line()).await
+    {
+        let resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(resp["result"]["isError"], json!(true));
+    }
+
+    let _ = child.kill().await;
+    proxy_task.abort();
+
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "Local HTTP_PROXY listener must NOT receive requests when allow_private_urls=false"
+    );
 }
 
 // =============================================================================

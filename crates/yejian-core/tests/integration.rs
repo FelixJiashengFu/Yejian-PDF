@@ -719,6 +719,39 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
     assert!(is_private_or_reserved_ip_str("fc00::1"));
     assert!(is_private_or_reserved_ip_str("fe80::1%en0"));
     assert!(!is_private_or_reserved_ip_str("93.184.216.34"));
+    assert!(!is_private_or_reserved_ip_str(
+        "2606:2800:220:1:248:1893:25c8:1946"
+    ));
+    assert!(!is_private_or_reserved_ip_str("2001:4860:4860::8888"));
+
+    // Transition and reserved IPv6 ranges must be blocked
+    for blocked_ipv6 in [
+        "64:ff9b::7f00:1",  // NAT64 well-known 64:ff9b::/96
+        "64:ff9b:1::1",     // NAT64 local-use 64:ff9b:1::/48
+        "fec0::1",          // Site-local fec0::/10
+        "2002:7f00:0001::", // 6to4 2002::/16
+        "2001::1",          // Teredo 2001:0000::/32
+        "2001:db8::1",      // Documentation 2001:db8::/32
+        "2001:2::1",        // Benchmarking 2001:0002::/48
+        "100::1",           // Discard-only 100::/64
+    ] {
+        let parsed_ip: std::net::Ipv6Addr = blocked_ipv6.parse().unwrap();
+        assert!(
+            security::is_private_ipv6(parsed_ip),
+            "is_private_ipv6 must reject {blocked_ipv6}"
+        );
+        assert!(
+            is_private_or_reserved_ip_str(blocked_ipv6),
+            "is_private_or_reserved_ip_str must reject {blocked_ipv6}"
+        );
+        let url = format!("http://[{blocked_ipv6}]:1/canary.pdf");
+        let err = validate_remote_pdf_url(&url, false)
+            .expect_err(&format!("validate_remote_pdf_url must reject {url}"));
+        assert!(
+            matches!(err, YejianError::SsrfBlocked { ref reason, .. } if reason.contains("Blocked private/reserved IP")),
+            "expected SsrfBlocked with 'Blocked private/reserved IP' for {url}, got: {err:?}"
+        );
+    }
 
     // Remote URL SSRF rules
     assert!(validate_remote_pdf_url("file:///etc/passwd", false).is_err());
