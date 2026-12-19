@@ -660,6 +660,13 @@ impl WebReaderApp {
                 ui.add_space(3.0);
                 let (seal, seal_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 draw_yejian_seal(ui.painter(), seal);
+                glass_ui::focus_ring(
+                    ui,
+                    &seal_resp,
+                    seal,
+                    (seal.width() * 0.3).clamp(3.0, 10.0),
+                    palette,
+                );
                 let tip = if self.settings.brand_collapsed {
                     tr("展开品牌条", "Show the brand bar")
                 } else {
@@ -1041,8 +1048,8 @@ impl WebReaderApp {
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
-                "缩放：双指捏合，或 Ctrl/⌘ + 滚轮，或触控板捏合。\n渲染引擎：纯 Rust Hayro，在本机运行。",
-                "Zoom: pinch with two fingers, Ctrl/⌘ + wheel, or pinch on a trackpad.\nEngine: pure-Rust Hayro, running on this device.",
+                "缩放：双指捏合、触控板捏合、Ctrl/⌘ + 滚轮，或 Ctrl/⌘ + +/-/0。\n渲染引擎：纯 Rust Hayro，在本机运行。",
+                "Zoom: pinch with two fingers or a trackpad, Ctrl/⌘ + wheel, or Ctrl/⌘ + +/-/0.\nEngine: pure-Rust Hayro, running on this device.",
             ))
             .size(11.5)
             .color(palette.text_muted),
@@ -1242,24 +1249,43 @@ impl eframe::App for WebReaderApp {
         }
         self.show_toast(&ctx, &palette);
 
-        // Keyboard: arrows and Page Up/Down step pages; P toggles handwriting; G toggles Focus Flight.
+        // Keyboard: arrows and Page Up/Down step pages; P toggles handwriting; G toggles Focus Flight;
+        // Ctrl/Cmd+O opens a PDF; Ctrl/Cmd +/-/0 zooms; Escape closes overlays in priority order.
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
-        let (prev, next, k_p, k_g, k_esc, k_undo) = ctx.input(|i| {
-            let cmd = i.modifiers.command || i.modifiers.ctrl;
-            let no_cmd = !cmd && !i.modifiers.alt;
-            (
-                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
-                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
-                i.key_pressed(egui::Key::Escape),
-                cmd && i.key_pressed(egui::Key::Z),
-            )
-        });
+        let (prev, next, k_p, k_g, k_esc, k_undo, k_open, k_zoom_in, k_zoom_out, k_zoom_reset) =
+            ctx.input(|i| {
+                let cmd = i.modifiers.command || i.modifiers.ctrl;
+                let no_cmd = !cmd && !i.modifiers.alt;
+                let no_alt = !i.modifiers.alt;
+                (
+                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
+                    no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
+                    no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
+                    i.key_pressed(egui::Key::Escape),
+                    cmd && i.key_pressed(egui::Key::Z),
+                    cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::O),
+                    cmd && no_alt
+                        && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
+                    cmd && no_alt && i.key_pressed(egui::Key::Minus),
+                    cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0),
+                )
+            });
         let typing = ctx.egui_wants_keyboard_input();
-        if k_esc && self.focus_flight.open {
-            self.focus_flight.open = false;
+        if k_esc {
+            if self.focus_flight.open {
+                self.focus_flight.open = false;
+            } else if self.drawer_open {
+                self.drawer_open = false;
+            } else if self.doc.is_some() && self.ink.active() {
+                self.ink.mode = InkMode::Off;
+                self.ink.live = None;
+            }
         } else if !typing && !self.focus_flight.open {
+            if k_open {
+                self.loading = true;
+                platform::pick_pdf(&self.inbox, &ctx);
+            }
             if k_g {
                 self.focus_flight.open = true;
             }
@@ -1267,12 +1293,20 @@ impl eframe::App for WebReaderApp {
                 if k_p {
                     self.ink.toggle(false);
                 }
-                if k_esc && self.ink.active() {
-                    self.ink.mode = InkMode::Off;
-                }
                 if k_undo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
                 {
                     self.apply_ink(&key, vec![InkEvent::Undo]);
+                }
+                let centre = screen.size() * 0.5;
+                if k_zoom_in {
+                    self.zoom_by(&ctx, 1.2, centre);
+                }
+                if k_zoom_out {
+                    self.zoom_by(&ctx, 1.0 / 1.2, centre);
+                }
+                if k_zoom_reset {
+                    let r = 1.0 / self.zoom;
+                    self.zoom_by(&ctx, r, centre);
                 }
             }
             if prev && self.current_page > 1 {
@@ -1367,6 +1401,10 @@ fn swatch_frame(
         ui.painter()
             .circle_filled(dot.center(), 6.0, palette.accent);
     }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    glass_ui::focus_ring(ui, &resp, rect, 10.0, palette);
     resp.clicked()
 }
 
