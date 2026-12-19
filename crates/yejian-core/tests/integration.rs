@@ -1234,3 +1234,203 @@ fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
     assert!(!html_res.html.contains("</script><img"));
     assert!(html_res.html.contains("function escHtml"));
 }
+
+fn build_pdf_with_text_pages(pages_lines: &[&[&[u8]]]) -> Vec<u8> {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{Dictionary, Document, Object, Stream, StringFormat, dictionary};
+
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! {
+            "F1" => font_id,
+        },
+    });
+
+    let mut page_ids = Vec::with_capacity(pages_lines.len());
+    for lines in pages_lines {
+        let mut ops = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![50.into(), 750.into()]),
+            Operation::new("TL", vec![16.into()]),
+        ];
+        for line in *lines {
+            ops.push(Operation::new(
+                "Tj",
+                vec![Object::String(line.to_vec(), StringFormat::Literal)],
+            ));
+            ops.push(Operation::new("T*", vec![]));
+        }
+        ops.push(Operation::new("ET", vec![]));
+
+        let content = Content { operations: ops };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        });
+        page_ids.push(page_id.into());
+    }
+
+    let pages = Dictionary::from_iter(vec![
+        ("Type", "Pages".into()),
+        ("Kids", Object::Array(page_ids)),
+        ("Count", Object::Integer(pages_lines.len() as i64)),
+    ]);
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut buf = Vec::new();
+    doc.save_to(&mut buf).unwrap();
+    buf
+}
+
+#[test]
+fn plain_text_exact_parity_across_pdfium_and_hayro() {
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let hayro = PdfEngine::hayro_only();
+
+    // 1. Sample multi-page PDF on both PDFium and Hayro backends
+    for engine in [&pdfium, &hayro] {
+        let doc = engine.open_file(&sample_pdf_path(), None).unwrap();
+        for page in 1..=doc.page_count() {
+            let plain = doc.extract_plain_text(page).unwrap();
+            let full = doc.extract_page_text(page).unwrap();
+            assert_eq!(
+                plain,
+                full.text,
+                "extract_plain_text must match extract_page_text.text on {} page {page}",
+                engine.backend_name()
+            );
+        }
+        // Page validation errors preserved
+        assert!(matches!(
+            doc.extract_plain_text(0),
+            Err(YejianError::PageOutOfRange { page: 0, .. })
+        ));
+        assert!(matches!(
+            doc.extract_plain_text(doc.page_count() + 1),
+            Err(YejianError::PageOutOfRange { .. })
+        ));
+    }
+
+    // 2. Generated PDF with multi-line text, \r\n, \r, and \0 bytes
+    let special_pdf = build_pdf_with_text_pages(&[
+        &[b"First line with\r\nCRLF", b"Second\rCR line", b"Null\0Byte\0Test"],
+        &[b"Plain page two", b"Another line for normalization check"],
+    ]);
+    for engine in [&pdfium, &hayro] {
+        let doc = engine
+            .open_bytes(special_pdf.clone(), "special-norm.pdf", None)
+            .unwrap();
+        for page in 1..=doc.page_count() {
+            let plain = doc.extract_plain_text(page).unwrap();
+            let full = doc.extract_page_text(page).unwrap();
+            assert_eq!(
+                plain,
+                full.text,
+                "normalized text mismatch on {} page {page}",
+                engine.backend_name()
+            );
+            if engine.backend_kind() == BackendKind::Pdfium {
+                assert!(
+                    !plain.contains('\0') && !plain.contains('\r'),
+                    "PDFium plain text must strip NUL and CR: {plain:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_phase_search_exact_equivalence_with_search_page_text() {
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let doc = pdfium.open_file(&sample_pdf_path(), None).unwrap();
+
+    let mut case_sensitive_opts = SearchOptions::literal("Yejian");
+    case_sensitive_opts.case_sensitive = true;
+
+    let mut no_rects_opts = SearchOptions::literal("yejian");
+    no_rects_opts.include_rects = false;
+
+    let mut regex_no_rects = SearchOptions::regex_query(r"Yejian\s+PDF");
+    regex_no_rects.include_rects = false;
+
+    let mut clamped_opts = SearchOptions::literal("e");
+    clamped_opts.max_matches = 4;
+
+    let cases = vec![
+        ("literal_ci_rects", SearchOptions::literal("yejian")),
+        ("literal_cs_rects", case_sensitive_opts),
+        ("literal_ci_no_rects", no_rects_opts),
+        ("regex_rects", SearchOptions::regex_query(r"Yejian\s+PDF")),
+        ("regex_no_rects", regex_no_rects),
+        ("clamped_max_matches", clamped_opts),
+    ];
+
+    let all_pages: Vec<PageTextData> = (1..=doc.page_count())
+        .map(|p| doc.extract_page_text(p).unwrap())
+        .collect();
+
+    for (label, opts) in cases {
+        let doc_res = search_document(&doc, &opts).unwrap();
+        let re = yejian_core::search::compile_search_regex(&opts).unwrap();
+        let max_matches = opts.max_matches.clamp(1, 500);
+
+        let mut expected_total = 0usize;
+        let mut expected_matches = Vec::new();
+        for page_data in &all_pages {
+            if expected_total >= max_matches {
+                break;
+            }
+            let remaining = max_matches - expected_total;
+            if let Some(m) = yejian_core::search::search_page_text_with_regex(
+                page_data,
+                &re,
+                opts.include_rects,
+                remaining,
+            ) {
+                expected_total += m.count;
+                expected_matches.push(m);
+            }
+        }
+
+        assert_eq!(
+            doc_res.total_matches, expected_total,
+            "total_matches mismatch for case {label}"
+        );
+        assert_eq!(
+            doc_res.matches, expected_matches,
+            "matches mismatch for case {label}"
+        );
+
+        // For unclamped single-page comparisons, also check search_page_text directly
+        if max_matches >= 30 {
+            let direct_expected: Vec<PageSearchMatch> = all_pages
+                .iter()
+                .filter_map(|pd| search_page_text(pd, &opts).unwrap())
+                .collect();
+            if expected_total < max_matches {
+                assert_eq!(
+                    doc_res.matches, direct_expected,
+                    "direct search_page_text mismatch for case {label}"
+                );
+            }
+        }
+    }
+}
+
