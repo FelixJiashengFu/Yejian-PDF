@@ -2508,7 +2508,7 @@
 
     <!-- Drag & Drop Overlay -->
     <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
-      <svg class="icon-svg" style="width:36px;height:36px;color:#6edac7;" viewBox="0 0 24 24">
+      <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:36px;height:36px;color:#6edac7;" viewBox="0 0 24 24">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
         <polyline points="14 2 14 8 20 8"></polyline>
         <line x1="12" y1="18" x2="12" y2="12"></line>
@@ -2539,20 +2539,20 @@
         <input type="file" id="fileInput" accept=".pdf,application/pdf" class="hidden" />
 
         <button class="btn icon-only" id="openMenuBtn" title="打开 PDF / 最近阅读 (Ctrl/⌘+O)" aria-label="打开 PDF" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
           </svg>
         </button>
 
         <button class="btn icon-only" id="toggleSearchBtn" title="全文搜索 (Ctrl/⌘+F)" aria-label="全文搜索" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
         </button>
 
         <button class="btn icon-only" id="toggleDrawerBtn" title="目录 / 缩略图 / 笔记 (T)" aria-label="文档侧边栏" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <rect x="3" y="4" width="18" height="16" rx="2"></rect>
             <line x1="9" y1="4" x2="9" y2="20"></line>
             <line x1="13" y1="9" x2="17" y2="9"></line>
@@ -2561,14 +2561,14 @@
         </button>
 
         <button class="btn icon-only hide-narrow" id="toggleDualBtn" title="单页 / 双页对开模式 (D)" aria-label="双页模式" aria-pressed="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2z"></path>
             <path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>
           </svg>
         </button>
 
         <button class="btn icon-only hide-narrow" id="toggleRulerBtn" title="阅读专注标尺 (R)" aria-label="阅读标尺" aria-pressed="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <line x1="3" y1="7" x2="21" y2="7"></line>
             <rect x="3" y="10" width="18" height="4" rx="1"></rect>
             <line x1="3" y1="17" x2="21" y2="17"></line>
@@ -2576,7 +2576,7 @@
         </button>
 
         <button class="btn btn-pill-appearance" id="toggleAppearanceBtn" title="阅读外观与清晰度 (B)" aria-label="阅读外观" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="9"></circle>
             <path d="M12 3a9 9 0 0 0 0 18v-9z"></path>
             <circle cx="15.5" cy="9" r="1"></circle>
@@ -2586,7 +2586,7 @@
         </button>
 
         <button class="btn icon-only" id="toggleFullscreenBtn" title="禅定全屏 (F)" aria-label="全屏阅读" aria-pressed="false">
-          <svg class="icon-svg" id="fullscreenIcon" viewBox="0 0 24 24">
+          <svg class="icon-svg" id="fullscreenIcon" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <polyline points="15 3 21 3 21 9"></polyline>
             <polyline points="9 21 3 21 3 15"></polyline>
             <line x1="21" y1="3" x2="14" y2="10"></line>
@@ -2595,7 +2595,7 @@
         </button>
 
         <button class="btn outlined hidden" id="askAiBtn" aria-label="AI 总结" title="发送当前页给 AI 助手提炼要点">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"></path>
           </svg>
           <span>AI 总结</span>
@@ -2608,7 +2608,7 @@
       <div class="panel-title-row">
         <span>打开文档</span>
         <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" aria-label="关闭">
-          <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="row-flex">
@@ -2616,12 +2616,14 @@
         <button class="btn outlined" id="openSampleBtn">内置示例</button>
       </div>
       <div class="row-flex">
+        <label class="sr-only" for="pathInput">本地 PDF 绝对路径</label>
         <input type="text" id="pathInput" class="input-field" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
         <button class="btn outlined" id="openPathBtn">载入</button>
       </div>
       <div id="standaloneServerBox" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:4px;border-top:1px solid var(--ui-border);">
         <div class="section-hint">本地 MCP HTTP 连接（可选）</div>
         <div class="row-flex">
+          <label class="sr-only" for="mcpUrlInput">本地 MCP HTTP 地址</label>
           <input type="url" id="mcpUrlInput" class="input-field" placeholder="http://127.0.0.1:3333/mcp" style="flex:1;" />
           <button class="btn outlined btn-sm" id="connectMcpBtn">连接</button>
         </div>
@@ -2640,27 +2642,27 @@
     <div class="floating-panel search-panel" id="searchBar" role="search" aria-label="文档全文搜索">
       <div class="search-controls">
         <div class="search-input-wrap">
-          <svg class="icon-svg" style="width:14px;height:14px;color:var(--ui-fg-subtle);" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:14px;height:14px;color:var(--ui-fg-subtle);" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
           <input type="search" id="searchInput" placeholder="搜索文档内容… (Enter 查找)" aria-label="搜索关键词" />
-          <button class="search-flag-btn" id="searchCaseBtn" title="区分大小写" aria-pressed="false">Aa</button>
-          <button class="search-flag-btn" id="searchRegexBtn" title="正则表达式搜索" aria-pressed="false">.*</button>
+          <button class="search-flag-btn" id="searchCaseBtn" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
+          <button class="search-flag-btn" id="searchRegexBtn" title="正则表达式搜索" aria-label="正则表达式搜索" aria-pressed="false">.*</button>
         </div>
         <button class="btn btn-accent btn-sm" id="searchGoBtn">查找</button>
         <button class="btn icon-only btn-sm" id="closeSearchBtn" aria-label="关闭搜索">
-          <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="search-meta-row">
         <span id="searchCounter">输入关键词以检索全文</span>
         <div class="row-flex">
           <button class="btn icon-only btn-sm outlined" id="searchPrevBtn" title="上一处匹配" aria-label="上一处匹配" disabled>
-            <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
+            <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
           </button>
           <button class="btn icon-only btn-sm outlined" id="searchNextBtn" title="下一处匹配" aria-label="下一处匹配" disabled>
-            <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
         </div>
       </div>
@@ -2682,7 +2684,7 @@
               <button class="seg-tab" role="tab" aria-selected="false" data-lefttab="notes">笔记</button>
             </div>
             <button class="btn icon-only btn-sm" id="closeLeftDrawerBtn" aria-label="关闭左侧栏">
-              <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
         </div>
@@ -2707,7 +2709,7 @@
 
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label" id="noteEditorLabel">第 1 页阅读笔记</span>
+              <label class="section-label" id="noteEditorLabel" for="noteInput">第 1 页阅读笔记</label>
               <button class="btn btn-accent btn-sm" id="saveNoteBtn">保存笔记</button>
             </div>
             <textarea id="noteInput" class="textarea-field" rows="3" placeholder="在此记录关键结论、公式推导或批注…"></textarea>
@@ -2756,7 +2758,7 @@
               <p class="appearance-sub">背景与纸墨，各自成景。</p>
             </div>
             <button class="btn icon-only btn-sm" id="closeAppearanceBtn" aria-label="关闭外观面板">
-              <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
           <div class="underline-tabs" role="tablist" aria-label="外观分类">
@@ -2831,6 +2833,7 @@
               <input type="file" id="customBgFile" accept="image/*" class="hidden" />
               <div class="row-flex">
                 <button class="btn outlined btn-sm" id="uploadBgBtn" style="flex:1;">本地图片</button>
+                <label class="sr-only" for="customBgUrlInput">自定义背景图 URL</label>
                 <input type="url" id="customBgUrlInput" class="input-field" placeholder="或输入图片 URL" style="flex:1.4;padding:4px 7px;font-size:11.5px;" />
                 <button class="btn outlined btn-sm" id="applyBgUrlBtn">应用</button>
               </div>
@@ -2849,7 +2852,7 @@
                 <input type="range" id="blurSlider" min="0" max="16" step="1" value="0" aria-label="背景虚化" />
               </div>
               <div class="slider-head">
-                <span>界面文字色调</span>
+                <label for="uiToneSelect">界面文字色调</label>
                 <select id="uiToneSelect" class="select-field" style="padding:4px 8px;font-size:11.5px;">
                   <option value="auto">自动适配</option>
                   <option value="dark">浅色文字（配深背景）</option>
@@ -2899,22 +2902,22 @@
     <!-- Floating Bottom Reading Capsule -->
     <footer class="bottombar" id="bottombar" role="navigation" aria-label="翻页与缩放控制">
       <button class="btn icon-only btn-sm" id="prevBtn" title="上一页 (← / PageUp)" aria-label="上一页">
-        <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
       </button>
       <input type="number" id="pageInput" class="page-input" min="1" value="1" aria-label="当前页码" />
       <span class="page-total" id="totalPagesLabel">/ 4</span>
       <button class="btn icon-only btn-sm" id="nextBtn" title="下一页 (→ / PageDown)" aria-label="下一页">
-        <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
       </button>
 
       <span class="v-divider" aria-hidden="true"></span>
 
       <button class="btn icon-only btn-sm" id="zoomOutBtn" title="缩小 (-)" aria-label="缩小">
-        <svg class="icon-svg" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
       <div style="position:relative;">
-        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-expanded="false">100%</button>
+        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-label="选择缩放比例，当前 100%" aria-expanded="false">100%</button>
         <div class="zoom-popover" id="zoomPopover" role="menu" aria-label="缩放预设">
           <button class="zoom-preset-btn" data-zoom="50">50%</button>
           <button class="zoom-preset-btn" data-zoom="75">75%</button>
@@ -2929,11 +2932,11 @@
       </div>
 
       <button class="btn icon-only btn-sm" id="zoomInBtn" title="放大 (+)" aria-label="放大">
-        <svg class="icon-svg" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
       <button class="btn icon-only btn-sm" id="fitWidthBtn" title="适合宽度 (0)" aria-label="适合宽度">
-        <svg class="icon-svg" viewBox="0 0 24 24">
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="7 8 3 12 7 16"></polyline>
           <polyline points="17 8 21 12 17 16"></polyline>
           <line x1="3" y1="12" x2="21" y2="12"></line>
@@ -2941,7 +2944,7 @@
       </button>
 
       <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" title="适合整页" aria-label="适合整页">
-        <svg class="icon-svg" viewBox="0 0 24 24">
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <rect x="4" y="4" width="16" height="16" rx="2"></rect>
           <polyline points="9 12 12 9 15 12"></polyline>
           <polyline points="9 15 12 12 15 15"></polyline>
@@ -2949,14 +2952,14 @@
       </button>
 
       <button class="btn icon-only btn-sm" id="rotateBtn" title="顺时针旋转 90° (Shift+R)" aria-label="旋转页面">
-        <svg class="icon-svg" viewBox="0 0 24 24">
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
       </button>
 
       <button class="btn icon-only btn-sm" id="quickBookmarkBtn" title="收藏当前页" aria-label="收藏当前页" aria-pressed="false">
-        <svg class="icon-svg" id="quickBookmarkSvg" viewBox="0 0 24 24">
+        <svg class="icon-svg" id="quickBookmarkSvg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
         </svg>
       </button>
@@ -2966,7 +2969,7 @@
     <div class="modal-backdrop" id="passwordModal" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
       <div class="modal-card">
         <div class="row-flex" style="gap:8px;">
-          <svg class="icon-svg" style="color:var(--accent);" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" style="color:var(--accent);" viewBox="0 0 24 24">
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
           </svg>
@@ -2975,7 +2978,8 @@
         <p id="passwordPromptHint" style="margin:0;font-size:12px;color:var(--ui-fg-muted);line-height:1.5;">
           请输入打开密码以继续阅读。
         </p>
-        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" autocomplete="off" />
+        <label class="sr-only" for="passwordInput">文档密码</label>
+        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" aria-describedby="passwordPromptHint" autocomplete="off" />
         <div class="row-flex" style="justify-content:flex-end;gap:8px;">
           <button class="btn outlined" id="passwordCancelBtn">取消</button>
           <button class="btn btn-accent" id="passwordSubmitBtn">解锁并打开</button>
@@ -4225,7 +4229,9 @@
       }
 
       function updateZoomControls() {
-        $('zoomBtn').textContent = `${state.zoom}%`;
+        const zoomBtn = $('zoomBtn');
+        zoomBtn.textContent = `${state.zoom}%`;
+        zoomBtn.setAttribute('aria-label', `选择缩放比例，当前 ${state.zoom}%`);
         document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
           btn.classList.toggle('active', Number(btn.dataset.zoom) === state.zoom);
         });
@@ -4924,7 +4930,7 @@
                   <span>${escapeHtml(b.title || `第 ${b.page} 页书签`)}</span>
                 </button>
                 <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="删除第 ${b.page} 页书签">
-                  <svg class="icon-svg" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                  <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                 </button>
               </div>`
             )
@@ -4953,7 +4959,7 @@
                 <div class="note-card-head">
                   <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 4px;height:20px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
                   <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记" style="height:20px;width:20px;">
-                    <svg class="icon-svg" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                   </button>
                 </div>
                 <div class="note-card-body">${escapeHtml(n.content)}</div>
