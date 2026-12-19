@@ -13,7 +13,7 @@ use eframe::egui::{
 use eframe::emath::GuiRounding as _;
 use yejian_core::{
     HighlightColor, LinkTarget, NormRect, PageRotation, PageSizePt, RenderPageRequest,
-    RenderTileRequest, ThemeRenderOptions,
+    RenderTileRequest, ThemeRenderOptions, sanitize_pdf_link_uri,
 };
 
 use crate::cache::{
@@ -875,6 +875,15 @@ fn draw_single_page_with_overlays(
             if let Some(pos) = hover_pos
                 && lrect.contains(pos)
             {
+                let sanitized_uri = match &link.target {
+                    LinkTarget::InternalPage(_) => None,
+                    LinkTarget::Uri(u) => {
+                        let Some(safe) = sanitize_pdf_link_uri(u) else {
+                            continue;
+                        };
+                        Some(safe)
+                    }
+                };
                 hovered_link = true;
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 painter.line_segment(
@@ -886,7 +895,10 @@ fn draw_single_page_with_overlays(
                 );
                 let tip = match &link.target {
                     LinkTarget::InternalPage(p) => crate::trf!("跳转至第 {p} 页", "Go to page {p}"),
-                    LinkTarget::Uri(u) => crate::trf!("打开链接: {u}", "Open link: {u}"),
+                    LinkTarget::Uri(_) => {
+                        let u = sanitized_uri.as_deref().unwrap_or_default();
+                        crate::trf!("打开链接: {u}", "Open link: {u}")
+                    }
                 };
                 egui::Tooltip::always_open(
                     ui.ctx().clone(),
@@ -902,8 +914,10 @@ fn draw_single_page_with_overlays(
                         LinkTarget::InternalPage(dest) => {
                             actions.push(ViewportAction::JumpToPage(*dest));
                         }
-                        LinkTarget::Uri(uri) => {
-                            actions.push(ViewportAction::OpenUrl(uri.clone()));
+                        LinkTarget::Uri(_) => {
+                            if let Some(safe_uri) = sanitized_uri {
+                                actions.push(ViewportAction::OpenUrl(safe_uri));
+                            }
                         }
                     }
                 }
