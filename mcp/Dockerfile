@@ -9,6 +9,8 @@ WORKDIR /workspace
 
 ARG INSTALL_PDFIUM=false
 ARG PDFIUM_RELEASE=chromium/8193
+ARG PDFIUM_SHA256_AMD64=36c4e0662cd8189e43a67632dc39ed895ff80d68d51213058f17cc2d186845d3
+ARG PDFIUM_SHA256_ARM64=b1277515589da87eff56325f56cbd2cf1c7e5a0cf9ab5ef82af46f3690d36792
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -33,16 +35,27 @@ RUN mkdir -p crates/yejian-desktop/src \
 RUN cargo build --locked --release -p yejian-mcp --bin yejian-pdf-mcp
 
 # Optionally bundle matching bblanchon/pdfium-binaries libpdfium.so (BSD-3-Clause)
-RUN mkdir -p /opt/pdfium && \
+RUN set -eu && \
+    mkdir -p /opt/pdfium && \
     if [ "$INSTALL_PDFIUM" = "true" ]; then \
-      ARCH="$(dpkg --print-architecture)"; \
+      ARCH="$(dpkg --print-architecture)" && \
       case "$ARCH" in \
-        amd64) PDFIUM_ASSET="pdfium-linux-x64.tgz" ;; \
-        arm64) PDFIUM_ASSET="pdfium-linux-arm64.tgz" ;; \
-        *) echo "Unsupported arch for PDFium: $ARCH" && exit 1 ;; \
-      esac; \
-      curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_RELEASE}/${PDFIUM_ASSET}" \
-        | tar -xz -C /opt/pdfium lib/libpdfium.so; \
+        amd64) \
+          PDFIUM_ASSET="pdfium-linux-x64.tgz" && \
+          PDFIUM_SHA256="$PDFIUM_SHA256_AMD64" ;; \
+        arm64) \
+          PDFIUM_ASSET="pdfium-linux-arm64.tgz" && \
+          PDFIUM_SHA256="$PDFIUM_SHA256_ARM64" ;; \
+        *) echo "Unsupported arch for PDFium: $ARCH" >&2 && exit 1 ;; \
+      esac && \
+      if [ -z "$PDFIUM_SHA256" ]; then \
+        echo "Missing expected SHA-256 digest for PDFium ($ARCH)" >&2 && exit 1; \
+      fi && \
+      curl -fsSL -o /tmp/pdfium.tgz \
+        "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_RELEASE}/${PDFIUM_ASSET}" && \
+      printf '%s  %s\n' "$PDFIUM_SHA256" /tmp/pdfium.tgz | sha256sum -c - && \
+      tar -xzf /tmp/pdfium.tgz -C /opt/pdfium lib/libpdfium.so && \
+      rm -f /tmp/pdfium.tgz; \
     fi
 
 FROM debian:bookworm-slim
