@@ -1,16 +1,19 @@
 //! Secure PDF source loader (local file, SSRF-guarded remote HTTP/HTTPS URL,
-//! Base64 bytes, and compile-time embedded sample PDF) plus a bounded FIFO cache
-//! of open `YejianDocument` instances for low-latency MCP App UI calls.
+//! Base64 bytes, and compile-time embedded sample PDF) plus a bounded LRU cache
+//! of open `YejianDocument` instances keyed by both `doc_id` and source metadata.
 
 use std::collections::VecDeque;
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use futures::StreamExt as _;
 use reqwest::redirect::Policy;
+use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
+use url::Url;
 use uuid::Uuid;
 use yejian_core::{
     MAX_REMOTE_REDIRECTS, PdfEngine, YejianDocument, YejianError, resolve_safe_local_path,
@@ -19,6 +22,9 @@ use yejian_core::{
 
 use crate::assets::{EMBEDDED_SAMPLE_PDF, SAMPLE_PDF_FILE_NAME};
 use crate::config::ServerConfig;
+
+/// Default TTL for cached remote HTTP/HTTPS PDF documents (60 seconds).
+pub const DEFAULT_REMOTE_URL_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Input arguments describing where to load a PDF from.
 #[derive(Debug, Clone, Default)]
@@ -41,42 +47,193 @@ pub struct LoadedPdf {
     pub local_file_path: Option<String>,
 }
 
-/// Bounded FIFO cache (max 6 open documents) keyed by UUID `doc_id`.
+/// Source-derived cache key for transparent document reuse across MCP tool calls.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SourceCacheKey {
+    LocalFile {
+        canonical_path: PathBuf,
+        file_len: u64,
+        modified: Option<SystemTime>,
+        password_digest: [u8; 32],
+    },
+    Sample {
+        sample_id: &'static str,
+        password_digest: [u8; 32],
+    },
+    RemoteUrl {
+        normalized_url: String,
+        password_digest: [u8; 32],
+    },
+}
+
+/// Compute a domain-separated SHA-256 digest of an optional PDF password.
+/// `None` and `Some("")` intentionally map to distinct digests.
+pub fn hash_password(password: Option<&str>) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    match password {
+        None => hasher.update([0u8]),
+        Some(pwd) => {
+            hasher.update([1u8]);
+            hasher.update(pwd.as_bytes());
+        }
+    }
+    hasher.finalize().into()
+}
+
+/// Snapshot of `OpenDocCache` lookup counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+}
+
+struct CacheEntry {
+    doc_id: String,
+    source_key: Option<SourceCacheKey>,
+    loaded: LoadedPdf,
+    expires_at: Option<Instant>,
+}
+
+/// Bounded LRU cache (default max 6 open documents) supporting both UUID `doc_id`
+/// lookups (MCP App UI) and source-keyed lookups (core MCP tools).
 pub struct OpenDocCache {
-    entries: RwLock<VecDeque<(String, LoadedPdf)>>,
+    /// Ordered from least-recently-used (front) to most-recently-used (back).
+    entries: RwLock<VecDeque<CacheEntry>>,
     capacity: usize,
+    remote_ttl: Duration,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 impl OpenDocCache {
     pub fn new(capacity: usize) -> Self {
+        Self::with_remote_ttl(capacity, DEFAULT_REMOTE_URL_CACHE_TTL)
+    }
+
+    pub fn with_remote_ttl(capacity: usize, remote_ttl: Duration) -> Self {
+        let cap = capacity.max(1);
         Self {
-            entries: RwLock::new(VecDeque::with_capacity(capacity)),
-            capacity: capacity.max(1),
+            entries: RwLock::new(VecDeque::with_capacity(cap)),
+            capacity: cap,
+            remote_ttl,
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
     }
 
-    pub async fn get(&self, doc_id: &str) -> Option<LoadedPdf> {
-        let guard = self.entries.read().await;
-        guard
-            .iter()
-            .find(|(id, _)| id == doc_id)
-            .map(|(_, loaded)| loaded.clone())
+    pub fn remote_ttl(&self) -> Duration {
+        self.remote_ttl
     }
 
-    pub async fn insert_or_reuse(&self, loaded: LoadedPdf) -> String {
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn reset_stats(&self) {
+        self.hits.store(0, Ordering::Relaxed);
+        self.misses.store(0, Ordering::Relaxed);
+    }
+
+    pub async fn len(&self) -> usize {
+        self.entries.read().await.len()
+    }
+
+    pub async fn is_empty(&self) -> bool {
+        self.entries.read().await.is_empty()
+    }
+
+    pub async fn get(&self, doc_id: &str) -> Option<LoadedPdf> {
         let mut guard = self.entries.write().await;
-        for (id, existing) in guard.iter() {
-            if existing.doc.doc_key() == loaded.doc.doc_key()
-                && existing.resolved_location == loaded.resolved_location
-            {
-                return id.clone();
+        if let Some(pos) = guard.iter().position(|e| e.doc_id == doc_id)
+            && let Some(entry) = guard.remove(pos)
+        {
+            let loaded = entry.loaded.clone();
+            guard.push_back(entry);
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Some(loaded);
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
+    pub async fn get_by_source_key(&self, key: &SourceCacheKey) -> Option<LoadedPdf> {
+        let mut guard = self.entries.write().await;
+        let now = Instant::now();
+        if let Some(pos) = guard
+            .iter()
+            .position(|e| e.source_key.as_ref() == Some(key))
+        {
+            let expired = guard[pos].expires_at.is_some_and(|exp| now >= exp);
+            if expired {
+                guard.remove(pos);
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
             }
+            if let Some(entry) = guard.remove(pos) {
+                let loaded = entry.loaded.clone();
+                guard.push_back(entry);
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Some(loaded);
+            }
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
+    pub async fn insert_with_source_key(&self, key: SourceCacheKey, loaded: LoadedPdf) -> String {
+        let expires_at = match key {
+            SourceCacheKey::RemoteUrl { .. } => Some(Instant::now() + self.remote_ttl),
+            SourceCacheKey::LocalFile { .. } | SourceCacheKey::Sample { .. } => None,
+        };
+        let mut guard = self.entries.write().await;
+        if let Some(pos) = guard
+            .iter()
+            .position(|e| e.source_key.as_ref() == Some(&key))
+            && let Some(mut existing) = guard.remove(pos)
+        {
+            let doc_id = existing.doc_id.clone();
+            existing.loaded = loaded;
+            existing.expires_at = expires_at;
+            guard.push_back(existing);
+            return doc_id;
         }
         while guard.len() >= self.capacity {
             guard.pop_front();
         }
         let doc_id = Uuid::new_v4().to_string();
-        guard.push_back((doc_id.clone(), loaded));
+        guard.push_back(CacheEntry {
+            doc_id: doc_id.clone(),
+            source_key: Some(key),
+            loaded,
+            expires_at,
+        });
+        doc_id
+    }
+
+    pub async fn insert_or_reuse(&self, loaded: LoadedPdf) -> String {
+        let mut guard = self.entries.write().await;
+        if let Some(pos) = guard.iter().rposition(|existing| {
+            existing.loaded.doc.doc_key() == loaded.doc.doc_key()
+                && existing.loaded.resolved_location == loaded.resolved_location
+        }) && let Some(entry) = guard.remove(pos)
+        {
+            let id = entry.doc_id.clone();
+            guard.push_back(entry);
+            return id;
+        }
+        while guard.len() >= self.capacity {
+            guard.pop_front();
+        }
+        let doc_id = Uuid::new_v4().to_string();
+        guard.push_back(CacheEntry {
+            doc_id: doc_id.clone(),
+            source_key: None,
+            loaded,
+            expires_at: None,
+        });
         doc_id
     }
 }
@@ -94,7 +251,7 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Load a PDF from cache (`doc_id`) or from exactly one of `file_path`, `pdf_url`, `pdf_base64`, `use_sample`.
+/// Load a PDF from cache (`doc_id` or source key) or from exactly one of `file_path`, `pdf_url`, `pdf_base64`, `use_sample`.
 pub async fn load_pdf_source(
     args: &PdfSourceArgs,
     config: &ServerConfig,
@@ -144,6 +301,7 @@ pub async fn load_pdf_source(
     }
 
     let password = args.password.as_deref();
+    let password_digest = hash_password(password);
 
     // 1. Local file path (symlink-safe YEJIAN_ALLOWED_DIRS containment)
     if has_path {
@@ -163,6 +321,19 @@ pub async fn load_pdf_source(
                 config.max_pdf_bytes
             )));
         }
+
+        let source_key = SourceCacheKey::LocalFile {
+            canonical_path: safe_path.clone(),
+            file_len: meta.len(),
+            modified: meta.modified().ok(),
+            password_digest,
+        };
+        if let Some(cache) = cache
+            && let Some(cached) = cache.get_by_source_key(&source_key).await
+        {
+            return Ok(cached);
+        }
+
         let bytes = fs::read(&safe_path)?;
         validate_pdf_magic_header(&bytes)?;
         let file_name = safe_path
@@ -171,25 +342,47 @@ pub async fn load_pdf_source(
             .unwrap_or_else(|| "document.pdf".to_string());
         let doc = engine.open_bytes(bytes, file_name, password)?;
         let resolved_str = safe_path.display().to_string();
-        return Ok(LoadedPdf {
+        let loaded = LoadedPdf {
             doc,
             source_kind: "local",
             resolved_location: resolved_str.clone(),
             local_file_path: Some(resolved_str),
-        });
+        };
+        if let Some(cache) = cache {
+            cache
+                .insert_with_source_key(source_key, loaded.clone())
+                .await;
+        }
+        return Ok(loaded);
     }
 
     // 2. Embedded built-in sample PDF (works from ANY working directory)
     if has_sample {
+        let source_key = SourceCacheKey::Sample {
+            sample_id: SAMPLE_PDF_FILE_NAME,
+            password_digest,
+        };
+        if let Some(cache) = cache
+            && let Some(cached) = cache.get_by_source_key(&source_key).await
+        {
+            return Ok(cached);
+        }
+
         let bytes = EMBEDDED_SAMPLE_PDF.to_vec();
         validate_pdf_magic_header(&bytes)?;
         let doc = engine.open_bytes(bytes, SAMPLE_PDF_FILE_NAME, password)?;
-        return Ok(LoadedPdf {
+        let loaded = LoadedPdf {
             doc,
             source_kind: "sample",
             resolved_location: format!("embedded://{SAMPLE_PDF_FILE_NAME}"),
             local_file_path: None,
-        });
+        };
+        if let Some(cache) = cache {
+            cache
+                .insert_with_source_key(source_key, loaded.clone())
+                .await;
+        }
+        return Ok(loaded);
     }
 
     // 3. Base64-encoded PDF bytes
@@ -223,12 +416,16 @@ pub async fn load_pdf_source(
             .unwrap_or_else(|| "uploaded.pdf".to_string());
         let doc = engine.open_bytes(bytes, safe_name, password)?;
         let resolved_location = format!("base64://{}", doc.doc_key());
-        return Ok(LoadedPdf {
+        let loaded = LoadedPdf {
             doc,
             source_kind: "base64",
             resolved_location,
             local_file_path: None,
-        });
+        };
+        if let Some(cache) = cache {
+            cache.insert_or_reuse(loaded.clone()).await;
+        }
+        return Ok(loaded);
     }
 
     // 4. Remote HTTP/HTTPS URL with full SSRF + redirect + streaming byte limit guard
@@ -240,11 +437,26 @@ pub async fn load_pdf_source(
         });
     }
 
-    let (bytes, final_url) =
-        fetch_remote_pdf(raw_url, config.allow_private_urls, config.max_pdf_bytes).await?;
+    let validated = validate_remote_pdf_url(raw_url, config.allow_private_urls)?;
+    let source_key = SourceCacheKey::RemoteUrl {
+        normalized_url: validated.url.as_str().to_string(),
+        password_digest,
+    };
+    if let Some(cache) = cache
+        && let Some(cached) = cache.get_by_source_key(&source_key).await
+    {
+        return Ok(cached);
+    }
+
+    let (bytes, final_url) = fetch_remote_pdf(
+        validated.url,
+        config.allow_private_urls,
+        config.max_pdf_bytes,
+    )
+    .await?;
     validate_pdf_magic_header(&bytes)?;
 
-    let file_name = url::Url::parse(&final_url)
+    let file_name = Url::parse(&final_url)
         .ok()
         .and_then(|u| {
             u.path_segments()
@@ -255,20 +467,26 @@ pub async fn load_pdf_source(
         .unwrap_or_else(|| "remote.pdf".to_string());
 
     let doc = engine.open_bytes(bytes, file_name, password)?;
-    Ok(LoadedPdf {
+    let loaded = LoadedPdf {
         doc,
         source_kind: "remote",
         resolved_location: final_url,
         local_file_path: None,
-    })
+    };
+    if let Some(cache) = cache {
+        cache
+            .insert_with_source_key(source_key, loaded.clone())
+            .await;
+    }
+    Ok(loaded)
 }
 
 async fn fetch_remote_pdf(
-    raw_url: &str,
+    initial_url: Url,
     allow_private_urls: bool,
     max_pdf_bytes: usize,
 ) -> std::result::Result<(Vec<u8>, String), YejianError> {
-    let mut current = validate_remote_pdf_url(raw_url, allow_private_urls)?.url;
+    let mut current = initial_url;
 
     let client = reqwest::Client::builder()
         .redirect(Policy::none())
@@ -341,4 +559,95 @@ async fn fetch_remote_pdf(
         url: current.to_string(),
         reason: format!("Too many redirects (max {MAX_REMOTE_REDIRECTS})"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_loaded(engine: &PdfEngine, label: &str) -> LoadedPdf {
+        let doc = engine
+            .open_bytes(EMBEDDED_SAMPLE_PDF.to_vec(), label, None)
+            .expect("open sample pdf");
+        LoadedPdf {
+            doc,
+            source_kind: "local",
+            resolved_location: format!("/tmp/{label}"),
+            local_file_path: Some(format!("/tmp/{label}")),
+        }
+    }
+
+    #[test]
+    fn password_digest_distinguishes_none_empty_and_nonempty() {
+        let d_none = hash_password(None);
+        let d_empty = hash_password(Some(""));
+        let d_secret = hash_password(Some("secret"));
+        let d_other = hash_password(Some("other"));
+        assert_ne!(d_none, d_empty);
+        assert_ne!(d_none, d_secret);
+        assert_ne!(d_empty, d_secret);
+        assert_ne!(d_secret, d_other);
+        assert_eq!(d_secret, hash_password(Some("secret")));
+    }
+
+    #[tokio::test]
+    async fn lru_eviction_preserves_recently_accessed_entries() {
+        let engine = PdfEngine::auto();
+        let cache = OpenDocCache::new(6);
+
+        let mut keys = Vec::new();
+        for i in 0..6 {
+            let key = SourceCacheKey::LocalFile {
+                canonical_path: PathBuf::from(format!("/tmp/doc-{i}.pdf")),
+                file_len: 100 + i as u64,
+                modified: None,
+                password_digest: hash_password(None),
+            };
+            let loaded = make_loaded(&engine, &format!("doc-{i}.pdf"));
+            cache.insert_with_source_key(key.clone(), loaded).await;
+            keys.push(key);
+        }
+        assert_eq!(cache.len().await, 6);
+
+        // Touch entry 0 so entry 1 becomes least-recently-used
+        assert!(cache.get_by_source_key(&keys[0]).await.is_some());
+
+        // Insert 7th entry -> should evict entry 1, NOT entry 0
+        let key6 = SourceCacheKey::LocalFile {
+            canonical_path: PathBuf::from("/tmp/doc-6.pdf"),
+            file_len: 106,
+            modified: None,
+            password_digest: hash_password(None),
+        };
+        cache
+            .insert_with_source_key(key6.clone(), make_loaded(&engine, "doc-6.pdf"))
+            .await;
+        assert_eq!(cache.len().await, 6);
+
+        assert!(cache.get_by_source_key(&keys[0]).await.is_some());
+        assert!(cache.get_by_source_key(&keys[1]).await.is_none());
+        assert!(cache.get_by_source_key(&key6).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn remote_url_entries_expire_after_ttl() {
+        let engine = PdfEngine::auto();
+        let cache = OpenDocCache::with_remote_ttl(6, Duration::from_millis(40));
+        let key = SourceCacheKey::RemoteUrl {
+            normalized_url: "https://example.com/test.pdf".to_string(),
+            password_digest: hash_password(None),
+        };
+        cache
+            .insert_with_source_key(key.clone(), make_loaded(&engine, "remote.pdf"))
+            .await;
+
+        assert!(cache.get_by_source_key(&key).await.is_some());
+        assert_eq!(cache.stats(), CacheStats { hits: 1, misses: 0 });
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        assert!(cache.get_by_source_key(&key).await.is_none());
+        assert_eq!(cache.stats(), CacheStats { hits: 1, misses: 1 });
+        assert_eq!(cache.len().await, 0);
+    }
 }
