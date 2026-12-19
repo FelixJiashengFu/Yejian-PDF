@@ -45,8 +45,8 @@ use crate::panels::{
 };
 use crate::state::{
     AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusTimerState,
-    OutlineExpandedSet, PasswordModalState, PointerTool, SidebarTab, SwatchTextureMap, ToastNotice,
-    ToolkitModalState, ZoomMode,
+    OutlineExpandedSet, PasswordModalState, PersistenceDebouncer, PointerTool, SidebarTab,
+    SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -55,7 +55,10 @@ use crate::style::{
 use crate::viewport::{
     ViewportAction, ViewportResources, compute_logical_page_width, show_pdf_viewport,
 };
-use crate::worker::{BackgroundRenderSpec, RenderWorkerPool, ToolkitOutcome, WorkerEvent};
+use crate::worker::{
+    BackgroundRenderSpec, OpenDocumentError, OpenedDocumentBundle, RenderWorkerPool,
+    ToolkitOutcome, WorkerEvent, normalize_document_path,
+};
 use crate::{glass, glass_ui};
 
 /// Embedded Yejian PDF built-in sample document (always works offline).
@@ -126,6 +129,7 @@ pub struct YejianDesktopApp {
     swatches_queued: bool,
 
     worker: RenderWorkerPool,
+    persistence: PersistenceDebouncer,
     max_texture_dim: u32,
     last_palette_dark: Option<bool>,
     frame_count: u64,
@@ -349,6 +353,7 @@ impl YejianDesktopApp {
             bg_swatches: HashMap::new(),
             swatches_queued: false,
             worker,
+            persistence: PersistenceDebouncer::default(),
             max_texture_dim,
             last_palette_dark: None,
             frame_count: 0,
@@ -366,9 +371,10 @@ impl YejianDesktopApp {
             );
         }
 
-        // Open initial document from CLI (or built-in sample if --sample or --qa-screenshot without path)
+        // Open initial document from CLI synchronously so CLI overrides (--page, --zoom,
+        // --layout, --search) and --qa-screenshot remain deterministic.
         if let Some(pdf_path) = cli.pdf_path.clone() {
-            app.open_pdf_path(&pdf_path, cli.password.as_deref(), true);
+            app.open_pdf_path_sync(&pdf_path, cli.password.as_deref(), true);
         } else if cli.use_sample || (qa_mode && std::env::var_os("YEJIAN_QA_WELCOME").is_none()) {
             app.open_sample_pdf();
         }
@@ -547,11 +553,12 @@ impl YejianDesktopApp {
             .open_bytes(SAMPLE_PDF_BYTES.to_vec(), "sample-yejian.pdf", None)
         {
             Ok(doc) => {
+                let (page_sizes_pt, outline) = collect_document_metadata(&doc);
                 let doc_key = doc.doc_key().to_string();
                 let ann = self.annotation_store.get_document_annotations(&doc_key);
                 let id = self.next_doc_id;
                 self.next_doc_id += 1;
-                let tab = DocumentTab::new(id, doc, None, ann);
+                let tab = DocumentTab::new(id, doc, None, page_sizes_pt, outline, ann);
                 self.tabs.push(tab);
                 self.active_tab = self.tabs.len() - 1;
             }
@@ -567,79 +574,183 @@ impl YejianDesktopApp {
         }
     }
 
+    /// Queue a non-blocking document open on [`RenderWorkerPool`].
+    /// Deduplicates in-flight opens by normalized path and activates an already-open tab immediately.
     fn open_pdf_path(&mut self, path: &Path, password: Option<&str>, skip_memory_restore: bool) {
-        if let Some(existing_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.file_path.as_deref() == Some(path))
-        {
+        let normalized = normalize_document_path(path);
+        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+            t.file_path
+                .as_deref()
+                .map(normalize_document_path)
+                .as_deref()
+                == Some(normalized.as_path())
+        }) {
+            self.active_tab = existing_idx;
+            return;
+        }
+
+        self.worker.submit_open_document(
+            normalized,
+            path.to_path_buf(),
+            password.map(str::to_string),
+            skip_memory_restore,
+            self.qa_mode,
+            self.engine.clone(),
+            self.annotation_store.clone(),
+            self.memory_store.clone(),
+        );
+    }
+
+    /// Synchronous document open used only for CLI startup arguments so `--page`, `--zoom`,
+    /// `--layout`, `--search`, and `--qa-screenshot` apply deterministically before the first frame.
+    fn open_pdf_path_sync(
+        &mut self,
+        path: &Path,
+        password: Option<&str>,
+        skip_memory_restore: bool,
+    ) {
+        let normalized = normalize_document_path(path);
+        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+            t.file_path
+                .as_deref()
+                .map(normalize_document_path)
+                .as_deref()
+                == Some(normalized.as_path())
+        }) {
             self.active_tab = existing_idx;
             return;
         }
 
         match self.engine.open_file(path, password) {
             Ok(doc) => {
-                self.password_modal = None;
+                let (page_sizes_pt, outline) = collect_document_metadata(&doc);
                 let doc_key = doc.doc_key().to_string();
-                let ann = self.annotation_store.get_document_annotations(&doc_key);
-                let id = self.next_doc_id;
-                self.next_doc_id += 1;
-                let mut tab = DocumentTab::new(id, doc, Some(path.to_path_buf()), ann);
-
-                if !skip_memory_restore
-                    && !self.qa_mode
-                    && let Some(mem) = self.memory_store.get_document(&doc_key)
-                {
-                    if mem.last_page >= 1 && mem.last_page <= tab.page_count() {
-                        tab.jump_to_page(mem.last_page);
-                        tab.scroll_ratio = mem.scroll_ratio.unwrap_or(0.0).clamp(0.0, 1.0);
-                        tab.pending_scroll_to_page = Some((mem.last_page, tab.scroll_ratio as f32));
-                    }
-                    if let Some(z) = mem.zoom {
-                        let zf = (z as f32).clamp(25.0, 500.0);
-                        tab.zoom_mode = ZoomMode::Custom(zf);
-                        tab.effective_zoom_pct = zf;
-                    }
-                    if let Some(rot) = mem.rotation {
-                        tab.rotation = rot;
-                    }
-                    if let Some(bg_id) = &mem.background
-                        && let Ok(bg_opt) = resolve_background(Some(bg_id))
-                    {
-                        self.appearance.custom_bg_image = None;
-                        self.appearance.background_id = bg_opt.map(|b| b.id.to_string());
-                        self.invalidate_background();
-                    }
-                    if let Some(ink_id) = &mem.paper_ink
-                        && let Ok(resolved) = resolve_paper_ink(
-                            Some(ink_id),
-                            mem.custom_paper_color.as_deref(),
-                            mem.custom_ink_color.as_deref(),
-                        )
-                    {
-                        self.appearance.paper_ink = resolved;
-                        self.invalidate_renders();
-                    }
-                    if let Some(pi) = mem.preserve_images {
-                        self.appearance.preserve_images = pi;
-                    }
-                }
-
-                self.tabs.push(tab);
-                self.active_tab = self.tabs.len() - 1;
-                self.persist_active_tab_memory();
+                let annotations = self.annotation_store.get_document_annotations(&doc_key);
+                let memory = if !skip_memory_restore && !self.qa_mode {
+                    self.memory_store.get_document(&doc_key)
+                } else {
+                    None
+                };
+                self.finish_opened_document(
+                    OpenedDocumentBundle {
+                        normalized_path: normalized,
+                        path: path.to_path_buf(),
+                        doc,
+                        page_sizes_pt,
+                        outline,
+                        annotations,
+                        memory,
+                        skip_memory_restore,
+                    },
+                    true,
+                );
             }
             Err(YejianError::PasswordRequired) => {
+                self.handle_open_document_error(
+                    path.to_path_buf(),
+                    OpenDocumentError::PasswordRequired,
+                );
+            }
+            Err(YejianError::InvalidPassword) => {
+                self.handle_open_document_error(
+                    path.to_path_buf(),
+                    OpenDocumentError::InvalidPassword,
+                );
+            }
+            Err(e) => {
+                self.handle_open_document_error(
+                    path.to_path_buf(),
+                    OpenDocumentError::Other(e.to_string()),
+                );
+            }
+        }
+    }
+
+    fn finish_opened_document(&mut self, bundle: OpenedDocumentBundle, sync_persist: bool) {
+        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+            t.file_path
+                .as_deref()
+                .map(normalize_document_path)
+                .as_deref()
+                == Some(bundle.normalized_path.as_path())
+        }) {
+            self.active_tab = existing_idx;
+            return;
+        }
+
+        self.password_modal = None;
+        let id = self.next_doc_id;
+        self.next_doc_id += 1;
+        let mut tab = DocumentTab::new(
+            id,
+            bundle.doc,
+            Some(bundle.path),
+            bundle.page_sizes_pt,
+            bundle.outline,
+            bundle.annotations,
+        );
+
+        if !bundle.skip_memory_restore
+            && !self.qa_mode
+            && let Some(mem) = bundle.memory
+        {
+            if mem.last_page >= 1 && mem.last_page <= tab.page_count() {
+                tab.jump_to_page(mem.last_page);
+                tab.scroll_ratio = mem.scroll_ratio.unwrap_or(0.0).clamp(0.0, 1.0);
+                tab.pending_scroll_to_page = Some((mem.last_page, tab.scroll_ratio as f32));
+            }
+            if let Some(z) = mem.zoom {
+                let zf = (z as f32).clamp(25.0, 500.0);
+                tab.zoom_mode = ZoomMode::Custom(zf);
+                tab.effective_zoom_pct = zf;
+            }
+            if let Some(rot) = mem.rotation {
+                tab.rotation = rot;
+            }
+            if let Some(bg_id) = &mem.background
+                && let Ok(bg_opt) = resolve_background(Some(bg_id))
+            {
+                self.appearance.custom_bg_image = None;
+                self.appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                self.invalidate_background();
+            }
+            if let Some(ink_id) = &mem.paper_ink
+                && let Ok(resolved) = resolve_paper_ink(
+                    Some(ink_id),
+                    mem.custom_paper_color.as_deref(),
+                    mem.custom_ink_color.as_deref(),
+                )
+            {
+                self.appearance.paper_ink = resolved;
+                self.invalidate_renders();
+            }
+            if let Some(pi) = mem.preserve_images {
+                self.appearance.preserve_images = pi;
+            }
+        }
+
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        if sync_persist {
+            self.persist_active_tab_memory();
+        } else {
+            self.mark_active_tab_memory_dirty();
+        }
+    }
+
+    fn handle_open_document_error(&mut self, path: PathBuf, error: OpenDocumentError) {
+        match error {
+            OpenDocumentError::PasswordRequired => {
                 self.password_modal = Some(PasswordModalState {
-                    path: path.to_path_buf(),
+                    path,
                     password_input: String::new(),
                     error_message: None,
                     focus_requested: true,
                 });
             }
-            Err(YejianError::InvalidPassword) => {
+            OpenDocumentError::InvalidPassword => {
                 self.password_modal = Some(PasswordModalState {
-                    path: path.to_path_buf(),
+                    path,
                     password_input: String::new(),
                     error_message: Some(
                         crate::i18n::tr(
@@ -651,7 +762,7 @@ impl YejianDesktopApp {
                     focus_requested: true,
                 });
             }
-            Err(e) => {
+            OpenDocumentError::Other(e) => {
                 self.push_toast(
                     crate::trf!("无法打开 PDF：{e}", "Could not open PDF: {e}"),
                     true,
@@ -664,6 +775,7 @@ impl YejianDesktopApp {
         if idx >= self.tabs.len() {
             return;
         }
+        self.flush_pending_persistence_sync(Some(idx));
         self.record_tab_session_and_memory(idx);
         let removed = self.tabs.remove(idx);
         let removed_id = removed.id;
@@ -726,44 +838,37 @@ impl YejianDesktopApp {
         }
     }
 
-    fn persist_active_tab_memory(&mut self) {
-        if self.qa_mode {
-            return;
-        }
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            let patch = DocumentMemoryPatch {
-                file_name: Some(tab.doc.file_name().to_string()),
-                file_size_bytes: Some(tab.doc.file_size_bytes()),
-                last_page: Some(tab.current_page),
-                total_pages: Some(tab.page_count()),
-                scroll_ratio: Some(tab.scroll_ratio),
-                zoom: Some(tab.effective_zoom_pct.round() as u32),
-                background: Some(
-                    self.appearance
-                        .background_id
-                        .clone()
-                        .unwrap_or_else(|| "none".to_string()),
-                ),
-                paper_ink: Some(self.appearance.paper_ink.id.clone()),
-                custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-                custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
-                note: None,
-                file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
-                rotation: Some(tab.rotation),
-                preserve_images: Some(self.appearance.preserve_images),
-                contrast: Some(self.appearance.contrast),
-                gamma: Some(self.appearance.gamma),
-                sharpen: Some(self.appearance.sharpen),
-            };
-            let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
-        }
+    fn build_tab_memory_patch(&self, idx: usize) -> Option<(String, DocumentMemoryPatch)> {
+        let tab = self.tabs.get(idx)?;
+        let patch = DocumentMemoryPatch {
+            file_name: Some(tab.doc.file_name().to_string()),
+            file_size_bytes: Some(tab.doc.file_size_bytes()),
+            last_page: Some(tab.current_page),
+            total_pages: Some(tab.page_count()),
+            scroll_ratio: Some(tab.scroll_ratio),
+            zoom: Some(tab.effective_zoom_pct.round() as u32),
+            background: Some(
+                self.appearance
+                    .background_id
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string()),
+            ),
+            paper_ink: Some(self.appearance.paper_ink.id.clone()),
+            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+            note: None,
+            file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
+            rotation: Some(tab.rotation),
+            preserve_images: Some(self.appearance.preserve_images),
+            contrast: Some(self.appearance.contrast),
+            gamma: Some(self.appearance.gamma),
+            sharpen: Some(self.appearance.sharpen),
+        };
+        Some((tab.doc.doc_key().to_string(), patch))
     }
 
-    fn persist_global_preferences(&self) {
-        if self.qa_mode {
-            return;
-        }
-        let patch = GlobalPreferencesPatch {
+    fn build_global_preferences_patch(&self) -> GlobalPreferencesPatch {
+        GlobalPreferencesPatch {
             background: Some(
                 self.appearance
                     .background_id
@@ -801,8 +906,71 @@ impl YejianDesktopApp {
             script_subtitle: Some(self.appearance.script_subtitle),
             brand_collapsed: Some(self.appearance.brand_collapsed),
             timer_rect: self.focus_timer.saved_rect,
-        };
+        }
+    }
+
+    fn persist_active_tab_memory(&mut self) {
+        if self.qa_mode {
+            return;
+        }
+        if let Some((doc_key, patch)) = self.build_tab_memory_patch(self.active_tab) {
+            let _ = self.memory_store.save_document(&doc_key, patch);
+        }
+    }
+
+    fn persist_global_preferences(&self) {
+        if self.qa_mode {
+            return;
+        }
+        let patch = self.build_global_preferences_patch();
         let _ = self.memory_store.save_preferences(patch);
+    }
+
+    fn mark_global_preferences_dirty(&mut self) {
+        if self.qa_mode {
+            return;
+        }
+        self.persistence.mark_global_dirty(Instant::now());
+    }
+
+    fn mark_active_tab_memory_dirty(&mut self) {
+        if self.qa_mode {
+            return;
+        }
+        self.persistence.mark_tab_dirty(Instant::now());
+    }
+
+    fn flush_due_persistence(&mut self, ctx: &egui::Context) {
+        if self.qa_mode {
+            let _ = self.persistence.take_all();
+            return;
+        }
+        let now = Instant::now();
+        if let Some((save_prefs, save_tab)) = self.persistence.take_if_due(now) {
+            let preferences = save_prefs.then(|| self.build_global_preferences_patch());
+            let document = save_tab
+                .then(|| self.build_tab_memory_patch(self.active_tab))
+                .flatten();
+            self.worker
+                .submit_persist_memory(self.memory_store.clone(), preferences, document);
+        } else if let Some(remaining) = self.persistence.remaining(now) {
+            ctx.request_repaint_after(remaining);
+        }
+    }
+
+    fn flush_pending_persistence_sync(&mut self, skip_tab_idx: Option<usize>) {
+        let Some((save_prefs, save_tab)) = self.persistence.take_all() else {
+            return;
+        };
+        if self.qa_mode {
+            return;
+        }
+        if save_prefs {
+            self.persist_global_preferences();
+        }
+        if save_tab && skip_tab_idx != Some(self.active_tab) {
+            self.persist_active_tab_memory();
+        }
     }
 
     fn invalidate_renders(&mut self) {
@@ -985,7 +1153,7 @@ impl YejianDesktopApp {
                 self.appearance.custom_bg_path = Some(path.to_path_buf());
                 self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
                 self.invalidate_background();
-                self.persist_global_preferences();
+                self.mark_global_preferences_dirty();
                 self.push_toast(
                     crate::i18n::tr("已应用自定义背景图片", "Custom background image applied"),
                     false,
@@ -1092,7 +1260,11 @@ impl YejianDesktopApp {
                     );
                 }
                 WorkerEvent::ThumbnailFailed { .. } => {}
-                WorkerEvent::BackgroundReady { key, image } => {
+                WorkerEvent::BackgroundReady {
+                    key,
+                    image,
+                    frost_image,
+                } => {
                     let tex = upload_rgba_texture(
                         ctx,
                         format!(
@@ -1110,7 +1282,7 @@ impl YejianDesktopApp {
                     let frost = upload_rgba_texture(
                         ctx,
                         format!("bg_frost_{}x{}", key.width, key.height),
-                        &crate::cache::make_frost_backdrop(&image),
+                        &frost_image,
                         TextureOptions::LINEAR,
                     );
                     self.bg_cache_key = Some(key);
@@ -1200,6 +1372,13 @@ impl YejianDesktopApp {
                         }
                     }
                 }
+                WorkerEvent::DocumentOpened(bundle) => {
+                    self.finish_opened_document(*bundle, false);
+                }
+                WorkerEvent::DocumentOpenFailed { path, error, .. } => {
+                    self.handle_open_document_error(path, error);
+                }
+                WorkerEvent::PersistDone => {}
             }
         }
     }
@@ -1489,7 +1668,7 @@ impl YejianDesktopApp {
                 ChromeAction::Ink(events) => self.apply_ink_events(events),
                 ChromeAction::ToggleBrandCollapsed => {
                     self.appearance.brand_collapsed = !self.appearance.brand_collapsed;
-                    self.persist_global_preferences();
+                    self.mark_global_preferences_dirty();
                 }
                 ChromeAction::ToggleCoverPage => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -1573,16 +1752,16 @@ impl YejianDesktopApp {
                 AppearanceAction::Close => self.appearance_open = false,
                 AppearanceAction::BackgroundChanged => {
                     self.invalidate_background();
-                    self.persist_global_preferences();
+                    self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::ThemeChanged => {
                     self.invalidate_renders();
-                    self.persist_global_preferences();
-                    self.persist_active_tab_memory();
+                    self.mark_global_preferences_dirty();
+                    self.mark_active_tab_memory_dirty();
                 }
                 AppearanceAction::InterfaceChanged => {
                     crate::i18n::set_lang(self.appearance.language);
-                    self.persist_global_preferences();
+                    self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::PickCustomBgImage => {
                     if let Some(path) = rfd::FileDialog::new()
@@ -1607,13 +1786,14 @@ impl YejianDesktopApp {
                         self.appearance.background_id = Some(BACKGROUNDS[0].id.to_string());
                     }
                     self.invalidate_background();
-                    self.persist_global_preferences();
+                    self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::ResetAll => {
                     self.appearance.reset_to_defaults();
                     self.invalidate_background();
                     self.invalidate_renders();
-                    self.persist_global_preferences();
+                    self.mark_global_preferences_dirty();
+                    self.mark_active_tab_memory_dirty();
                     self.push_toast(
                         crate::i18n::tr(
                             "已恢复默认阅读外观",
@@ -1631,7 +1811,8 @@ impl YejianDesktopApp {
                     }
                     self.invalidate_background();
                     self.invalidate_renders();
-                    self.persist_global_preferences();
+                    self.mark_global_preferences_dirty();
+                    self.mark_active_tab_memory_dirty();
                 }
             }
         }
@@ -2057,6 +2238,7 @@ impl eframe::App for YejianDesktopApp {
             }
         }
         self.focus_flight.sync_sound(&mut self.sound);
+        self.flush_due_persistence(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2340,7 +2522,7 @@ impl eframe::App for YejianDesktopApp {
             }
             self.apply_chrome_actions(&ctx, pill_actions);
             if timer_moved {
-                self.persist_global_preferences();
+                self.mark_global_preferences_dirty();
             }
         }
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2445,10 +2627,18 @@ impl eframe::App for YejianDesktopApp {
             );
         }
 
-        if let Some(toast) = &self.toast {
+        if self.worker.has_pending_opens() {
+            let notice = ToastNotice {
+                message: crate::i18n::tr("正在打开 PDF 文档…", "Opening PDF document…").to_string(),
+                is_error: false,
+                created_at: Instant::now(),
+            };
+            show_toast_overlay(&ctx, &notice, right_panel_width, &palette);
+        } else if let Some(toast) = &self.toast {
             show_toast_overlay(&ctx, toast, right_panel_width, &palette);
         }
 
+        self.flush_due_persistence(&ctx);
         self.drive_qa_screenshot(&ctx, central_viewport_rect.size(), ppp);
     }
 
@@ -2456,6 +2646,9 @@ impl eframe::App for YejianDesktopApp {
         if self.qa_mode {
             return;
         }
+        // Clear pending debounced flags since we flush all tabs and global preferences
+        // synchronously below before shutdown.
+        let _ = self.persistence.take_all();
         let tab_count = self.tabs.len();
         for idx in 0..tab_count {
             self.record_tab_session_and_memory(idx);

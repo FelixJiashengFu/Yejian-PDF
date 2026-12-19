@@ -2,7 +2,7 @@
 //! >250% tiles, HiDPI thumbnails, procedural backgrounds, search, text/links, and PDF toolkit ops.
 
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -13,14 +13,63 @@ use std::thread::{self, JoinHandle};
 use eframe::egui;
 use image::RgbaImage;
 use yejian_core::{
-    BACKGROUNDS, DetailedPdfInfo, ImageOutputFormat, PageLink, PageTextData, RenderPageRequest,
-    RenderTileRequest, SearchOptions, SearchPdfResult, SplitMode, ThemeRenderOptions,
-    ToolkitOutputSummary, YejianDocument, compose_page_on_scene, encode_image, extract_pages,
+    AnnotationStore, BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations, DocumentMemory,
+    DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, OutlineNode, PageLink,
+    PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore, RenderPageRequest, RenderTileRequest,
+    SearchOptions, SearchPdfResult, SplitMode, ThemeRenderOptions, ToolkitOutputSummary,
+    YejianDocument, YejianError, compose_page_on_scene, encode_image, extract_pages,
     inspect_pdf_details, merge_pdfs, parse_page_ranges, render_background,
     render_custom_background, rotate_pages_and_save, search_document, split_pdf,
 };
 
 use crate::cache::{BackgroundCacheKey, PageCacheKey, ThumbCacheKey, TileCacheKey};
+
+/// Lexically normalize a document path without blocking on filesystem metadata calls.
+/// Relative paths are anchored against the current working directory when available.
+pub fn normalize_document_path(path: &Path) -> PathBuf {
+    let anchored = if path.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut out = PathBuf::new();
+    for comp in anchored.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Error returned when a background [`WorkerJob::OpenDocument`] fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenDocumentError {
+    PasswordRequired,
+    InvalidPassword,
+    Other(String),
+}
+
+/// Pre-loaded document bundle delivered from a worker thread so the UI thread
+/// never calls PDFium or storage APIs when activating a newly opened tab.
+pub struct OpenedDocumentBundle {
+    pub normalized_path: PathBuf,
+    pub path: PathBuf,
+    pub doc: YejianDocument,
+    pub page_sizes_pt: Vec<PageSizePt>,
+    pub outline: Vec<OutlineNode>,
+    pub annotations: DocumentAnnotations,
+    pub memory: Option<DocumentMemory>,
+    pub skip_memory_restore: bool,
+}
 
 /// Job scheduling priority (High jumps to front of queue).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +197,21 @@ pub enum WorkerJob {
         request_id: u64,
         request: ToolkitRequest,
     },
+    OpenDocument {
+        normalized_path: PathBuf,
+        path: PathBuf,
+        password: Option<String>,
+        skip_memory_restore: bool,
+        qa_mode: bool,
+        engine: PdfEngine,
+        annotation_store: AnnotationStore,
+        memory_store: ReadingMemoryStore,
+    },
+    PersistMemory {
+        memory_store: ReadingMemoryStore,
+        preferences: Option<Box<GlobalPreferencesPatch>>,
+        document: Option<Box<(String, DocumentMemoryPatch)>>,
+    },
 }
 
 /// Completed job result sent back to the UI thread.
@@ -179,6 +243,7 @@ pub enum WorkerEvent {
     BackgroundReady {
         key: BackgroundCacheKey,
         image: RgbaImage,
+        frost_image: RgbaImage,
     },
     BgSwatchReady {
         preset_id: &'static str,
@@ -199,6 +264,13 @@ pub enum WorkerEvent {
         request_id: u64,
         outcome: ToolkitOutcome,
     },
+    DocumentOpened(Box<OpenedDocumentBundle>),
+    DocumentOpenFailed {
+        normalized_path: PathBuf,
+        path: PathBuf,
+        error: OpenDocumentError,
+    },
+    PersistDone,
 }
 
 struct SharedQueue {
@@ -236,6 +308,7 @@ pub struct RenderWorkerPool {
     in_flight_bg: HashSet<BackgroundCacheKey>,
     in_flight_swatches: HashSet<&'static str>,
     in_flight_text_links: HashSet<(u64, u32)>,
+    in_flight_opens: HashSet<PathBuf>,
     in_flight_search: bool,
     in_flight_toolkit: bool,
 }
@@ -285,6 +358,7 @@ impl RenderWorkerPool {
             in_flight_bg: HashSet::new(),
             in_flight_swatches: HashSet::new(),
             in_flight_text_links: HashSet::new(),
+            in_flight_opens: HashSet::new(),
             in_flight_search: false,
             in_flight_toolkit: false,
         }
@@ -481,6 +555,59 @@ impl RenderWorkerPool {
         );
     }
 
+    /// Submit a non-blocking document open request deduplicated by normalized file path.
+    /// Returns `true` if queued, or `false` if an open for the same path is already in flight.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_open_document(
+        &mut self,
+        normalized_path: PathBuf,
+        path: PathBuf,
+        password: Option<String>,
+        skip_memory_restore: bool,
+        qa_mode: bool,
+        engine: PdfEngine,
+        annotation_store: AnnotationStore,
+        memory_store: ReadingMemoryStore,
+    ) -> bool {
+        if !self.in_flight_opens.insert(normalized_path.clone()) {
+            return false;
+        }
+        self.enqueue(
+            JobPriority::High,
+            WorkerJob::OpenDocument {
+                normalized_path,
+                path,
+                password,
+                skip_memory_restore,
+                qa_mode,
+                engine,
+                annotation_store,
+                memory_store,
+            },
+        );
+        true
+    }
+
+    /// Submit a background persistence job to save global preferences and/or active tab memory.
+    pub fn submit_persist_memory(
+        &mut self,
+        memory_store: ReadingMemoryStore,
+        preferences: Option<GlobalPreferencesPatch>,
+        document: Option<(String, DocumentMemoryPatch)>,
+    ) {
+        if preferences.is_none() && document.is_none() {
+            return;
+        }
+        self.enqueue(
+            JobPriority::Low,
+            WorkerJob::PersistMemory {
+                memory_store,
+                preferences: preferences.map(Box::new),
+                document: document.map(Box::new),
+            },
+        );
+    }
+
     /// Drain all finished worker events (and clean up in-flight bookkeeping).
     pub fn drain_events(&mut self) -> Vec<WorkerEvent> {
         let mut out = Vec::new();
@@ -513,21 +640,35 @@ impl RenderWorkerPool {
                 WorkerEvent::ToolkitDone { .. } => {
                     self.in_flight_toolkit = false;
                 }
+                WorkerEvent::DocumentOpened(bundle) => {
+                    self.in_flight_opens.remove(&bundle.normalized_path);
+                }
+                WorkerEvent::DocumentOpenFailed {
+                    normalized_path, ..
+                } => {
+                    self.in_flight_opens.remove(normalized_path);
+                }
+                WorkerEvent::PersistDone => {}
             }
             out.push(ev);
         }
         out
     }
 
-    /// True if any critical visible asset (page, tile, background, active thumbnails, search,
-    /// or visible swatches) is still rendering in the background.
+    /// True if any critical visible asset (page, tile, background, pending document open,
+    /// active thumbnails, search, or visible swatches) is still running in the background.
     pub fn has_pending_visual_work(&self, require_swatches: bool, require_thumbs: bool) -> bool {
         !self.in_flight_visible_pages.is_empty()
             || !self.in_flight_visible_tiles.is_empty()
             || !self.in_flight_bg.is_empty()
+            || !self.in_flight_opens.is_empty()
             || self.in_flight_search
             || (require_swatches && !self.in_flight_swatches.is_empty())
             || (require_thumbs && !self.in_flight_thumbs.is_empty())
+    }
+
+    pub fn has_pending_opens(&self) -> bool {
+        !self.in_flight_opens.is_empty()
     }
 
     pub fn is_toolkit_busy(&self) -> bool {
@@ -708,7 +849,12 @@ fn worker_loop(
                             )
                         }),
                     };
-                    Some(WorkerEvent::BackgroundReady { key, image: img })
+                    let frost_image = crate::cache::make_frost_backdrop(&img);
+                    Some(WorkerEvent::BackgroundReady {
+                        key,
+                        image: img,
+                        frost_image,
+                    })
                 }
             }
             WorkerJob::BgSwatch {
@@ -754,6 +900,68 @@ fn worker_loop(
                     request_id,
                     outcome,
                 })
+            }
+            WorkerJob::OpenDocument {
+                normalized_path,
+                path,
+                password,
+                skip_memory_restore,
+                qa_mode,
+                engine,
+                annotation_store,
+                memory_store,
+            } => match engine.open_file(&path, password.as_deref()) {
+                Ok(doc) => {
+                    let (page_sizes_pt, outline) = crate::state::collect_document_metadata(&doc);
+                    let doc_key = doc.doc_key().to_string();
+                    let annotations = annotation_store.get_document_annotations(&doc_key);
+                    let memory = if !skip_memory_restore && !qa_mode {
+                        memory_store.get_document(&doc_key)
+                    } else {
+                        None
+                    };
+                    Some(WorkerEvent::DocumentOpened(Box::new(
+                        OpenedDocumentBundle {
+                            normalized_path,
+                            path,
+                            doc,
+                            page_sizes_pt,
+                            outline,
+                            annotations,
+                            memory,
+                            skip_memory_restore,
+                        },
+                    )))
+                }
+                Err(YejianError::PasswordRequired) => Some(WorkerEvent::DocumentOpenFailed {
+                    normalized_path,
+                    path,
+                    error: OpenDocumentError::PasswordRequired,
+                }),
+                Err(YejianError::InvalidPassword) => Some(WorkerEvent::DocumentOpenFailed {
+                    normalized_path,
+                    path,
+                    error: OpenDocumentError::InvalidPassword,
+                }),
+                Err(e) => Some(WorkerEvent::DocumentOpenFailed {
+                    normalized_path,
+                    path,
+                    error: OpenDocumentError::Other(e.to_string()),
+                }),
+            },
+            WorkerJob::PersistMemory {
+                memory_store,
+                preferences,
+                document,
+            } => {
+                if let Some(prefs) = preferences {
+                    let _ = memory_store.save_preferences(*prefs);
+                }
+                if let Some(doc) = document {
+                    let (doc_key, patch) = *doc;
+                    let _ = memory_store.save_document(&doc_key, patch);
+                }
+                Some(WorkerEvent::PersistDone)
             }
         };
 
@@ -893,5 +1101,365 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             Ok(info) => ToolkitOutcome::Inspected(Box::new(info)),
             Err(e) => ToolkitOutcome::Error(e.to_string()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::app::SAMPLE_PDF_BYTES;
+    use crate::cache::{FROST_BACKDROP_WIDTH, make_frost_backdrop};
+    use crate::state::{DocumentTab, PERSIST_DEBOUNCE, PersistenceDebouncer};
+
+    /// Minimal valid 1-page RC4-128 encrypted PDF with user password `"yejian-test"`.
+    const ENCRYPTED_PDF_BYTES: &[u8] = concat!(
+        "%PDF-1.4\n",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+        "4 0 obj\n<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 ",
+        "/O <895c1988262f85142fa6ad080e32f1bd7bf7997a72cad54daa3362219791f59e> ",
+        "/U <d1816e6551e61de25c7195931a990bd000000000000000000000000000000000> >>\nendobj\n",
+        "xref\n0 5\n",
+        "0000000000 65535 f \n",
+        "0000000009 00000 n \n",
+        "0000000058 00000 n \n",
+        "0000000115 00000 n \n",
+        "0000000186 00000 n \n",
+        "trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R ",
+        "/ID [<0123456789abcdef0123456789abcdef><0123456789abcdef0123456789abcdef>] >>\n",
+        "startxref\n393\n%%EOF\n"
+    )
+    .as_bytes();
+
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let n = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "yejian-desktop-worker-test-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn wait_for_event(
+        pool: &mut RenderWorkerPool,
+        timeout: Duration,
+        mut predicate: impl FnMut(&WorkerEvent) -> bool,
+    ) -> WorkerEvent {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            for ev in pool.drain_events() {
+                if predicate(&ev) {
+                    return ev;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for worker event");
+    }
+
+    #[test]
+    fn normalize_document_path_collapses_dot_segments() {
+        let a = normalize_document_path(Path::new("/tmp/yejian/./sub/../doc.pdf"));
+        let b = normalize_document_path(Path::new("/tmp/yejian/doc.pdf"));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn worker_open_document_success_deduplicates_and_precomputes_bundle() {
+        let tmp = TempTestDir::new("open-ok");
+        let pdf_path = tmp.path().join("sample.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).expect("write sample pdf");
+
+        let memory_store = ReadingMemoryStore::new(tmp.path());
+        let annotation_store = AnnotationStore::new(tmp.path());
+        let engine = PdfEngine::auto();
+
+        // Pre-seed reading memory & bookmark for this exact document key
+        let expected_key = yejian_core::make_doc_key("sample.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        memory_store
+            .save_document(
+                &expected_key,
+                DocumentMemoryPatch {
+                    last_page: Some(2),
+                    zoom: Some(135),
+                    ..Default::default()
+                },
+            )
+            .expect("seed memory");
+        annotation_store
+            .add_bookmark(&expected_key, 2, "Chapter 2".to_string())
+            .expect("seed bookmark");
+
+        let mut pool = RenderWorkerPool::new(egui::Context::default());
+        let norm1 = normalize_document_path(&pdf_path);
+        let norm2 = normalize_document_path(&tmp.path().join(".").join("sample.pdf"));
+        assert_eq!(norm1, norm2);
+
+        assert!(pool.submit_open_document(
+            norm1.clone(),
+            pdf_path.clone(),
+            None,
+            false,
+            false,
+            engine.clone(),
+            annotation_store.clone(),
+            memory_store.clone(),
+        ));
+        assert!(pool.has_pending_opens());
+        assert!(pool.has_pending_visual_work(false, false));
+
+        // Duplicate submission for the same normalized path must be ignored while in flight
+        assert!(!pool.submit_open_document(
+            norm2,
+            pdf_path.clone(),
+            None,
+            false,
+            false,
+            engine,
+            annotation_store,
+            memory_store,
+        ));
+
+        let ev = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::DocumentOpened(_))
+        });
+        assert!(!pool.has_pending_opens());
+
+        let WorkerEvent::DocumentOpened(bundle) = ev else {
+            unreachable!();
+        };
+        assert_eq!(bundle.path, pdf_path);
+        assert_eq!(bundle.page_sizes_pt.len(), bundle.doc.page_count() as usize);
+        assert_eq!(bundle.annotations.bookmarks.len(), 1);
+        assert_eq!(bundle.memory.as_ref().map(|m| m.last_page), Some(2));
+        assert_eq!(bundle.memory.as_ref().and_then(|m| m.zoom), Some(135));
+
+        // DocumentTab::new accepts pre-computed metadata without touching PDFium
+        let tab = DocumentTab::new(
+            1,
+            bundle.doc,
+            Some(bundle.path),
+            bundle.page_sizes_pt,
+            bundle.outline,
+            bundle.annotations,
+        );
+        assert_eq!(tab.page_sizes_pt.len(), tab.page_count() as usize);
+    }
+
+    #[test]
+    fn worker_open_document_password_required_invalid_and_unlock() {
+        let tmp = TempTestDir::new("open-pwd");
+        let pdf_path = tmp.path().join("encrypted.pdf");
+        std::fs::write(&pdf_path, ENCRYPTED_PDF_BYTES).expect("write encrypted pdf");
+
+        let memory_store = ReadingMemoryStore::new(tmp.path());
+        let annotation_store = AnnotationStore::new(tmp.path());
+        let engine = PdfEngine::auto();
+        let norm = normalize_document_path(&pdf_path);
+
+        let mut pool = RenderWorkerPool::new(egui::Context::default());
+
+        // 1. Missing password -> PasswordRequired
+        assert!(pool.submit_open_document(
+            norm.clone(),
+            pdf_path.clone(),
+            None,
+            true,
+            true,
+            engine.clone(),
+            annotation_store.clone(),
+            memory_store.clone(),
+        ));
+        let ev = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::DocumentOpenFailed { .. })
+        });
+        assert!(matches!(
+            ev,
+            WorkerEvent::DocumentOpenFailed {
+                error: OpenDocumentError::PasswordRequired,
+                ..
+            }
+        ));
+        assert!(!pool.has_pending_opens());
+
+        // 2. Wrong password -> InvalidPassword
+        assert!(pool.submit_open_document(
+            norm.clone(),
+            pdf_path.clone(),
+            Some("wrong-pass".to_string()),
+            true,
+            true,
+            engine.clone(),
+            annotation_store.clone(),
+            memory_store.clone(),
+        ));
+        let ev = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::DocumentOpenFailed { .. })
+        });
+        assert!(matches!(
+            ev,
+            WorkerEvent::DocumentOpenFailed {
+                error: OpenDocumentError::InvalidPassword,
+                ..
+            }
+        ));
+
+        // 3. Valid password -> DocumentOpened
+        assert!(pool.submit_open_document(
+            norm,
+            pdf_path,
+            Some("yejian-test".to_string()),
+            true,
+            true,
+            engine,
+            annotation_store,
+            memory_store,
+        ));
+        let ev = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::DocumentOpened(_))
+        });
+        let WorkerEvent::DocumentOpened(bundle) = ev else {
+            unreachable!();
+        };
+        assert_eq!(bundle.doc.page_count(), 1);
+        assert_eq!(bundle.page_sizes_pt.len(), 1);
+    }
+
+    #[test]
+    fn worker_background_ready_produces_matching_frost_image() {
+        let mut pool = RenderWorkerPool::new(egui::Context::default());
+        let key = BackgroundCacheKey {
+            preset_id: Some(BACKGROUNDS[0].id.to_string()),
+            custom_image_rev: 0,
+            width: 320,
+            height: 240,
+            dim_q: 150,
+            blur_q: 40,
+        };
+        pool.submit_background(
+            key.clone(),
+            BackgroundRenderSpec::Preset(&BACKGROUNDS[0]),
+            15.0,
+            4.0,
+        );
+
+        let ev = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::BackgroundReady { .. })
+        });
+        let WorkerEvent::BackgroundReady {
+            key: out_key,
+            image,
+            frost_image,
+        } = ev
+        else {
+            unreachable!();
+        };
+        assert_eq!(out_key, key);
+        assert_eq!(image.dimensions(), (320, 240));
+        assert_eq!(frost_image.width(), FROST_BACKDROP_WIDTH);
+
+        let expected_frost = make_frost_backdrop(&image);
+        assert_eq!(frost_image.dimensions(), expected_frost.dimensions());
+        assert_eq!(frost_image.as_raw(), expected_frost.as_raw());
+    }
+
+    #[test]
+    fn debounced_persist_memory_coalesces_writes_and_flushes_on_exit() {
+        let tmp = TempTestDir::new("persist-debounce");
+        let memory_store = ReadingMemoryStore::new(tmp.path());
+        let mut pool = RenderWorkerPool::new(egui::Context::default());
+        let mut debouncer = PersistenceDebouncer::default();
+        let t0 = Instant::now();
+
+        // Simulate 2 seconds of rapid slider drags (120 Hz -> 240 frames)
+        let mut submitted_jobs = 0usize;
+        for frame in 0..240u64 {
+            let now = t0 + Duration::from_micros(frame * 8_333);
+            debouncer.mark_global_dirty(now);
+            debouncer.mark_tab_dirty(now);
+            if debouncer.take_if_due(now).is_some() {
+                submitted_jobs += 1;
+            }
+        }
+        assert_eq!(submitted_jobs, 0);
+        assert!(
+            !memory_store.storage_path().exists(),
+            "reading-memory.json must not be written during active drag"
+        );
+
+        // After 300 ms debounce window, emit one coalesced PersistMemory job
+        let flush_time = t0 + Duration::from_micros(239 * 8_333) + PERSIST_DEBOUNCE;
+        let (save_prefs, save_tab) = debouncer
+            .take_if_due(flush_time)
+            .expect("debounce window should expire");
+        assert!(save_prefs && save_tab);
+
+        pool.submit_persist_memory(
+            memory_store.clone(),
+            Some(GlobalPreferencesPatch {
+                dim_percent: Some(32.5),
+                blur_px: Some(6.0),
+                contrast: Some(1.15),
+                ..Default::default()
+            }),
+            Some((
+                "demo.pdf::1024".to_string(),
+                DocumentMemoryPatch {
+                    last_page: Some(5),
+                    contrast: Some(1.15),
+                    ..Default::default()
+                },
+            )),
+        );
+        let _ = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::PersistDone)
+        });
+
+        let prefs = memory_store.get_preferences();
+        assert!((prefs.dim_percent - 32.5).abs() < 0.01);
+        assert!((prefs.blur_px - 6.0).abs() < 0.01);
+        assert_eq!(
+            memory_store
+                .get_document("demo.pdf::1024")
+                .map(|d| d.last_page),
+            Some(5)
+        );
+
+        // Simulate quitting mid-debounce: synchronous flush via take_all() preserves latest value
+        let t1 = flush_time + Duration::from_millis(50);
+        debouncer.mark_global_dirty(t1);
+        assert_eq!(debouncer.take_if_due(t1 + Duration::from_millis(100)), None);
+        let (sync_prefs, sync_tab) = debouncer
+            .take_all()
+            .expect("exit flush must capture pending dirty prefs");
+        assert!(sync_prefs && !sync_tab);
+        memory_store
+            .save_preferences(GlobalPreferencesPatch {
+                dim_percent: Some(45.0),
+                ..Default::default()
+            })
+            .expect("sync flush on exit");
+        assert!((memory_store.get_preferences().dim_percent - 45.0).abs() < 0.01);
     }
 }
