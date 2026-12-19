@@ -224,6 +224,409 @@ fn theme_smart_image_preservation_and_clarity_controls() {
 }
 
 #[test]
+fn theme_optimized_matches_scalar_reference_exact_rgba() {
+    fn srgb_to_lin(v: f32) -> f32 {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn lin_to_srgb(v: f32) -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    fn ref_feathered_mask(w: u32, h: u32, image_rects: &[PixelRect]) -> Vec<u8> {
+        let len = (w as usize) * (h as usize);
+        let mut mask = vec![0u8; len];
+        if image_rects.is_empty() || w == 0 || h == 0 {
+            return mask;
+        }
+        for r in image_rects {
+            let x0 = r.x0.min(w);
+            let x1 = r.x1.min(w);
+            let y0 = r.y0.min(h);
+            let y1 = r.y1.min(h);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            for y in y0..y1 {
+                let row = (y as usize) * (w as usize);
+                mask[row + x0 as usize..row + x1 as usize].fill(255);
+            }
+        }
+        let radius = 2i32;
+        let denom = (2 * radius + 1) as u32;
+        let w_i = w as i32;
+        let h_i = h as i32;
+        let mut tmp = vec![0u8; len];
+        for y in 0..h_i {
+            let row = (y as usize) * (w as usize);
+            let mut acc: u32 = 0;
+            for dx in -radius..=radius {
+                let sx = dx.clamp(0, w_i - 1) as usize;
+                acc += u32::from(mask[row + sx]);
+            }
+            for x in 0..w_i {
+                tmp[row + x as usize] = (acc / denom) as u8;
+                let add_x = (x + radius + 1).clamp(0, w_i - 1) as usize;
+                let rem_x = (x - radius).clamp(0, w_i - 1) as usize;
+                acc = acc + u32::from(mask[row + add_x]) - u32::from(mask[row + rem_x]);
+            }
+        }
+        for x in 0..w_i {
+            let xu = x as usize;
+            let mut acc: u32 = 0;
+            for dy in -radius..=radius {
+                let sy = dy.clamp(0, h_i - 1) as usize;
+                acc += u32::from(tmp[sy * (w as usize) + xu]);
+            }
+            for y in 0..h_i {
+                mask[(y as usize) * (w as usize) + xu] = (acc / denom) as u8;
+                let add_y = (y + radius + 1).clamp(0, h_i - 1) as usize;
+                let rem_y = (y - radius).clamp(0, h_i - 1) as usize;
+                acc = acc + u32::from(tmp[add_y * (w as usize) + xu])
+                    - u32::from(tmp[rem_y * (w as usize) + xu]);
+            }
+        }
+        mask
+    }
+
+    fn ref_apply_theme(
+        src: &RgbaImage,
+        options: &ThemeRenderOptions,
+        image_rects: &[PixelRect],
+    ) -> RgbaImage {
+        let opts = options.clamped();
+        let w = src.width();
+        let h = src.height();
+        if w == 0 || h == 0 {
+            return src.clone();
+        }
+        let mut s2l = [0.0f32; 256];
+        for (i, slot) in s2l.iter_mut().enumerate() {
+            *slot = srgb_to_lin(i as f32 / 255.0);
+        }
+        let mut l2s = [0u8; 4096];
+        for (i, slot) in l2s.iter_mut().enumerate() {
+            *slot = (lin_to_srgb(i as f32 / 4095.0) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        let needs_tone = (opts.contrast - 1.0).abs() > 1e-4 || (opts.gamma - 1.0).abs() > 1e-4;
+        let mut tone_lut = [0u8; 256];
+        for (i, slot) in tone_lut.iter_mut().enumerate() {
+            let x = (i as f32 / 255.0).powf(opts.gamma);
+            let y = ((x - 0.5) * opts.contrast + 0.5).clamp(0.0, 1.0);
+            *slot = (y * 255.0).round() as u8;
+        }
+        let paper = opts.paper_ink.paper.rgb.as_array();
+        let ink = opts.paper_ink.ink.rgb.as_array();
+        let paper_lin = [
+            s2l[paper[0] as usize],
+            s2l[paper[1] as usize],
+            s2l[paper[2] as usize],
+        ];
+        let ink_lin = [
+            s2l[ink[0] as usize],
+            s2l[ink[1] as usize],
+            s2l[ink[2] as usize],
+        ];
+        let paper_l = 0.2126 * paper_lin[0] + 0.7152 * paper_lin[1] + 0.0722 * paper_lin[2];
+        let is_dark = paper_l < 0.22 || opts.paper_ink.polarity == Polarity::Dark;
+        let use_mask = opts.preserve_images
+            && opts.paper_ink.mode != PaperInkMode::Original
+            && !image_rects.is_empty();
+        let img_mask = if use_mask {
+            ref_feathered_mask(w, h, image_rects)
+        } else {
+            Vec::new()
+        };
+
+        if opts.paper_ink.mode == PaperInkMode::Original && !needs_tone {
+            return src.clone();
+        }
+        let mut out = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let p = src.get_pixel(x, y);
+                let a = p[3];
+                if a == 0 {
+                    out.put_pixel(x, y, *p);
+                    continue;
+                }
+                let (orig_r, orig_g, orig_b) = (p[0], p[1], p[2]);
+                let r_u8 = if needs_tone {
+                    tone_lut[orig_r as usize]
+                } else {
+                    orig_r
+                };
+                let g_u8 = if needs_tone {
+                    tone_lut[orig_g as usize]
+                } else {
+                    orig_g
+                };
+                let b_u8 = if needs_tone {
+                    tone_lut[orig_b as usize]
+                } else {
+                    orig_b
+                };
+
+                if opts.paper_ink.mode == PaperInkMode::Original {
+                    out.put_pixel(x, y, Rgba([r_u8, g_u8, b_u8, a]));
+                    continue;
+                }
+
+                let (tr, tg, tb) = match opts.paper_ink.mode {
+                    PaperInkMode::Original => (r_u8, g_u8, b_u8),
+                    PaperInkMode::NightColor => {
+                        let (hh, ss, ll) = theme::rgb_to_hsl(r_u8, g_u8, b_u8);
+                        let target_l = 0.085 + (1.0 - ll) * 0.82;
+                        let target_s = (ss * 0.88).min(1.0);
+                        let [nr, ng, nb] = theme::hsl_to_rgb(hh, target_s, target_l);
+                        (nr, ng, nb)
+                    }
+                    PaperInkMode::Duotone => {
+                        let t = if is_dark {
+                            let lum_srgb = (0.2126 * f32::from(r_u8)
+                                + 0.7152 * f32::from(g_u8)
+                                + 0.0722 * f32::from(b_u8))
+                                / 255.0;
+                            let inv_idx =
+                                ((1.0 - lum_srgb).clamp(0.0, 1.0) * 255.0).round() as usize;
+                            s2l[inv_idx.min(255)]
+                        } else {
+                            let lum_lin = 0.2126 * s2l[r_u8 as usize]
+                                + 0.7152 * s2l[g_u8 as usize]
+                                + 0.0722 * s2l[b_u8 as usize];
+                            (1.0 - lum_lin).clamp(0.0, 1.0)
+                        };
+                        let lr = (paper_lin[0] + (ink_lin[0] - paper_lin[0]) * t).clamp(0.0, 1.0);
+                        let lg = (paper_lin[1] + (ink_lin[1] - paper_lin[1]) * t).clamp(0.0, 1.0);
+                        let lb = (paper_lin[2] + (ink_lin[2] - paper_lin[2]) * t).clamp(0.0, 1.0);
+                        let base_r = l2s[((lr * 4095.0).round() as usize).min(4095)];
+                        let base_g = l2s[((lg * 4095.0).round() as usize).min(4095)];
+                        let base_b = l2s[((lb * 4095.0).round() as usize).min(4095)];
+                        if opts.preserve_images {
+                            let max_c = r_u8.max(g_u8).max(b_u8);
+                            let min_c = r_u8.min(g_u8).min(b_u8);
+                            let chroma = max_c - min_c;
+                            if chroma < 16 {
+                                (base_r, base_g, base_b)
+                            } else {
+                                let rf = f32::from(r_u8) / 255.0;
+                                let gf = f32::from(g_u8) / 255.0;
+                                let bf = f32::from(b_u8) / 255.0;
+                                let lum_srgb = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+                                let sat_weight =
+                                    ((f32::from(chroma) - 16.0) / 46.0).clamp(0.0, 1.0);
+                                let target_lum = if is_dark {
+                                    (0.20 + (1.0 - lum_srgb) * 0.72).clamp(0.22, 0.92)
+                                } else {
+                                    lum_srgb
+                                };
+                                let dl = target_lum - lum_srgb;
+                                let cr = (rf + dl).clamp(0.0, 1.0) * 255.0;
+                                let cg = (gf + dl).clamp(0.0, 1.0) * 255.0;
+                                let cb = (bf + dl).clamp(0.0, 1.0) * 255.0;
+                                (
+                                    (f32::from(base_r) * (1.0 - sat_weight) + cr * sat_weight)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8,
+                                    (f32::from(base_g) * (1.0 - sat_weight) + cg * sat_weight)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8,
+                                    (f32::from(base_b) * (1.0 - sat_weight) + cb * sat_weight)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8,
+                                )
+                            }
+                        } else {
+                            (base_r, base_g, base_b)
+                        }
+                    }
+                };
+
+                let img_w_u8 = if use_mask {
+                    img_mask[(y as usize) * (w as usize) + (x as usize)]
+                } else {
+                    0
+                };
+                let (or, og, ob) = if img_w_u8 == 0 {
+                    (tr, tg, tb)
+                } else {
+                    let (ir, ig, ib) = if is_dark {
+                        let dr = ((u16::from(orig_r) * 230) >> 8) as u8;
+                        let dg = ((u16::from(orig_g) * 230) >> 8) as u8;
+                        let db = ((u16::from(orig_b) * 230) >> 8) as u8;
+                        if opts.smart_diagram_adaptive {
+                            let max_c = orig_r.max(orig_g).max(orig_b);
+                            let min_c = orig_r.min(orig_g).min(orig_b);
+                            if min_c > 234 && (max_c - min_c) < 14 {
+                                (tr, tg, tb)
+                            } else {
+                                (dr, dg, db)
+                            }
+                        } else {
+                            (dr, dg, db)
+                        }
+                    } else {
+                        let hr = ((u32::from(orig_r) * (192 + (u32::from(paper[0]) >> 2))) >> 8)
+                            .min(255) as u8;
+                        let hg = ((u32::from(orig_g) * (192 + (u32::from(paper[1]) >> 2))) >> 8)
+                            .min(255) as u8;
+                        let hb = ((u32::from(orig_b) * (192 + (u32::from(paper[2]) >> 2))) >> 8)
+                            .min(255) as u8;
+                        (hr, hg, hb)
+                    };
+                    if img_w_u8 == 255 {
+                        (ir, ig, ib)
+                    } else {
+                        let fw = u16::from(img_w_u8);
+                        let inv = 255 - fw;
+                        (
+                            ((u16::from(tr) * inv + u16::from(ir) * fw) / 255) as u8,
+                            ((u16::from(tg) * inv + u16::from(ig) * fw) / 255) as u8,
+                            ((u16::from(tb) * inv + u16::from(ib) * fw) / 255) as u8,
+                        )
+                    }
+                };
+                out.put_pixel(x, y, Rgba([or, og, ob, a]));
+            }
+        }
+        out
+    }
+
+    // Build a 64x64 test image covering all 256 grayscale values, low/high chroma,
+    // near-white diagram margins, semi-transparent, and alpha == 0 pixels.
+    let mut img = RgbaImage::new(64, 64);
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let idx = (y * 64 + x) as usize;
+            let px = if idx < 256 {
+                let v = idx as u8;
+                Rgba([v, v, v, 255])
+            } else if idx % 17 == 0 {
+                // Transparent pixel with non-zero RGB payload
+                Rgba([(x * 3) as u8, (y * 5) as u8, 123, 0])
+            } else if idx % 13 == 0 {
+                // Near-white low-chroma pixel for smart_diagram_adaptive
+                let base = 236 + (idx % 18) as u8;
+                Rgba([base, base.saturating_sub(4), base.saturating_sub(8), 255])
+            } else if idx % 11 == 0 {
+                // Low-chroma pixel (chroma < 16)
+                let base = ((x * 4) % 240) as u8;
+                Rgba([base, base.saturating_add(5), base.saturating_add(10), 200])
+            } else {
+                // Diverse chromatic pixels
+                let r = ((x * 7 + y * 3) & 255) as u8;
+                let g = ((x * 13 + y * 11 + 40) & 255) as u8;
+                let b = ((x * 5 + y * 17 + 90) & 255) as u8;
+                Rgba([r, g, b, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+
+    let rect_sets: Vec<Vec<PixelRect>> = vec![
+        vec![],
+        // Out-of-bounds and degenerate rects
+        vec![
+            PixelRect::new(100, 100, 120, 120),
+            PixelRect::new(10, 10, 10, 20),
+            PixelRect::new(20, 10, 10, 20),
+        ],
+        // Border-touching and overlapping interior rects
+        vec![
+            PixelRect::new(0, 0, 12, 10),
+            PixelRect::new(54, 56, 64, 64),
+            PixelRect::new(18, 18, 42, 46),
+            PixelRect::new(36, 30, 50, 52),
+        ],
+    ];
+
+    let theme_ids = ["original", "night_color", "black_gold", "eye_care"];
+    let tone_pairs = [(1.0f32, 1.0f32), (1.25f32, 0.85f32)];
+
+    for theme_id in theme_ids {
+        let paper_ink = resolve_paper_ink(Some(theme_id), None, None).unwrap();
+        for &(contrast, gamma) in &tone_pairs {
+            for &preserve_images in &[false, true] {
+                for &smart_diagram_adaptive in &[false, true] {
+                    let opts = ThemeRenderOptions {
+                        paper_ink: paper_ink.clone(),
+                        preserve_images,
+                        smart_diagram_adaptive,
+                        contrast,
+                        gamma,
+                        sharpen: 0.0,
+                    };
+                    for rects in &rect_sets {
+                        let actual = apply_theme_to_image(&img, &opts, rects);
+                        let expected = ref_apply_theme(&img, &opts, rects);
+                        assert_eq!(
+                            actual.as_raw(),
+                            expected.as_raw(),
+                            "mismatch for theme={theme_id} contrast={contrast} gamma={gamma} \
+                             preserve={preserve_images} adaptive={smart_diagram_adaptive} rects={rects:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Exercise 1x1 and 2x3 border clamping edge cases
+    for (tw, th) in [(1u32, 1u32), (2u32, 3u32)] {
+        let tiny = RgbaImage::from_fn(tw, th, |x, y| {
+            Rgba([(x * 80 + 40) as u8, (y * 60 + 20) as u8, 200, 255])
+        });
+        let rects = vec![PixelRect::new(0, 0, tw, th)];
+        let opts =
+            ThemeRenderOptions::new(resolve_paper_ink(Some("black_gold"), None, None).unwrap());
+        assert_eq!(
+            apply_theme_to_image(&tiny, &opts, &rects).as_raw(),
+            ref_apply_theme(&tiny, &opts, &rects).as_raw()
+        );
+    }
+
+    // Exercise parallel rayon paths (>= 262_144 pixels) for both pixel loop and mask feathering
+    let large = RgbaImage::from_fn(600, 500, |x, y| {
+        if (x + y) % 5 == 0 {
+            let v = ((x + y) & 255) as u8;
+            Rgba([v, v, v, 255])
+        } else if (x * 3 + y) % 29 == 0 {
+            Rgba([245, 242, 240, 255])
+        } else {
+            Rgba([((x * 3) & 255) as u8, ((y * 5) & 255) as u8, 140, 255])
+        }
+    });
+    let large_rects = vec![PixelRect::new(10, 10, 590, 490)];
+    for theme_id in ["black_gold", "eye_care", "night_color"] {
+        let mut opts =
+            ThemeRenderOptions::new(resolve_paper_ink(Some(theme_id), None, None).unwrap());
+        opts.smart_diagram_adaptive = true;
+        opts.contrast = 1.15;
+        let actual = apply_theme_to_image(&large, &opts, &large_rects);
+        let expected = ref_apply_theme(&large, &opts, &large_rects);
+        assert_eq!(
+            actual.as_raw(),
+            expected.as_raw(),
+            "parallel mismatch for theme={theme_id}"
+        );
+    }
+}
+
+#[test]
 fn real_gaussian_blur_and_all_24_backgrounds() {
     // Step edge image: left half black, right half white
     let mut edge = RgbaImage::new(64, 32);
