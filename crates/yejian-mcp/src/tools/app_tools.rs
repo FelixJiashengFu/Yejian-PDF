@@ -23,9 +23,15 @@ use crate::tools::{
 // =============================================================================
 // 14. yejian_open_reader (Model-Visible MCP App Entrypoint)
 // =============================================================================
-pub fn tool_open_reader(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let prefs = server.memory_store.get_preferences();
-    let recent = server.memory_store.list_documents();
+pub async fn tool_open_reader(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
+    let memory_store = server.memory_store.clone();
+    let (prefs, recent) = tokio::task::spawn_blocking(move || {
+        (
+            memory_store.get_preferences(),
+            memory_store.list_documents(),
+        )
+    })
+    .await?;
 
     let resolved_bg = match get_opt_str(args, "background") {
         Some(bg) => resolve_background(Some(&bg))?
@@ -81,9 +87,15 @@ pub fn tool_open_reader(server: &McpServer, args: &Map<String, Value>) -> Result
 // =============================================================================
 // 15. yejian_app_bootstrap
 // =============================================================================
-pub fn tool_app_bootstrap(server: &McpServer) -> Result<Value> {
-    let preferences = server.memory_store.get_preferences();
-    let recent_docs = server.memory_store.list_documents();
+pub async fn tool_app_bootstrap(server: &McpServer) -> Result<Value> {
+    let memory_store = server.memory_store.clone();
+    let (preferences, recent_docs) = tokio::task::spawn_blocking(move || {
+        (
+            memory_store.get_preferences(),
+            memory_store.list_documents(),
+        )
+    })
+    .await?;
     Ok(json!({
         "content": [{ "type": "text", "text": "ok" }],
         "structuredContent": {
@@ -103,16 +115,19 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
         &source_args,
         &server.config,
         &server.engine,
+        &server.http_client,
         Some(&server.open_doc_cache),
     )
     .await?;
 
     let doc = loaded.doc.clone();
-    let (page_count, metadata, outline) = tokio::task::spawn_blocking(move || {
+    let memory_store = server.memory_store.clone();
+    let (page_count, metadata, outline, saved_memory) = tokio::task::spawn_blocking(move || {
         let count = doc.page_count();
         let meta = doc.metadata().unwrap_or_default();
         let outline = doc.outline().unwrap_or_default();
-        (count, meta, outline)
+        let saved = memory_store.get_document(doc.doc_key());
+        (count, meta, outline, saved)
     })
     .await?;
 
@@ -121,7 +136,6 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
     let file_size_bytes = loaded.doc.file_size_bytes();
     let backend = loaded.doc.backend_name();
     let doc_id = server.open_doc_cache.insert_or_reuse(loaded).await;
-    let saved_memory = server.memory_store.get_document(&doc_key);
 
     Ok(json!({
         "content": [{ "type": "text", "text": format!("Opened {file_name}") }],
@@ -148,6 +162,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
         &source_args,
         &server.config,
         &server.engine,
+        &server.http_client,
         Some(&server.open_doc_cache),
     )
     .await?;
@@ -192,54 +207,60 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
     let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Png);
 
     let doc = loaded.doc.clone();
-    let (encoded, image_boxes) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let base_req = if let Some(tw) = target_width {
-            RenderPageRequest::at_width(page, tw)
-        } else {
-            let scale = ((zoom as f32 / 100.0) * 1.35 * dpr).clamp(0.5, 8.5);
-            RenderPageRequest::at_scale(page, scale)
-        };
-        let req = base_req
-            .with_rotation(rotation)
-            .with_max_dimension(8192)
-            .with_image_boxes(true);
+    let (width, height, mime_type, data_url, image_boxes) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let base_req = if let Some(tw) = target_width {
+                RenderPageRequest::at_width(page, tw)
+            } else {
+                let scale = ((zoom as f32 / 100.0) * 1.35 * dpr).clamp(0.5, 8.5);
+                RenderPageRequest::at_scale(page, scale)
+            };
+            let req = base_req
+                .with_rotation(rotation)
+                .with_max_dimension(8192)
+                .with_image_boxes(true);
 
-        let bmp = doc.render_page_themed(&req, &theme_opts)?;
-        let pw = bmp.width.max(1) as f32;
-        let ph = bmp.height.max(1) as f32;
-        let boxes: Vec<Value> = bmp
-            .image_rects
-            .iter()
-            .map(|r| {
-                json!({
-                    "x": r.x0 as f32 / pw,
-                    "y": r.y0 as f32 / ph,
-                    "w": r.width() as f32 / pw,
-                    "h": r.height() as f32 / ph
+            let bmp = doc.render_page_themed(&req, &theme_opts)?;
+            let pw = bmp.width.max(1) as f32;
+            let ph = bmp.height.max(1) as f32;
+            let boxes: Vec<Value> = bmp
+                .image_rects
+                .iter()
+                .map(|r| {
+                    json!({
+                        "x": r.x0 as f32 / pw,
+                        "y": r.y0 as f32 / ph,
+                        "w": r.width() as f32 / pw,
+                        "h": r.height() as f32 / ph
+                    })
                 })
-            })
-            .collect();
-        let encoded = encode_image(&bmp.image, format)?;
-        Ok((encoded, boxes))
-    })
-    .await??;
-
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-    let data_url = format!("data:{};base64,{b64}", encoded.mime_type);
+                .collect();
+            let encoded = encode_image(&bmp.image, format)?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
+            let data_url = format!("data:{};base64,{b64}", encoded.mime_type);
+            Ok((
+                encoded.width,
+                encoded.height,
+                encoded.mime_type,
+                data_url,
+                boxes,
+            ))
+        })
+        .await??;
 
     Ok(json!({
         "content": [{ "type": "text", "text": format!("Page {page}/{total_pages}") }],
         "structuredContent": {
             "page": page,
             "totalPages": total_pages,
-            "width": encoded.width,
-            "height": encoded.height,
+            "width": width,
+            "height": height,
             "dpr": dpr,
             "scaleFactor": dpr,
             "themeApplied": true,
             "rotationApplied": true,
             "imageBoxes": image_boxes,
-            "mimeType": encoded.mime_type,
+            "mimeType": mime_type,
             "dataUrl": data_url
         }
     }))
@@ -254,6 +275,7 @@ pub async fn tool_app_thumbnails(server: &McpServer, args: &Map<String, Value>) 
         &source_args,
         &server.config,
         &server.engine,
+        &server.http_client,
         Some(&server.open_doc_cache),
     )
     .await?;
@@ -312,6 +334,7 @@ pub async fn tool_app_search(server: &McpServer, args: &Map<String, Value>) -> R
         &source_args,
         &server.config,
         &server.engine,
+        &server.http_client,
         Some(&server.open_doc_cache),
     )
     .await?;
@@ -375,7 +398,7 @@ pub async fn tool_app_search(server: &McpServer, args: &Map<String, Value>) -> R
 // =============================================================================
 // 20. yejian_app_save_state (alias: yejian_app_save_memory)
 // =============================================================================
-pub fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
+pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let background = get_opt_str(args, "background");
     let paper_ink = get_opt_str(args, "paper_ink");
     let custom_paper_color = get_opt_str(args, "custom_paper_color");
@@ -388,27 +411,25 @@ pub fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) -> Res
     let gamma = get_opt_f32(args, "gamma");
     let sharpen = get_opt_f32(args, "sharpen");
 
-    let preferences = server
-        .memory_store
-        .save_preferences(GlobalPreferencesPatch {
-            background: background.clone(),
-            paper_ink: paper_ink.clone(),
-            zoom,
-            dim_percent,
-            blur_px,
-            custom_paper_color: custom_paper_color.clone(),
-            custom_ink_color: custom_ink_color.clone(),
-            preserve_images,
-            contrast,
-            gamma,
-            sharpen,
-            ..Default::default()
-        })?;
+    let prefs_patch = GlobalPreferencesPatch {
+        background: background.clone(),
+        paper_ink: paper_ink.clone(),
+        zoom,
+        dim_percent,
+        blur_px,
+        custom_paper_color: custom_paper_color.clone(),
+        custom_ink_color: custom_ink_color.clone(),
+        preserve_images,
+        contrast,
+        gamma,
+        sharpen,
+        ..Default::default()
+    };
 
-    let document = if let Some(doc_key) = get_opt_str(args, "doc_key") {
+    let doc_save = get_opt_str(args, "doc_key").map(|doc_key| {
         let rotation = get_opt_i32(args, "rotation").map(PageRotation::from_degrees);
-        Some(server.memory_store.save_document(
-            &doc_key,
+        (
+            doc_key,
             DocumentMemoryPatch {
                 file_name: get_opt_str(args, "file_name"),
                 file_size_bytes: get_opt_u64(args, "file_size_bytes"),
@@ -428,10 +449,19 @@ pub fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) -> Res
                 gamma,
                 sharpen,
             },
-        )?)
-    } else {
-        None
-    };
+        )
+    });
+
+    let memory_store = server.memory_store.clone();
+    let (preferences, document) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let preferences = memory_store.save_preferences(prefs_patch)?;
+        let document = match doc_save {
+            Some((doc_key, patch)) => Some(memory_store.save_document(&doc_key, patch)?),
+            None => None,
+        };
+        Ok((preferences, document))
+    })
+    .await??;
 
     Ok(json!({
         "content": [{ "type": "text", "text": "saved" }],
@@ -452,6 +482,7 @@ pub async fn tool_app_get_outline(server: &McpServer, args: &Map<String, Value>)
         &source_args,
         &server.config,
         &server.engine,
+        &server.http_client,
         Some(&server.open_doc_cache),
     )
     .await?;
@@ -473,8 +504,11 @@ pub async fn tool_app_get_outline(server: &McpServer, args: &Map<String, Value>)
 // =============================================================================
 // 22. yejian_app_bookmarks_notes
 // =============================================================================
-pub fn tool_app_bookmarks_notes(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let (summary, payload) = execute_bookmarks_notes_action(server, args)?;
+pub async fn tool_app_bookmarks_notes(
+    server: &McpServer,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    let (summary, payload) = execute_bookmarks_notes_action(server, args).await?;
     Ok(json!({
         "content": [{ "type": "text", "text": summary }],
         "structuredContent": payload
@@ -490,6 +524,7 @@ pub async fn tool_app_read_pages(server: &McpServer, args: &Map<String, Value>) 
         &source_args,
         &server.config,
         &server.engine,
+        &server.http_client,
         Some(&server.open_doc_cache),
     )
     .await?;

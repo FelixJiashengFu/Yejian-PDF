@@ -13,13 +13,15 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use futures::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 
 use yejian_mcp::assets::EMBEDDED_SAMPLE_PDF;
@@ -1242,4 +1244,235 @@ fn cli_doctor_print_config_and_toolkit_test() {
     let render_json: Value = serde_json::from_str(&render_out).unwrap();
     assert!(Path::new(&rendered_png).is_file());
     assert!(render_json["width"].as_u64().unwrap() > 1100);
+}
+
+// =============================================================================
+// 7. Concurrency & Pooled HTTP Regression Tests
+// =============================================================================
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_pdf_loads_do_not_starve_ping_and_health() {
+    let tmp = TempDir::new().unwrap();
+
+    // Build a >12 MiB valid PDF so synchronous fs::read + open_bytes would noticeably
+    // stall a 2-worker Tokio runtime if spawn_blocking were ever reverted.
+    let mut large_pdf = EMBEDDED_SAMPLE_PDF.to_vec();
+    let pad_line =
+        b"\n% yejian-concurrency-padding-0123456789abcdef0123456789abcdef0123456789abcdef";
+    while large_pdf.len() < 12 * 1024 * 1024 {
+        large_pdf.extend_from_slice(pad_line);
+    }
+    let pdf_path = tmp.path().join("large-12mb.pdf");
+    fs::write(&pdf_path, &large_pdf).unwrap();
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("data"));
+    cfg.port = 0;
+    cfg.http_mode = HttpSessionMode::Auto;
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    // Warm up TCP pool
+    let warm = client.get(format!("{base}/health")).send().await.unwrap();
+    assert_eq!(warm.status(), 200);
+
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let stop_health = Arc::clone(&stop);
+    let base_health = base.clone();
+    let client_health = client.clone();
+    let health_poller = tokio::spawn(async move {
+        let mut samples_ms = Vec::new();
+        while !stop_health.load(Ordering::Relaxed) {
+            let t0 = Instant::now();
+            let resp = client_health
+                .get(format!("{base_health}/health"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            let _ = resp.bytes().await.unwrap();
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        samples_ms
+    });
+
+    let stop_ping = Arc::clone(&stop);
+    let base_ping = base.clone();
+    let client_ping = client.clone();
+    let ping_poller = tokio::spawn(async move {
+        let mut samples_ms = Vec::new();
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "ping",
+            "params": {}
+        }))
+        .unwrap();
+        while !stop_ping.load(Ordering::Relaxed) {
+            let t0 = Instant::now();
+            let resp = client_ping
+                .post(format!("{base_ping}/mcp"))
+                .header("Content-Type", "application/json")
+                .body(body.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            let _ = resp.bytes().await.unwrap();
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        samples_ms
+    });
+
+    let mut workers = Vec::new();
+    for i in 0..8 {
+        let base_w = base.clone();
+        let client_w = client.clone();
+        let path_str = pdf_path.to_str().unwrap().to_string();
+        workers.push(tokio::spawn(async move {
+            let req_body = if i % 2 == 0 {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 100 + i,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "yejian_pdf_info",
+                        "arguments": { "file_path": path_str }
+                    }
+                })
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 100 + i,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "yejian_render_page",
+                        "arguments": { "file_path": path_str, "page": 1, "dpr": 1.5 }
+                    }
+                })
+            };
+            let resp = client_w
+                .post(format!("{base_w}/mcp"))
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(&req_body).unwrap())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            let val: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+            assert!(
+                val["result"]["isError"].as_bool() != Some(true),
+                "concurrent PDF tool call failed: {val}"
+            );
+        }));
+    }
+
+    for w in workers {
+        w.await.unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+
+    let mut health_ms = health_poller.await.unwrap();
+    let mut ping_ms = ping_poller.await.unwrap();
+    assert!(!health_ms.is_empty(), "expected /health latency samples");
+    assert!(!ping_ms.is_empty(), "expected ping latency samples");
+    health_ms.sort_by(|a, b| a.total_cmp(b));
+    ping_ms.sort_by(|a, b| a.total_cmp(b));
+
+    let p99 = |sorted: &[f64]| -> f64 {
+        let idx = ((sorted.len() as f64 - 1.0) * 0.99).round() as usize;
+        sorted[idx.min(sorted.len() - 1)]
+    };
+
+    let health_p99 = p99(&health_ms);
+    let ping_p99 = p99(&ping_ms);
+    let health_max = health_ms.last().copied().unwrap_or(0.0);
+    let ping_max = ping_ms.last().copied().unwrap_or(0.0);
+
+    assert!(
+        health_p99 < 40.0 && health_max < 80.0,
+        "/health starved during concurrent PDF loads: p99={health_p99:.2}ms max={health_max:.2}ms"
+    );
+    assert!(
+        ping_p99 < 40.0 && ping_max < 80.0,
+        "ping starved during concurrent PDF loads: p99={ping_p99:.2}ms max={ping_max:.2}ms"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_pdf_fetches_reuse_pooled_http_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote_addr = listener.local_addr().unwrap();
+    let accepted_conns = Arc::new(AtomicUsize::new(0));
+    let accepted_clone = Arc::clone(&accepted_conns);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+
+    let server_task = tokio::spawn(async move {
+        let body = EMBEDDED_SAMPLE_PDF;
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+            body.len()
+        );
+        while !stop_clone.load(Ordering::Relaxed) {
+            let Ok(Ok((mut socket, _))) =
+                tokio::time::timeout(Duration::from_millis(100), listener.accept()).await
+            else {
+                continue;
+            };
+            let _ = socket.set_nodelay(true);
+            accepted_clone.fetch_add(1, Ordering::SeqCst);
+            let hdr = header.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if socket.write_all(hdr.as_bytes()).await.is_err()
+                                || socket.write_all(body).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allow_remote_url = true;
+    cfg.allow_private_urls = true;
+    let server = McpServer::new(cfg);
+
+    let remote_url = format!("http://{remote_addr}/sample.pdf");
+    for _ in 0..10 {
+        let info = call_tool_ok(&server, "yejian_pdf_info", json!({ "pdf_url": remote_url })).await;
+        let info_json: Value =
+            serde_json::from_str(info["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(info_json["pageCount"], json!(3));
+        assert_eq!(info_json["sourceKind"], json!("remote"));
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = server_task.await;
+
+    assert_eq!(
+        accepted_conns.load(Ordering::SeqCst),
+        1,
+        "Expected sequential remote PDF fetches to reuse 1 pooled TCP connection"
+    );
 }

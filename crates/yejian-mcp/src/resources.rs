@@ -74,39 +74,59 @@ pub fn list_resources() -> Value {
 }
 
 /// Read one MCP resource by URI. Returns `Err(message)` when the URI is unknown.
-pub fn read_resource(
+pub async fn read_resource(
     uri: &str,
     config: &ServerConfig,
     memory_store: &ReadingMemoryStore,
 ) -> std::result::Result<Value, String> {
-    let repo_root = config.repo_root.as_deref();
+    let repo_root = config.repo_root.clone();
     match uri {
         "yejian://docs/readme" => {
-            let doc = read_product_doc(DocKey::Readme, repo_root);
+            let doc = tokio::task::spawn_blocking(move || {
+                read_product_doc(DocKey::Readme, repo_root.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Blocking task failed: {e}"))?;
             Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": doc.content }]
             }))
         }
         "yejian://docs/features" => {
-            let doc = read_product_doc(DocKey::Features, repo_root);
+            let doc = tokio::task::spawn_blocking(move || {
+                read_product_doc(DocKey::Features, repo_root.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Blocking task failed: {e}"))?;
             Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": doc.content }]
             }))
         }
         "yejian://docs/install" => {
-            let doc = read_product_doc(DocKey::Install, repo_root);
+            let doc = tokio::task::spawn_blocking(move || {
+                read_product_doc(DocKey::Install, repo_root.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Blocking task failed: {e}"))?;
             Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": doc.content }]
             }))
         }
         "yejian://docs/video-script" => {
-            let doc = read_product_doc(DocKey::VideoScript, repo_root);
+            let doc = tokio::task::spawn_blocking(move || {
+                read_product_doc(DocKey::VideoScript, repo_root.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Blocking task failed: {e}"))?;
             Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": doc.content }]
             }))
         }
         "yejian://releases/checksums" => {
-            let doc = read_product_doc(DocKey::Checksums, repo_root);
+            let doc = tokio::task::spawn_blocking(move || {
+                read_product_doc(DocKey::Checksums, repo_root.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Blocking task failed: {e}"))?;
             Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": "text/plain", "text": doc.content }]
             }))
@@ -124,14 +144,21 @@ pub fn read_resource(
             }))
         }
         "yejian://memory/state" => {
-            let state = memory_store.load_state();
+            let store = memory_store.clone();
+            let state = tokio::task::spawn_blocking(move || store.load_state())
+                .await
+                .map_err(|e| format!("Blocking task failed: {e}"))?;
             let text = serde_json::to_string_pretty(&state).unwrap_or_else(|_| "{}".into());
             Ok(json!({
                 "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }]
             }))
         }
         APP_UI_URI => {
-            let (html, _source) = load_reader_html(config.app_html_path.as_deref());
+            let app_html_path = config.app_html_path.clone();
+            let (html, _source) =
+                tokio::task::spawn_blocking(move || load_reader_html(app_html_path.as_deref()))
+                    .await
+                    .map_err(|e| format!("Blocking task failed: {e}"))?;
             Ok(json!({
                 "contents": [{
                     "uri": APP_UI_URI,

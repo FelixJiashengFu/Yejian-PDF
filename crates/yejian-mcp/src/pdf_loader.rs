@@ -5,11 +5,10 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use futures::StreamExt as _;
-use reqwest::redirect::Policy;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 use yejian_core::{
@@ -98,7 +97,8 @@ pub fn format_bytes(bytes: u64) -> String {
 pub async fn load_pdf_source(
     args: &PdfSourceArgs,
     config: &ServerConfig,
-    engine: &PdfEngine,
+    engine: &Arc<PdfEngine>,
+    http_client: &reqwest::Client,
     cache: Option<&OpenDocCache>,
 ) -> std::result::Result<LoadedPdf, YejianError> {
     if let Some(cache) = cache
@@ -143,92 +143,111 @@ pub async fn load_pdf_source(
         ));
     }
 
-    let password = args.password.as_deref();
+    let password = args.password.clone();
 
     // 1. Local file path (symlink-safe YEJIAN_ALLOWED_DIRS containment)
     if has_path {
-        let raw_path = args.file_path.as_deref().unwrap_or_default();
-        let safe_path = resolve_safe_local_path(raw_path, &config.allowed_dirs)?;
-        let meta = fs::metadata(&safe_path)?;
-        if !meta.is_file() {
-            return Err(YejianError::InvalidPath(format!(
-                "Path is not a regular file: {}",
-                safe_path.display()
-            )));
-        }
-        if meta.len() as usize > config.max_pdf_bytes {
-            return Err(YejianError::InvalidPdf(format!(
-                "PDF exceeds maximum allowed size ({} > {} bytes)",
-                meta.len(),
-                config.max_pdf_bytes
-            )));
-        }
-        let bytes = fs::read(&safe_path)?;
-        validate_pdf_magic_header(&bytes)?;
-        let file_name = safe_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".to_string());
-        let doc = engine.open_bytes(bytes, file_name, password)?;
-        let resolved_str = safe_path.display().to_string();
-        return Ok(LoadedPdf {
-            doc,
-            source_kind: "local",
-            resolved_location: resolved_str.clone(),
-            local_file_path: Some(resolved_str),
-        });
+        let raw_path = args.file_path.clone().unwrap_or_default();
+        let allowed_dirs = config.allowed_dirs.clone();
+        let max_pdf_bytes = config.max_pdf_bytes;
+        let engine = Arc::clone(engine);
+        return tokio::task::spawn_blocking(move || {
+            let safe_path = resolve_safe_local_path(&raw_path, &allowed_dirs)?;
+            let meta = fs::metadata(&safe_path)?;
+            if !meta.is_file() {
+                return Err(YejianError::InvalidPath(format!(
+                    "Path is not a regular file: {}",
+                    safe_path.display()
+                )));
+            }
+            if meta.len() as usize > max_pdf_bytes {
+                return Err(YejianError::InvalidPdf(format!(
+                    "PDF exceeds maximum allowed size ({} > {} bytes)",
+                    meta.len(),
+                    max_pdf_bytes
+                )));
+            }
+            let bytes = fs::read(&safe_path)?;
+            validate_pdf_magic_header(&bytes)?;
+            let file_name = safe_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "document.pdf".to_string());
+            let doc = engine.open_bytes(bytes, file_name, password.as_deref())?;
+            let resolved_str = safe_path.display().to_string();
+            Ok(LoadedPdf {
+                doc,
+                source_kind: "local",
+                resolved_location: resolved_str.clone(),
+                local_file_path: Some(resolved_str),
+            })
+        })
+        .await
+        .map_err(|e| YejianError::Backend(format!("Blocking task failed: {e}")))?;
     }
 
     // 2. Embedded built-in sample PDF (works from ANY working directory)
     if has_sample {
-        let bytes = EMBEDDED_SAMPLE_PDF.to_vec();
-        validate_pdf_magic_header(&bytes)?;
-        let doc = engine.open_bytes(bytes, SAMPLE_PDF_FILE_NAME, password)?;
-        return Ok(LoadedPdf {
-            doc,
-            source_kind: "sample",
-            resolved_location: format!("embedded://{SAMPLE_PDF_FILE_NAME}"),
-            local_file_path: None,
-        });
+        let engine = Arc::clone(engine);
+        return tokio::task::spawn_blocking(move || {
+            let bytes = EMBEDDED_SAMPLE_PDF.to_vec();
+            validate_pdf_magic_header(&bytes)?;
+            let doc = engine.open_bytes(bytes, SAMPLE_PDF_FILE_NAME, password.as_deref())?;
+            Ok(LoadedPdf {
+                doc,
+                source_kind: "sample",
+                resolved_location: format!("embedded://{SAMPLE_PDF_FILE_NAME}"),
+                local_file_path: None,
+            })
+        })
+        .await
+        .map_err(|e| YejianError::Backend(format!("Blocking task failed: {e}")))?;
     }
 
     // 3. Base64-encoded PDF bytes
     if has_b64 {
-        let raw_b64 = args.pdf_base64.as_deref().unwrap_or_default().trim();
-        let stripped = raw_b64
-            .split_once("base64,")
-            .map(|(_, rest)| rest)
-            .unwrap_or(raw_b64);
-        let cleaned: String = stripped
-            .chars()
-            .filter(|c| !c.is_ascii_whitespace())
-            .collect();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(cleaned.as_bytes())
-            .map_err(|e| YejianError::InvalidPdf(format!("Invalid base64 PDF payload: {e}")))?;
-        if bytes.len() > config.max_pdf_bytes {
-            return Err(YejianError::InvalidPdf(format!(
-                "Base64 PDF exceeds maximum allowed size ({} > {} bytes)",
-                bytes.len(),
-                config.max_pdf_bytes
-            )));
-        }
-        validate_pdf_magic_header(&bytes)?;
-        let safe_name = args
-            .file_name
-            .as_deref()
-            .and_then(|s| Path::new(s.trim()).file_name())
-            .map(|s| s.to_string_lossy().into_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "uploaded.pdf".to_string());
-        let doc = engine.open_bytes(bytes, safe_name, password)?;
-        let resolved_location = format!("base64://{}", doc.doc_key());
-        return Ok(LoadedPdf {
-            doc,
-            source_kind: "base64",
-            resolved_location,
-            local_file_path: None,
-        });
+        let raw_b64 = args.pdf_base64.clone().unwrap_or_default();
+        let file_name_arg = args.file_name.clone();
+        let max_pdf_bytes = config.max_pdf_bytes;
+        let engine = Arc::clone(engine);
+        return tokio::task::spawn_blocking(move || {
+            let trimmed = raw_b64.trim();
+            let stripped = trimmed
+                .split_once("base64,")
+                .map(|(_, rest)| rest)
+                .unwrap_or(trimmed);
+            let cleaned: String = stripped
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cleaned.as_bytes())
+                .map_err(|e| YejianError::InvalidPdf(format!("Invalid base64 PDF payload: {e}")))?;
+            if bytes.len() > max_pdf_bytes {
+                return Err(YejianError::InvalidPdf(format!(
+                    "Base64 PDF exceeds maximum allowed size ({} > {} bytes)",
+                    bytes.len(),
+                    max_pdf_bytes
+                )));
+            }
+            validate_pdf_magic_header(&bytes)?;
+            let safe_name = file_name_arg
+                .as_deref()
+                .and_then(|s| Path::new(s.trim()).file_name())
+                .map(|s| s.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "uploaded.pdf".to_string());
+            let doc = engine.open_bytes(bytes, safe_name, password.as_deref())?;
+            let resolved_location = format!("base64://{}", doc.doc_key());
+            Ok(LoadedPdf {
+                doc,
+                source_kind: "base64",
+                resolved_location,
+                local_file_path: None,
+            })
+        })
+        .await
+        .map_err(|e| YejianError::Backend(format!("Blocking task failed: {e}")))?;
     }
 
     // 4. Remote HTTP/HTTPS URL with full SSRF + redirect + streaming byte limit guard
@@ -240,42 +259,53 @@ pub async fn load_pdf_source(
         });
     }
 
-    let (bytes, final_url) =
-        fetch_remote_pdf(raw_url, config.allow_private_urls, config.max_pdf_bytes).await?;
-    validate_pdf_magic_header(&bytes)?;
+    let (bytes, final_url) = fetch_remote_pdf(
+        http_client,
+        raw_url,
+        config.allow_private_urls,
+        config.max_pdf_bytes,
+    )
+    .await?;
 
-    let file_name = url::Url::parse(&final_url)
-        .ok()
-        .and_then(|u| {
-            u.path_segments()
-                .and_then(|mut segs| segs.next_back())
-                .map(ToString::to_string)
+    let engine = Arc::clone(engine);
+    tokio::task::spawn_blocking(move || {
+        validate_pdf_magic_header(&bytes)?;
+
+        let file_name = url::Url::parse(&final_url)
+            .ok()
+            .and_then(|u| {
+                u.path_segments()
+                    .and_then(|mut segs| segs.next_back())
+                    .map(ToString::to_string)
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "remote.pdf".to_string());
+
+        let doc = engine.open_bytes(bytes, file_name, password.as_deref())?;
+        Ok(LoadedPdf {
+            doc,
+            source_kind: "remote",
+            resolved_location: final_url,
+            local_file_path: None,
         })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "remote.pdf".to_string());
-
-    let doc = engine.open_bytes(bytes, file_name, password)?;
-    Ok(LoadedPdf {
-        doc,
-        source_kind: "remote",
-        resolved_location: final_url,
-        local_file_path: None,
     })
+    .await
+    .map_err(|e| YejianError::Backend(format!("Blocking task failed: {e}")))?
 }
 
 async fn fetch_remote_pdf(
+    client: &reqwest::Client,
     raw_url: &str,
     allow_private_urls: bool,
     max_pdf_bytes: usize,
 ) -> std::result::Result<(Vec<u8>, String), YejianError> {
-    let mut current = validate_remote_pdf_url(raw_url, allow_private_urls)?.url;
-
-    let client = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .timeout(Duration::from_secs(20))
-        .user_agent("yejian-pdf-mcp/2.0")
-        .build()
-        .map_err(|e| YejianError::Backend(format!("Failed to build HTTP client: {e}")))?;
+    let raw_url_owned = raw_url.to_string();
+    let mut current = tokio::task::spawn_blocking(move || {
+        validate_remote_pdf_url(&raw_url_owned, allow_private_urls)
+    })
+    .await
+    .map_err(|e| YejianError::Backend(format!("Blocking task failed: {e}")))??
+    .url;
 
     for hop in 0..=MAX_REMOTE_REDIRECTS {
         let resp =
@@ -297,9 +327,14 @@ async fn fetch_remote_pdf(
                 .ok_or_else(|| YejianError::InvalidUrl {
                     url: current.to_string(),
                     reason: "Redirect response missing Location header".to_string(),
-                })?;
-            let validated_next =
-                validate_redirect_hop(&current, location, hop, allow_private_urls)?;
+                })?
+                .to_string();
+            let current_for_hop = current.clone();
+            let validated_next = tokio::task::spawn_blocking(move || {
+                validate_redirect_hop(&current_for_hop, &location, hop, allow_private_urls)
+            })
+            .await
+            .map_err(|e| YejianError::Backend(format!("Blocking task failed: {e}")))??;
             current = validated_next.url;
             continue;
         }

@@ -2,7 +2,9 @@
 //! Streamable HTTP (`/mcp`), and Legacy SSE (`/sse` + `/messages`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use reqwest::redirect::Policy;
 use serde_json::{Map, Value, json};
 use yejian_core::{
     AnnotationStore, PdfEngine, ReadingMemoryStore, ReadingStatsStore, YEJIAN_RUST_VERSION,
@@ -24,6 +26,7 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 pub struct McpServer {
     pub config: ServerConfig,
     pub engine: Arc<PdfEngine>,
+    pub http_client: reqwest::Client,
     pub memory_store: ReadingMemoryStore,
     pub annotation_store: AnnotationStore,
     pub stats_store: ReadingStatsStore,
@@ -39,12 +42,19 @@ impl McpServer {
 
     /// Construct a new `McpServer` sharing an existing `PdfEngine`.
     pub fn with_engine(config: ServerConfig, engine: Arc<PdfEngine>) -> Self {
+        let http_client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(20))
+            .user_agent("yejian-pdf-mcp/2.0")
+            .build()
+            .expect("failed to build shared HTTP client");
         let memory_store = ReadingMemoryStore::new(&config.data_dir);
         let annotation_store = AnnotationStore::new(&config.data_dir);
         let stats_store = ReadingStatsStore::new(&config.data_dir);
         Self {
             config,
             engine,
+            http_client,
             memory_store,
             annotation_store,
             stats_store,
@@ -203,6 +213,7 @@ impl McpServer {
                     )
                 })?;
                 resources::read_resource(uri, &self.config, &self.memory_store)
+                    .await
                     .map_err(|msg| (-32002, msg))
             }
             "prompts/list" => Ok(prompts::list_prompts()),
