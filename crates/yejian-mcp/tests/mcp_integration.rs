@@ -1243,3 +1243,330 @@ fn cli_doctor_print_config_and_toolkit_test() {
     assert!(Path::new(&rendered_png).is_file());
     assert!(render_json["width"].as_u64().unwrap() > 1100);
 }
+
+// =============================================================================
+// 7. Non-Loopback HTTP Hardening, Allowlist Enforcement & Dockerfile Defaults
+// =============================================================================
+#[tokio::test]
+async fn non_loopback_http_startup_refusal_subprocess_test() {
+    let tmp = TempDir::new().unwrap();
+    let bin_path = env!("CARGO_BIN_EXE_yejian-pdf-mcp");
+
+    // 1. Unauthenticated 0.0.0.0 without YEJIAN_MCP_API_KEY must exit non-zero before listening
+    let out_no_key = Command::new(bin_path)
+        .env_remove("YEJIAN_MCP_API_KEY")
+        .env_remove("YEJIAN_ALLOWED_DIRS")
+        .env_remove("YEJIAN_MCP_ALLOWED_ORIGINS")
+        .env_remove("YEJIAN_ALLOW_UNAUTHENTICATED_NON_LOOPBACK")
+        .env_remove("YEJIAN_ALLOW_UNRESTRICTED_NON_LOOPBACK_DIRS")
+        .args([
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--data-dir",
+        ])
+        .arg(tmp.path())
+        .output()
+        .await
+        .expect("run yejian-pdf-mcp without API key");
+
+    assert!(
+        !out_no_key.status.success(),
+        "Expected non-zero exit when starting HTTP on 0.0.0.0 without YEJIAN_MCP_API_KEY"
+    );
+    let stderr_no_key = String::from_utf8_lossy(&out_no_key.stderr);
+    assert!(
+        stderr_no_key.contains("YEJIAN_MCP_API_KEY"),
+        "Expected actionable error mentioning YEJIAN_MCP_API_KEY, got: {stderr_no_key}"
+    );
+
+    // 2. Authenticated 0.0.0.0 without YEJIAN_ALLOWED_DIRS must exit non-zero and not leak secret
+    let secret = "yejian-super-secret-do-not-print";
+    let out_no_dirs = Command::new(bin_path)
+        .env_remove("YEJIAN_MCP_API_KEY")
+        .env_remove("YEJIAN_ALLOWED_DIRS")
+        .env_remove("YEJIAN_MCP_ALLOWED_ORIGINS")
+        .env_remove("YEJIAN_ALLOW_UNAUTHENTICATED_NON_LOOPBACK")
+        .env_remove("YEJIAN_ALLOW_UNRESTRICTED_NON_LOOPBACK_DIRS")
+        .args([
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--api-key",
+            secret,
+            "--data-dir",
+        ])
+        .arg(tmp.path())
+        .output()
+        .await
+        .expect("run yejian-pdf-mcp without YEJIAN_ALLOWED_DIRS");
+
+    assert!(
+        !out_no_dirs.status.success(),
+        "Expected non-zero exit when starting HTTP on 0.0.0.0 without YEJIAN_ALLOWED_DIRS"
+    );
+    let stderr_no_dirs = String::from_utf8_lossy(&out_no_dirs.stderr);
+    assert!(
+        stderr_no_dirs.contains("YEJIAN_ALLOWED_DIRS"),
+        "Expected actionable error mentioning YEJIAN_ALLOWED_DIRS, got: {stderr_no_dirs}"
+    );
+    assert!(
+        !stderr_no_dirs.contains(secret),
+        "Startup error must never print secret values"
+    );
+}
+
+#[tokio::test]
+async fn non_loopback_http_auth_and_allowlist_enforcement_test() {
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    // Direct start_http_server must fail closed on 0.0.0.0 without key or allowed_dirs
+    let mut missing_key_cfg = ServerConfig::for_testing(tmp.path().join("data1"));
+    missing_key_cfg.host = "0.0.0.0".to_string();
+    let err = start_http_server(Arc::new(McpServer::new(missing_key_cfg)))
+        .await
+        .err()
+        .expect("start_http_server must reject unauthenticated 0.0.0.0");
+    assert!(err.to_string().contains("YEJIAN_MCP_API_KEY"));
+
+    let mut missing_dirs_cfg = ServerConfig::for_testing(tmp.path().join("data2"));
+    missing_dirs_cfg.host = "0.0.0.0".to_string();
+    missing_dirs_cfg.api_key = Some("valid-key".to_string());
+    let err = start_http_server(Arc::new(McpServer::new(missing_dirs_cfg)))
+        .await
+        .err()
+        .expect("start_http_server must reject 0.0.0.0 without allowed_dirs");
+    assert!(err.to_string().contains("YEJIAN_ALLOWED_DIRS"));
+
+    // Start properly hardened 0.0.0.0 server with both API key and allowed_dirs
+    let mut hardened_cfg = ServerConfig::for_testing(tmp.path().join("data3"));
+    hardened_cfg.host = "0.0.0.0".to_string();
+    hardened_cfg.port = 0;
+    hardened_cfg.api_key = Some("hardened-secret".to_string());
+    hardened_cfg.allowed_dirs = vec![allowed.clone()];
+
+    let running = start_http_server(Arc::new(McpServer::new(hardened_cfg)))
+        .await
+        .expect("hardened 0.0.0.0 server should start");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    let canary_outside = outside.join("canary.md");
+    let canary_inside = allowed.join("allowed-export.md");
+
+    let export_outside_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "yejian_bookmarks_notes",
+            "arguments": {
+                "action": "export_markdown",
+                "doc_key": "security-canary",
+                "output_path": canary_outside.to_str().unwrap()
+            }
+        }
+    });
+
+    // 1. Unauthenticated POST /mcp is rejected with 401 and does not write canary
+    let unauth_mcp = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_vec(&export_outside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_mcp.status(), 401);
+    assert!(!canary_outside.exists());
+
+    // 2. Unauthenticated GET /sse is rejected with 401
+    let unauth_sse = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(unauth_sse.status(), 401);
+
+    // 3. Authenticated POST /mcp targeting outside allowed_dirs is denied and does not write canary
+    let auth_outside = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer hardened-secret")
+        .body(serde_json::to_vec(&export_outside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_outside.status(), 200);
+    let auth_outside_json: Value =
+        serde_json::from_slice(&auth_outside.bytes().await.unwrap()).unwrap();
+    assert_eq!(auth_outside_json["result"]["isError"], json!(true));
+    assert!(!canary_outside.exists());
+
+    // 4. Authenticated POST /mcp targeting inside allowed_dirs succeeds
+    let export_inside_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "yejian_bookmarks_notes",
+            "arguments": {
+                "action": "export_markdown",
+                "doc_key": "security-canary",
+                "output_path": canary_inside.to_str().unwrap()
+            }
+        }
+    });
+    let auth_inside = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer hardened-secret")
+        .body(serde_json::to_vec(&export_inside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_inside.status(), 200);
+    let auth_inside_json: Value =
+        serde_json::from_slice(&auth_inside.bytes().await.unwrap()).unwrap();
+    assert_ne!(auth_inside_json["result"]["isError"], json!(true));
+    assert!(canary_inside.is_file());
+
+    // 5. Authenticated GET /sse + POST /messages also enforces allowlist
+    let sse_resp = client
+        .get(format!("{base}/sse?api_key=hardened-secret"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), 200);
+
+    let mut stream = sse_resp.bytes_stream();
+    let mut sse_buf = String::new();
+    let endpoint_path = loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE endpoint timeout")
+            .expect("SSE stream ended")
+            .expect("SSE chunk ok");
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        if let Some(pos) = sse_buf.find("\n\n") {
+            let block = sse_buf[..pos].to_string();
+            sse_buf = sse_buf[pos + 2..].to_string();
+            let mut ev_name = "";
+            let mut ev_data = "";
+            for line in block.lines() {
+                if let Some(v) = line.strip_prefix("event:") {
+                    ev_name = v.trim();
+                } else if let Some(v) = line.strip_prefix("data:") {
+                    ev_data = v.trim();
+                }
+            }
+            if ev_name == "endpoint" && !ev_data.is_empty() {
+                break ev_data.to_string();
+            }
+        }
+    };
+
+    let post_msg = client
+        .post(format!("{base}{endpoint_path}"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_vec(&export_outside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_msg.status(), 202);
+
+    let sse_reply = loop {
+        if let Some(pos) = sse_buf.find("\n\n") {
+            let block = sse_buf[..pos].to_string();
+            sse_buf = sse_buf[pos + 2..].to_string();
+            let mut ev_name = "";
+            let mut ev_data = "";
+            for line in block.lines() {
+                if let Some(v) = line.strip_prefix("event:") {
+                    ev_name = v.trim();
+                } else if let Some(v) = line.strip_prefix("data:") {
+                    ev_data = v.trim();
+                }
+            }
+            if ev_name == "message" && !ev_data.is_empty() {
+                break ev_data.to_string();
+            }
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE message timeout")
+            .expect("SSE stream ended before message")
+            .expect("SSE chunk ok");
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+    };
+    let sse_json: Value = serde_json::from_str(&sse_reply).unwrap();
+    assert_eq!(sse_json["result"]["isError"], json!(true));
+    assert!(!canary_outside.exists());
+
+    drop(stream);
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn loopback_http_startup_compatibility_test() {
+    let tmp = TempDir::new().unwrap();
+    for host in ["127.0.0.1", "localhost"] {
+        let mut cfg = ServerConfig::for_testing(tmp.path().join(host));
+        cfg.host = host.to_string();
+        cfg.port = 0;
+        // api_key is None and allowed_dirs is empty
+        let running = start_http_server(Arc::new(McpServer::new(cfg)))
+            .await
+            .unwrap_or_else(|e| panic!("Loopback host {host} should start cleanly: {e}"));
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("http client");
+        let health = client
+            .get(format!("{}/health", running.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), 200);
+        running.shutdown().await;
+    }
+}
+
+#[test]
+fn dockerfile_hardens_allowed_dirs_and_pdfium_lib_ownership() {
+    let dockerfile_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("mcp/Dockerfile");
+    let content = fs::read_to_string(&dockerfile_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", dockerfile_path.display()));
+
+    assert!(
+        content.contains("YEJIAN_ALLOWED_DIRS=/data/pdfs"),
+        "mcp/Dockerfile must set YEJIAN_ALLOWED_DIRS=/data/pdfs by default"
+    );
+    assert!(
+        !content.contains("chown -R yejian:yejian /data /app /usr/local/lib/yejian"),
+        "mcp/Dockerfile must not chown /usr/local/lib/yejian to yejian:yejian"
+    );
+    assert!(
+        content.contains("chown root:root /usr/local/lib/yejian"),
+        "mcp/Dockerfile must keep /usr/local/lib/yejian owned by root:root"
+    );
+    assert!(
+        content.contains("chmod 0755 /usr/local/lib/yejian"),
+        "mcp/Dockerfile must set mode 0755 on /usr/local/lib/yejian"
+    );
+    assert!(
+        content.contains("chmod 0644 /usr/local/lib/yejian/libpdfium.so"),
+        "mcp/Dockerfile must set mode 0644 on libpdfium.so"
+    );
+}
