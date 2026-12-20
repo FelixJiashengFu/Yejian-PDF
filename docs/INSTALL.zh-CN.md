@@ -1,9 +1,9 @@
-# 页间 PDF 2.4 · 安装与构建
+# 页间 PDF 2.5 · 安装与构建
 
-桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。两个 ZIP 都包含 PDFium 与 MCP 命令行。 [v2.4.1 发布与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.4.1)
+桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。两个 ZIP 都包含 PDFium 与 MCP 命令行。 [v2.5.0 发布与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.5.0)
 
-- **Windows x64**。完整解压 ZIP 后双击 `yejian-pdf.exe`。请把 `pdfium.dll` 与 EXE 留在同一目录。Windows 可执行文件未签名。 [下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.1/Yejian-PDF-2.4.1-win-x64.zip)
-- **macOS Apple Silicon**。退出旧版本，将解压后的「页间 PDF.app」移入「应用程序」，再打开一次。独立的 MCP 程序位于同级 `MCP/`。应用使用临时签名，未经 Apple 公证。 [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.1/Yejian-PDF-2.4.1-mac-arm64.zip)
+- **Windows x64**。完整解压 ZIP 后双击 `yejian-pdf.exe`。请把 `pdfium.dll` 与 EXE 留在同一目录。Windows 可执行文件未签名。 [下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-win-x64.zip)
+- **macOS Apple Silicon**。退出旧版本，将解压后的「页间 PDF.app」移入「应用程序」，再打开一次。独立的 MCP 程序位于同级 `MCP/`。应用使用临时签名，未经 Apple 公证。 [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-mac-arm64.zip)
 
 ## 在访达中打开 PDF
 

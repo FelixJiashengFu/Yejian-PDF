@@ -10,7 +10,7 @@
 
 Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.1/Yejian-PDF-2.4.1-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.4.1/Yejian-PDF-2.4.1-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-mac-arm64.zip)
 
 [**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -20,7 +20,9 @@ Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网�
 
 <br>
 
-**macOS 2.4.1** · 在访达中右键点选一份或多份 PDF，选择「打开方式 → 页间 PDF」。已打开的文件会切回原标签页。[设为默认阅读器](docs/INSTALL.zh-CN.md#在访达中打开-pdf)
+**2.5.0** · 桌面端顶栏整合为三组液态玻璃胶囊并新增「界面」标签页，支持单标签页独立外观与防抖持久化；Web 与桌面端补齐按页手写撤销/重做、清空确认、渲染重试与密码弹窗（Web 笔迹改存 IndexedDB 并支持 JSON 备份）；MCP 内嵌阅读器支持 `/reader` 直开、即时预览滤镜、中英双语切换与结构化错误码，同时加固本地路径/URI 安全与无障碍体验。
+
+**macOS 2.4.1+** · 在访达中右键点选一份或多份 PDF，选择「打开方式 → 页间 PDF」。已打开的文件会切回原标签页。[设为默认阅读器](docs/INSTALL.zh-CN.md#在访达中打开-pdf)
 
 ## 2.4 · 从书页到云端
 
