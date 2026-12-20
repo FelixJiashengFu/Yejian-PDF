@@ -35,6 +35,7 @@ mod flight;
 #[allow(dead_code)]
 mod sound;
 
+mod a11y;
 mod app;
 mod platform;
 
@@ -51,7 +52,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "yejian-web",
         options,
-        Box::new(move |cc| Ok(Box::new(app::WebReaderApp::new(cc, args)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::WebReaderApp::new(
+                cc,
+                args,
+                a11y::A11yBridge::noop(),
+            )))
+        }),
     )
 }
 
@@ -69,14 +76,16 @@ fn main() {
             .expect("missing #yejian_canvas")
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .expect("#yejian_canvas is not a canvas");
+        let a11y_doc = document.clone();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     Ok(Box::new(app::WebReaderApp::new(
                         cc,
                         app::DevArgs::default(),
+                        a11y::A11yBridge::new(a11y_doc),
                     )))
                 }),
             )

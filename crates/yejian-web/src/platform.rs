@@ -162,12 +162,12 @@ pub fn sync_document_lang(lang: crate::i18n::Lang) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_document_lang(_lang: crate::i18n::Lang) {}
 
-/// Announce a polite status update to screen readers via `#yejian_live_status`.
+/// Announce a polite status update to screen readers via `#yejian_a11y_status`.
 #[cfg(target_arch = "wasm32")]
 pub fn announce_status(msg: &str) {
     let Some(el) = web_sys::window()
         .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id("yejian_live_status"))
+        .and_then(|d| d.get_element_by_id("yejian_a11y_status"))
     else {
         return;
     };

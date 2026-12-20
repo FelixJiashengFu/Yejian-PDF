@@ -145,6 +145,15 @@ pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: 
             palette.text_muted,
         );
     }
+    let label = if subtitle {
+        crate::i18n::tr("页间 PDF Reader", "Yejian PDF Reader")
+    } else {
+        crate::i18n::tr("页间", "Yejian")
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     crate::glass_ui::focus_ring(ui, &resp, rect, 8.0, palette);
     resp
 }

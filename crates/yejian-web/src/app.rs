@@ -15,6 +15,9 @@ use yejian_core::{
     render_background, resolve_paper_ink,
 };
 
+use crate::a11y::{
+    A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, PageTextSection, normalize_page_text,
+};
 use crate::flight::{
     FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
     show_focus_flight_modal,
@@ -195,12 +198,35 @@ enum DrawerTab {
     Interface,
 }
 
+impl From<DrawerTab> for A11yDrawerTab {
+    fn from(tab: DrawerTab) -> Self {
+        match tab {
+            DrawerTab::Backdrop => Self::Backdrop,
+            DrawerTab::Ink => Self::Ink,
+            DrawerTab::Interface => Self::Interface,
+        }
+    }
+}
+
+impl From<A11yDrawerTab> for DrawerTab {
+    fn from(tab: A11yDrawerTab) -> Self {
+        match tab {
+            A11yDrawerTab::Backdrop => Self::Backdrop,
+            A11yDrawerTab::Ink => Self::Ink,
+            A11yDrawerTab::Interface => Self::Interface,
+        }
+    }
+}
+
 pub struct WebReaderApp {
     settings: Settings,
     engine: PdfEngine,
     doc: Option<OpenDoc>,
     pages: HashMap<u32, PageTexture>,
+    page_texts: HashMap<u32, String>,
+    visible_pages: (u32, u32),
     inbox: Inbox,
+    a11y: A11yBridge,
     backdrop: Option<Backdrop>,
     drawer_open: bool,
     drawer_tab: DrawerTab,
@@ -216,6 +242,7 @@ pub struct WebReaderApp {
     jump_to: Option<u32>,
     toast: Option<(String, f64)>,
     loading: bool,
+    loading_status: Option<String>,
     dev: DevArgs,
     shot_requested: bool,
     frames: u64,
@@ -225,8 +252,9 @@ pub struct WebReaderApp {
 }
 
 impl WebReaderApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, dev: DevArgs) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, dev: DevArgs, a11y: A11yBridge) -> Self {
         configure_fonts_and_base_style(&cc.egui_ctx);
+        a11y.bind_context(cc.egui_ctx.clone());
         let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, "yejian-web"))
@@ -259,7 +287,10 @@ impl WebReaderApp {
             engine: PdfEngine::hayro_only(),
             doc: None,
             pages: HashMap::new(),
+            page_texts: HashMap::new(),
+            visible_pages: (1, 1),
             inbox: Inbox::default(),
+            a11y,
             backdrop: None,
             drawer_open: dev.appearance,
             drawer_tab: if dev.interface {
@@ -277,6 +308,7 @@ impl WebReaderApp {
             jump_to: None,
             toast: None,
             loading: false,
+            loading_status: None,
             dev,
             shot_requested: false,
             frames: 0,
@@ -335,6 +367,12 @@ impl WebReaderApp {
         self.toast = Some((msg, ctx.input(|i| i.time)));
     }
 
+    fn start_loading(&mut self, msg: &str) {
+        self.loading = true;
+        self.loading_status = Some(msg.to_string());
+        platform::announce_status(msg);
+    }
+
     fn open_bytes(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
         match self.engine.open_bytes(bytes, name, None) {
             Ok(doc) => {
@@ -354,7 +392,9 @@ impl WebReaderApp {
                     .unwrap_or(1);
                 let start = self.dev.page.unwrap_or(resume).clamp(1, count.max(1));
                 self.pages.clear();
+                self.page_texts.clear();
                 self.current_page = start;
+                self.visible_pages = (start, start);
                 self.jump_to = Some(start);
                 self.doc = Some(OpenDoc { doc, sizes });
                 if start > 1 && self.dev.page.is_none() {
@@ -376,6 +416,7 @@ impl WebReaderApp {
         }
         for item in self.inbox.drain() {
             self.loading = false;
+            self.loading_status = None;
             match item {
                 Ok((name, bytes)) => self.open_bytes(ctx, name, bytes),
                 Err(e) => {
@@ -684,15 +725,189 @@ impl WebReaderApp {
             self.render_page_texture(ui.ctx(), page, px);
             ui.ctx().request_repaint();
         }
-        // Free textures far from the screen.
+        // Free textures far from the screen and lazily extract text for visible/adjacent pages.
         if visible.0 != u32::MAX {
-            let lo = visible.0.saturating_sub(KEEP_AROUND);
-            let hi = visible.1 + KEEP_AROUND;
+            self.visible_pages = visible;
+            let lo = visible.0.saturating_sub(KEEP_AROUND).max(1);
+            let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+            let hi = (visible.1 + KEEP_AROUND).min(total);
             self.pages.retain(|p, _| *p >= lo && *p <= hi);
+            self.page_texts.retain(|p, _| *p >= lo && *p <= hi);
+            self.extract_next_page_text(ui.ctx(), visible, lo..=hi, center_page);
         }
         if !settled {
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Extract text for at most one uncached visible/adjacent page per frame so scrolling stays smooth.
+    fn extract_next_page_text(
+        &mut self,
+        ctx: &egui::Context,
+        visible: (u32, u32),
+        window: std::ops::RangeInclusive<u32>,
+        center_page: u32,
+    ) {
+        let Some(doc) = &self.doc else { return };
+        let candidate = window
+            .filter(|p| !self.page_texts.contains_key(p))
+            .min_by_key(|&p| {
+                let in_view = p >= visible.0 && p <= visible.1;
+                (if in_view { 0u8 } else { 1u8 }, p.abs_diff(center_page))
+            });
+        if let Some(page) = candidate {
+            let text = doc
+                .doc
+                .extract_page_text(page)
+                .map(|data| normalize_page_text(&data.text))
+                .unwrap_or_default();
+            self.page_texts.insert(page, text);
+            if page >= visible.0 && page <= visible.1 {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn handle_a11y_actions(&mut self, ctx: &egui::Context) {
+        let actions = self.a11y.drain_actions();
+        if actions.is_empty() {
+            return;
+        }
+        let centre = ctx.content_rect().size() * 0.5;
+        let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+        for action in actions {
+            match action {
+                A11yAction::ToggleBrandCollapsed => {
+                    self.settings.brand_collapsed = !self.settings.brand_collapsed;
+                }
+                A11yAction::OpenPdf => {
+                    self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
+                    platform::pick_pdf(&self.inbox, ctx);
+                }
+                A11yAction::OpenSample => {
+                    self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
+                    platform::fetch_sample(&self.inbox, ctx);
+                }
+                A11yAction::ToggleFlight => {
+                    self.focus_flight.open = !self.focus_flight.open;
+                }
+                A11yAction::OpenFlightBoarding => {
+                    self.focus_flight.open_boarding();
+                }
+                A11yAction::ToggleDrawer => {
+                    self.drawer_open = !self.drawer_open;
+                }
+                A11yAction::CloseDrawer => {
+                    self.drawer_open = false;
+                }
+                A11yAction::SelectDrawerTab(tab) => {
+                    self.drawer_tab = tab.into();
+                    self.drawer_open = true;
+                }
+                A11yAction::SelectBackground(id) => {
+                    self.settings.background = id;
+                }
+                A11yAction::SelectInk(id) => {
+                    self.settings.ink = id;
+                    self.pages.retain(|_, t| t.ink == self.settings.ink);
+                }
+                A11yAction::SelectLang(lang) => {
+                    self.settings.lang = lang.id().into();
+                    crate::i18n::set_lang(lang);
+                    platform::sync_document_lang(lang);
+                }
+                A11yAction::SetUiScalePercent(pct) => {
+                    self.settings.ui_scale = clamp_ui_scale(pct as f32 / 100.0);
+                    ctx.set_zoom_factor(self.settings.ui_scale);
+                }
+                A11yAction::SetScriptSubtitle(v) => {
+                    self.settings.script_subtitle = v;
+                }
+                A11yAction::SetPencilWrites(v) => {
+                    self.settings.pencil_writes = v;
+                }
+                A11yAction::PrevPage => {
+                    if self.current_page > 1 {
+                        self.jump_to = Some(self.current_page - 1);
+                    }
+                }
+                A11yAction::NextPage => {
+                    if self.current_page < total {
+                        self.jump_to = Some(self.current_page + 1);
+                    }
+                }
+                A11yAction::ToggleInk => {
+                    if self.doc.is_some() {
+                        self.ink.toggle(false);
+                    }
+                }
+                A11yAction::ZoomOut => {
+                    self.zoom_by(ctx, 1.0 / 1.2, centre);
+                }
+                A11yAction::ZoomIn => {
+                    self.zoom_by(ctx, 1.2, centre);
+                }
+                A11yAction::ZoomFit => {
+                    self.zoom_by(ctx, 1.0 / self.zoom, centre);
+                }
+                A11yAction::SetZoomPercent(pct) => {
+                    let target = (pct as f32 / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
+                    self.zoom_by(ctx, target / self.zoom, centre);
+                }
+            }
+        }
+    }
+
+    fn sync_a11y(&mut self) {
+        let lang = self.lang();
+        let (has_doc, doc_name, page_count) = match &self.doc {
+            Some(d) => (true, d.doc.file_name().to_string(), d.doc.page_count()),
+            None => (false, String::new(), 0),
+        };
+        let visible_pages = if has_doc && page_count > 0 {
+            let lo = self.visible_pages.0.clamp(1, page_count);
+            let hi = self.visible_pages.1.clamp(lo, page_count);
+            (lo..=hi)
+                .map(|page| PageTextSection {
+                    page,
+                    text: self.page_texts.get(&page).cloned().unwrap_or_default(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let status_announcement = if let Some((msg, _)) = &self.toast {
+            msg.clone()
+        } else if self.loading {
+            self.loading_status
+                .clone()
+                .unwrap_or_else(|| tr("正在载入 PDF…", "Loading PDF…").to_string())
+        } else {
+            String::new()
+        };
+        let snapshot = A11ySnapshot {
+            lang,
+            brand_collapsed: self.settings.brand_collapsed,
+            has_doc,
+            doc_name,
+            page_count,
+            current_page: self.current_page,
+            zoom_percent: (self.zoom * 100.0).round() as u32,
+            ink_active: self.ink.active(),
+            drawer_open: self.drawer_open,
+            drawer_tab: self.drawer_tab.into(),
+            background_id: self.settings.background.clone(),
+            ink_id: self.settings.ink.clone(),
+            ui_scale_percent: (self.settings.ui_scale * 100.0).round() as u32,
+            script_subtitle: self.settings.script_subtitle,
+            pencil_writes: self.settings.pencil_writes,
+            flight_open: self.focus_flight.open,
+            flight_flying: self.focus_flight.is_flying(),
+            loading: self.loading,
+            status_announcement,
+            visible_pages,
+        };
+        self.a11y.sync(&snapshot);
     }
 
     // --------------------------------------------------------------- top bar
@@ -718,6 +933,17 @@ impl WebReaderApp {
                 } else {
                     tr("收起品牌条", "Fold the brand bar")
                 };
+                seal_resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        !self.settings.brand_collapsed,
+                        tip,
+                    )
+                });
+                if seal_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 let mut toggled = seal_resp.on_hover_text(tip).clicked();
                 if self.settings.brand_collapsed || ui.ctx().content_rect().width() < 370.0 {
                     ui.add_space(3.0);
@@ -806,8 +1032,7 @@ impl WebReaderApp {
                     )
                     .clicked()
                     {
-                        self.loading = true;
-                        platform::announce_status(tr("正在打开 PDF…", "Opening PDF…"));
+                        self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                         platform::pick_pdf(&self.inbox, ui.ctx());
                     }
                 });
@@ -900,13 +1125,11 @@ impl WebReaderApp {
                     use crate::style::art::{StartAction, frontispiece};
                     match frontispiece(ui, width, palette) {
                         Some(StartAction::Open) => {
-                            self.loading = true;
-                            platform::announce_status(tr("正在打开 PDF…", "Opening PDF…"));
+                            self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                             platform::pick_pdf(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Sample) => {
-                            self.loading = true;
-                            platform::announce_status(tr("正在载入示例 PDF…", "Loading sample PDF…"));
+                            self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Flight) => self.focus_flight.open_boarding(),
@@ -1243,6 +1466,7 @@ impl eframe::App for WebReaderApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.handle_a11y_actions(&ctx);
         self.handle_incoming(&ctx);
         let previous_page = self.current_page;
         let palette = self.palette();
@@ -1362,7 +1586,7 @@ impl eframe::App for WebReaderApp {
             }
         } else if !typing && !self.focus_flight.open {
             if k_open {
-                self.loading = true;
+                self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                 platform::pick_pdf(&self.inbox, &ctx);
             }
             if k_g {
@@ -1399,6 +1623,7 @@ impl eframe::App for WebReaderApp {
             let key = d.doc.doc_key().to_string();
             self.settings.last_pages.insert(key, self.current_page);
         }
+        self.sync_a11y();
 
         #[cfg(not(target_arch = "wasm32"))]
         self.maybe_screenshot(&ctx);
@@ -1455,6 +1680,12 @@ fn swatch_frame(
         ui.scope_id().with(("swatch", caption)),
         Sense::click(),
     );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, caption)
+    });
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let ring = if selected {
         Stroke::new(2.5, palette.accent)
     } else if resp.hovered() {
@@ -1479,9 +1710,6 @@ fn swatch_frame(
         let dot = Rect::from_center_size(rect.right_top() + vec2(-9.0, 9.0), Vec2::splat(12.0));
         ui.painter()
             .circle_filled(dot.center(), 6.0, palette.accent);
-    }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     glass_ui::focus_ring(ui, &resp, rect, 10.0, palette);
     resp.clicked()
