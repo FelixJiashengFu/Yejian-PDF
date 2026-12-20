@@ -1404,6 +1404,7 @@ fn fill_circle_aa(img: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: [u8
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_line_aa(
     img: &mut RgbaImage,
     x0: f32,
@@ -1902,6 +1903,7 @@ pub fn render_custom_background(
 // ============================================================================
 
 /// Draw a soft rectangular drop shadow into `scene` for a page placed at `(px, py, pw, ph)`.
+#[allow(clippy::too_many_arguments)]
 fn draw_soft_shadow(
     scene: &mut RgbaImage,
     px: u32,

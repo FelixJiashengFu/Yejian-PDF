@@ -742,8 +742,10 @@ fn read_info_str(dict: &Dictionary, key: &[u8]) -> Option<String> {
         Object::String(bytes, _) => {
             if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
                 let u16s: Vec<u16> = bytes[2..]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
                     .collect();
                 let s = String::from_utf16_lossy(&u16s).trim().to_string();
                 (!s.is_empty()).then_some(s)
