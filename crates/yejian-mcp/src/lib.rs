@@ -17,5 +17,8 @@ pub mod transport_stdio;
 
 pub use config::{HttpSessionMode, ServerConfig, TransportMode};
 pub use protocol::McpServer;
-pub use transport_http::{HttpAppState, RunningHttpServer, build_router, start_http_server};
+pub use transport_http::{
+    HttpAppState, RunningHttpServer, build_router, is_loopback_host, start_http_server,
+    validate_http_bind_security,
+};
 pub use transport_stdio::{run_stdio_server, run_stdio_with_streams};

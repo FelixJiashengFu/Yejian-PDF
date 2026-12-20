@@ -66,16 +66,16 @@ impl YejianPalette {
                 card_hover: u(255, 255, 255, 26),
                 card_active: u(255, 255, 255, 38),
                 input_bg: u(0, 0, 0, 70),
-                border_subtle: u(255, 255, 255, 24),
+                border_subtle: u(245, 245, 247, 132),
                 border_strong: u(245, 245, 247, 150),
                 divider: u(255, 255, 255, 20),
                 text_primary: Color32::from_rgb(245, 245, 247),
                 text_secondary: Color32::from_rgb(191, 205, 208),
-                text_muted: Color32::from_rgb(162, 180, 184),
+                text_muted: Color32::from_rgb(176, 194, 198),
                 accent_warm: Color32::from_rgb(232, 184, 112),
                 accent: Color32::from_rgb(110, 218, 199),
                 accent_fg: Color32::from_rgb(8, 44, 45),
-                track: Color32::from_rgb(62, 76, 81),
+                track: Color32::from_rgb(138, 156, 162),
                 page_shadow: u(0, 0, 0, 120),
                 search_fill: u(235, 180, 48, 86),
                 search_active_fill: u(246, 152, 42, 130),
@@ -84,8 +84,8 @@ impl YejianPalette {
                 ruler_dim: u(4, 6, 10, 72),
                 ruler_line: u(110, 218, 199, 140),
                 badge_bg: u(255, 255, 255, 22),
-                danger: Color32::from_rgb(255, 108, 98),
-                success: Color32::from_rgb(98, 210, 146),
+                danger: Color32::from_rgb(255, 156, 148),
+                success: Color32::from_rgb(112, 220, 158),
             }
         } else {
             Self {
@@ -95,16 +95,16 @@ impl YejianPalette {
                 card_hover: u(255, 255, 255, 170),
                 card_active: u(255, 255, 255, 225),
                 input_bg: u(255, 255, 255, 150),
-                border_subtle: u(0, 0, 0, 20),
+                border_subtle: u(26, 44, 46, 140),
                 border_strong: u(26, 44, 46, 150),
                 divider: u(0, 0, 0, 18),
                 text_primary: Color32::from_rgb(26, 44, 46),
                 text_secondary: Color32::from_rgb(65, 84, 88),
-                text_muted: Color32::from_rgb(87, 105, 109),
+                text_muted: Color32::from_rgb(72, 90, 94),
                 accent_warm: Color32::from_rgb(148, 87, 24),
                 accent: Color32::from_rgb(14, 102, 97),
                 accent_fg: Color32::from_rgb(255, 250, 246),
-                track: Color32::from_rgb(193, 207, 205),
+                track: Color32::from_rgb(104, 122, 120),
                 page_shadow: u(12, 36, 36, 44),
                 search_fill: u(244, 190, 48, 96),
                 search_active_fill: u(238, 138, 32, 135),
@@ -113,8 +113,8 @@ impl YejianPalette {
                 ruler_dim: u(26, 22, 18, 46),
                 ruler_line: u(14, 102, 97, 140),
                 badge_bg: u(0, 0, 0, 14),
-                danger: Color32::from_rgb(214, 52, 48),
-                success: Color32::from_rgb(40, 150, 92),
+                danger: Color32::from_rgb(176, 36, 32),
+                success: Color32::from_rgb(20, 110, 64),
             }
         }
     }
@@ -122,6 +122,16 @@ impl YejianPalette {
     /// Glass of the given kind in this palette's polarity.
     pub fn glass(&self, surface: Surface) -> Glass {
         Glass::new(surface, self.is_dark)
+    }
+
+    /// Widget rim stroke color used in `apply_palette_to_context` (WCAG 1.4.11 >= 3:1).
+    pub fn widget_rim(&self) -> Color32 {
+        let u = Color32::from_rgba_unmultiplied;
+        if self.is_dark {
+            u(245, 245, 247, 138)
+        } else {
+            u(26, 44, 46, 144)
+        }
     }
 }
 
@@ -238,11 +248,7 @@ pub fn apply_palette_to_context(ctx: &egui::Context, p: &YejianPalette) {
     } else {
         u(251, 251, 248, 248)
     };
-    let rim = if p.is_dark {
-        u(255, 255, 255, 30)
-    } else {
-        u(0, 0, 0, 22)
-    };
+    let rim = p.widget_rim();
 
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.window_fill = popup_fill;
@@ -351,4 +357,172 @@ pub fn floating_glass<R>(
         pad,
         add,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn srgb_channel_to_linear(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// WCAG 2.2 relative luminance for an opaque sRGB color.
+    fn relative_luminance(c: Color32) -> f64 {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        0.2126 * srgb_channel_to_linear(r)
+            + 0.7152 * srgb_channel_to_linear(g)
+            + 0.0722 * srgb_channel_to_linear(b)
+    }
+
+    /// Alpha-composite `fg` over opaque `bg` in sRGB space.
+    fn composite_over(fg: Color32, bg: Color32) -> Color32 {
+        let [fr, fg_c, fb, fa] = fg.to_srgba_unmultiplied();
+        let [br, bg_c, bb, _] = bg.to_srgba_unmultiplied();
+        let a = f64::from(fa) / 255.0;
+        let mix = |f: u8, b: u8| (f64::from(f) * a + f64::from(b) * (1.0 - a)).round() as u8;
+        Color32::from_rgb(mix(fr, br), mix(fg_c, bg_c), mix(fb, bb))
+    }
+
+    /// WCAG 2.2 contrast ratio between `fg` (composited over `bg` if translucent) and `bg`.
+    fn contrast_ratio(fg: Color32, bg: Color32) -> f64 {
+        let l1 = relative_luminance(composite_over(fg, bg));
+        let l2 = relative_luminance(bg);
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn light_surfaces() -> Vec<(&'static str, Color32)> {
+        let sea_salt_bot = Color32::from_rgb(201, 224, 234);
+        let panel_edge = Color32::from_rgb(231, 238, 235);
+        let frosted_over_sea_salt = composite_over(
+            Color32::from_rgba_unmultiplied(
+                panel_edge.r(),
+                panel_edge.g(),
+                panel_edge.b(),
+                (0.74 * 255.0_f64).round() as u8,
+            ),
+            sea_salt_bot,
+        );
+        vec![
+            ("Surface::Lens (white)", Color32::from_rgb(255, 255, 255)),
+            ("Surface::Panel center", Color32::from_rgb(253, 252, 247)),
+            ("Surface::Panel edge", panel_edge),
+            ("Sea Salt top", Color32::from_rgb(244, 250, 252)),
+            ("Sea Salt mid", Color32::from_rgb(221, 236, 242)),
+            ("Sea Salt bottom", sea_salt_bot),
+            ("Frosted glass over Sea Salt", frosted_over_sea_salt),
+        ]
+    }
+
+    fn dark_surfaces() -> Vec<(&'static str, Color32)> {
+        let panel_center = Color32::from_rgb(32, 46, 52);
+        let lens_over_panel = composite_over(
+            Color32::from_rgba_unmultiplied(80, 105, 111, (0.46 * 255.0_f64).round() as u8),
+            panel_center,
+        );
+        vec![
+            ("Surface::Panel edge", Color32::from_rgb(16, 29, 36)),
+            ("pill_bg / popup_fill", Color32::from_rgb(24, 38, 43)),
+            ("Surface::Panel center", panel_center),
+            ("Surface::Lens over Panel", lens_over_panel),
+        ]
+    }
+
+    #[test]
+    fn light_palette_meets_wcag_aa_contrast() {
+        let p = YejianPalette::for_polarity(false);
+        let surfaces = light_surfaces();
+
+        let text_tokens = [
+            ("text_primary", p.text_primary),
+            ("text_secondary", p.text_secondary),
+            ("text_muted", p.text_muted),
+            ("accent", p.accent),
+            ("danger", p.danger),
+            ("success", p.success),
+        ];
+        for (name, color) in text_tokens {
+            for (surface_name, bg) in &surfaces {
+                let ratio = contrast_ratio(color, *bg);
+                assert!(
+                    ratio >= 4.5,
+                    "light {name} on {surface_name} contrast {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
+
+        let non_text_tokens = [
+            ("track", p.track),
+            ("border_subtle", p.border_subtle),
+            ("border_strong", p.border_strong),
+            ("widget_rim", p.widget_rim()),
+        ];
+        for (name, color) in non_text_tokens {
+            for (surface_name, bg) in &surfaces {
+                let ratio = contrast_ratio(color, *bg);
+                assert!(
+                    ratio >= 3.0,
+                    "light {name} on {surface_name} contrast {ratio:.2}:1 < 3.0:1"
+                );
+            }
+        }
+
+        let accent_btn_ratio = contrast_ratio(p.accent_fg, p.accent);
+        assert!(
+            accent_btn_ratio >= 4.5,
+            "light accent_fg on accent contrast {accent_btn_ratio:.2}:1 < 4.5:1"
+        );
+    }
+
+    #[test]
+    fn dark_palette_meets_wcag_aa_contrast() {
+        let p = YejianPalette::for_polarity(true);
+        let surfaces = dark_surfaces();
+
+        let text_tokens = [
+            ("text_primary", p.text_primary),
+            ("text_secondary", p.text_secondary),
+            ("text_muted", p.text_muted),
+            ("accent", p.accent),
+            ("danger", p.danger),
+            ("success", p.success),
+        ];
+        for (name, color) in text_tokens {
+            for (surface_name, bg) in &surfaces {
+                let ratio = contrast_ratio(color, *bg);
+                assert!(
+                    ratio >= 4.5,
+                    "dark {name} on {surface_name} contrast {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
+
+        let non_text_tokens = [
+            ("track", p.track),
+            ("border_subtle", p.border_subtle),
+            ("border_strong", p.border_strong),
+            ("widget_rim", p.widget_rim()),
+        ];
+        for (name, color) in non_text_tokens {
+            for (surface_name, bg) in &surfaces {
+                let ratio = contrast_ratio(color, *bg);
+                assert!(
+                    ratio >= 3.0,
+                    "dark {name} on {surface_name} contrast {ratio:.2}:1 < 3.0:1"
+                );
+            }
+        }
+
+        let accent_btn_ratio = contrast_ratio(p.accent_fg, p.accent);
+        assert!(
+            accent_btn_ratio >= 4.5,
+            "dark accent_fg on accent contrast {accent_btn_ratio:.2}:1 < 4.5:1"
+        );
+    }
 }

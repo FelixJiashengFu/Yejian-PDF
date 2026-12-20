@@ -97,6 +97,8 @@ YEJIAN_MCP_API_KEY=your-secret docker compose up -d --build
 
 Compose 默认将端口映射到本机环回地址，需提供 API key。本地 PDF 放在 `mcp/pdfs/`，容器内路径为 `/data/pdfs/`。`server.json` 保存 Registry 元数据，镜像和远程 URL 可在正式分发时填写。
 
+启用 `INSTALL_PDFIUM=true` 构建镜像时，`mcp/Dockerfile` 会使用内置的 SHA-256 校验值（`PDFIUM_SHA256_AMD64` / `PDFIUM_SHA256_ARM64`）验证默认版本 `PDFIUM_RELEASE=chromium/8193` 的归档后再解压 `libpdfium.so`。若通过 `--build-arg PDFIUM_RELEASE=...` 覆盖 PDFium 版本，必须同时传入对应架构的 `PDFIUM_SHA256_AMD64` 或 `PDFIUM_SHA256_ARM64` 构建参数，否则校验会中止构建。
+
 ---
 
 ## 安全与环境变量

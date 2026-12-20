@@ -1144,6 +1144,9 @@ pub struct ReadingStatsStore {
     file_path: PathBuf,
 }
 
+/// Maximum number of unique visited page numbers persisted per book in `reading-stats.json`.
+pub const MAX_TRACKED_VISITED_PAGES: usize = 10_000;
+
 impl ReadingStatsStore {
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         Self {
@@ -1177,16 +1180,20 @@ impl ReadingStatsStore {
         let _lock = lock_store(&self.file_path)?;
         let mut state = self.load_file();
 
-        let mut visited: BTreeSet<u32> = input
-            .visited_pages
-            .into_iter()
-            .filter(|&p| p >= 1)
-            .collect();
+        let mut visited: BTreeSet<u32> = BTreeSet::new();
         if input.start_page >= 1 {
             visited.insert(input.start_page);
         }
         if input.end_page >= 1 {
             visited.insert(input.end_page);
+        }
+        for p in input.visited_pages {
+            if p >= 1 {
+                if visited.len() >= MAX_TRACKED_VISITED_PAGES {
+                    break;
+                }
+                visited.insert(p);
+            }
         }
         let pages_read = visited.len() as u32;
 
@@ -1222,8 +1229,18 @@ impl ReadingStatsStore {
         if input.total_pages > 0 {
             book.total_pages = input.total_pages;
         }
-        let mut merged_pages: BTreeSet<u32> = book.pages_visited.iter().copied().collect();
-        merged_pages.extend(visited);
+        let mut merged_pages: BTreeSet<u32> = book
+            .pages_visited
+            .iter()
+            .copied()
+            .take(MAX_TRACKED_VISITED_PAGES)
+            .collect();
+        for p in visited {
+            if merged_pages.len() >= MAX_TRACKED_VISITED_PAGES {
+                break;
+            }
+            merged_pages.insert(p);
+        }
         book.pages_visited = merged_pages.into_iter().collect();
         book.total_duration_secs = book.total_duration_secs.saturating_add(input.duration_secs);
         book.session_count = book.session_count.saturating_add(1);

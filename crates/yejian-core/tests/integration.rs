@@ -224,6 +224,409 @@ fn theme_smart_image_preservation_and_clarity_controls() {
 }
 
 #[test]
+fn theme_optimized_matches_scalar_reference_exact_rgba() {
+    fn srgb_to_lin(v: f32) -> f32 {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn lin_to_srgb(v: f32) -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    fn ref_feathered_mask(w: u32, h: u32, image_rects: &[PixelRect]) -> Vec<u8> {
+        let len = (w as usize) * (h as usize);
+        let mut mask = vec![0u8; len];
+        if image_rects.is_empty() || w == 0 || h == 0 {
+            return mask;
+        }
+        for r in image_rects {
+            let x0 = r.x0.min(w);
+            let x1 = r.x1.min(w);
+            let y0 = r.y0.min(h);
+            let y1 = r.y1.min(h);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            for y in y0..y1 {
+                let row = (y as usize) * (w as usize);
+                mask[row + x0 as usize..row + x1 as usize].fill(255);
+            }
+        }
+        let radius = 2i32;
+        let denom = (2 * radius + 1) as u32;
+        let w_i = w as i32;
+        let h_i = h as i32;
+        let mut tmp = vec![0u8; len];
+        for y in 0..h_i {
+            let row = (y as usize) * (w as usize);
+            let mut acc: u32 = 0;
+            for dx in -radius..=radius {
+                let sx = dx.clamp(0, w_i - 1) as usize;
+                acc += u32::from(mask[row + sx]);
+            }
+            for x in 0..w_i {
+                tmp[row + x as usize] = (acc / denom) as u8;
+                let add_x = (x + radius + 1).clamp(0, w_i - 1) as usize;
+                let rem_x = (x - radius).clamp(0, w_i - 1) as usize;
+                acc = acc + u32::from(mask[row + add_x]) - u32::from(mask[row + rem_x]);
+            }
+        }
+        for x in 0..w_i {
+            let xu = x as usize;
+            let mut acc: u32 = 0;
+            for dy in -radius..=radius {
+                let sy = dy.clamp(0, h_i - 1) as usize;
+                acc += u32::from(tmp[sy * (w as usize) + xu]);
+            }
+            for y in 0..h_i {
+                mask[(y as usize) * (w as usize) + xu] = (acc / denom) as u8;
+                let add_y = (y + radius + 1).clamp(0, h_i - 1) as usize;
+                let rem_y = (y - radius).clamp(0, h_i - 1) as usize;
+                acc = acc + u32::from(tmp[add_y * (w as usize) + xu])
+                    - u32::from(tmp[rem_y * (w as usize) + xu]);
+            }
+        }
+        mask
+    }
+
+    fn ref_apply_theme(
+        src: &RgbaImage,
+        options: &ThemeRenderOptions,
+        image_rects: &[PixelRect],
+    ) -> RgbaImage {
+        let opts = options.clamped();
+        let w = src.width();
+        let h = src.height();
+        if w == 0 || h == 0 {
+            return src.clone();
+        }
+        let mut s2l = [0.0f32; 256];
+        for (i, slot) in s2l.iter_mut().enumerate() {
+            *slot = srgb_to_lin(i as f32 / 255.0);
+        }
+        let mut l2s = [0u8; 4096];
+        for (i, slot) in l2s.iter_mut().enumerate() {
+            *slot = (lin_to_srgb(i as f32 / 4095.0) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        let needs_tone = (opts.contrast - 1.0).abs() > 1e-4 || (opts.gamma - 1.0).abs() > 1e-4;
+        let mut tone_lut = [0u8; 256];
+        for (i, slot) in tone_lut.iter_mut().enumerate() {
+            let x = (i as f32 / 255.0).powf(opts.gamma);
+            let y = ((x - 0.5) * opts.contrast + 0.5).clamp(0.0, 1.0);
+            *slot = (y * 255.0).round() as u8;
+        }
+        let paper = opts.paper_ink.paper.rgb.as_array();
+        let ink = opts.paper_ink.ink.rgb.as_array();
+        let paper_lin = [
+            s2l[paper[0] as usize],
+            s2l[paper[1] as usize],
+            s2l[paper[2] as usize],
+        ];
+        let ink_lin = [
+            s2l[ink[0] as usize],
+            s2l[ink[1] as usize],
+            s2l[ink[2] as usize],
+        ];
+        let paper_l = 0.2126 * paper_lin[0] + 0.7152 * paper_lin[1] + 0.0722 * paper_lin[2];
+        let is_dark = paper_l < 0.22 || opts.paper_ink.polarity == Polarity::Dark;
+        let use_mask = opts.preserve_images
+            && opts.paper_ink.mode != PaperInkMode::Original
+            && !image_rects.is_empty();
+        let img_mask = if use_mask {
+            ref_feathered_mask(w, h, image_rects)
+        } else {
+            Vec::new()
+        };
+
+        if opts.paper_ink.mode == PaperInkMode::Original && !needs_tone {
+            return src.clone();
+        }
+        let mut out = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let p = src.get_pixel(x, y);
+                let a = p[3];
+                if a == 0 {
+                    out.put_pixel(x, y, *p);
+                    continue;
+                }
+                let (orig_r, orig_g, orig_b) = (p[0], p[1], p[2]);
+                let r_u8 = if needs_tone {
+                    tone_lut[orig_r as usize]
+                } else {
+                    orig_r
+                };
+                let g_u8 = if needs_tone {
+                    tone_lut[orig_g as usize]
+                } else {
+                    orig_g
+                };
+                let b_u8 = if needs_tone {
+                    tone_lut[orig_b as usize]
+                } else {
+                    orig_b
+                };
+
+                if opts.paper_ink.mode == PaperInkMode::Original {
+                    out.put_pixel(x, y, Rgba([r_u8, g_u8, b_u8, a]));
+                    continue;
+                }
+
+                let (tr, tg, tb) = match opts.paper_ink.mode {
+                    PaperInkMode::Original => (r_u8, g_u8, b_u8),
+                    PaperInkMode::NightColor => {
+                        let (hh, ss, ll) = theme::rgb_to_hsl(r_u8, g_u8, b_u8);
+                        let target_l = 0.085 + (1.0 - ll) * 0.82;
+                        let target_s = (ss * 0.88).min(1.0);
+                        let [nr, ng, nb] = theme::hsl_to_rgb(hh, target_s, target_l);
+                        (nr, ng, nb)
+                    }
+                    PaperInkMode::Duotone => {
+                        let t = if is_dark {
+                            let lum_srgb = (0.2126 * f32::from(r_u8)
+                                + 0.7152 * f32::from(g_u8)
+                                + 0.0722 * f32::from(b_u8))
+                                / 255.0;
+                            let inv_idx =
+                                ((1.0 - lum_srgb).clamp(0.0, 1.0) * 255.0).round() as usize;
+                            s2l[inv_idx.min(255)]
+                        } else {
+                            let lum_lin = 0.2126 * s2l[r_u8 as usize]
+                                + 0.7152 * s2l[g_u8 as usize]
+                                + 0.0722 * s2l[b_u8 as usize];
+                            (1.0 - lum_lin).clamp(0.0, 1.0)
+                        };
+                        let lr = (paper_lin[0] + (ink_lin[0] - paper_lin[0]) * t).clamp(0.0, 1.0);
+                        let lg = (paper_lin[1] + (ink_lin[1] - paper_lin[1]) * t).clamp(0.0, 1.0);
+                        let lb = (paper_lin[2] + (ink_lin[2] - paper_lin[2]) * t).clamp(0.0, 1.0);
+                        let base_r = l2s[((lr * 4095.0).round() as usize).min(4095)];
+                        let base_g = l2s[((lg * 4095.0).round() as usize).min(4095)];
+                        let base_b = l2s[((lb * 4095.0).round() as usize).min(4095)];
+                        if opts.preserve_images {
+                            let max_c = r_u8.max(g_u8).max(b_u8);
+                            let min_c = r_u8.min(g_u8).min(b_u8);
+                            let chroma = max_c - min_c;
+                            if chroma < 16 {
+                                (base_r, base_g, base_b)
+                            } else {
+                                let rf = f32::from(r_u8) / 255.0;
+                                let gf = f32::from(g_u8) / 255.0;
+                                let bf = f32::from(b_u8) / 255.0;
+                                let lum_srgb = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+                                let sat_weight =
+                                    ((f32::from(chroma) - 16.0) / 46.0).clamp(0.0, 1.0);
+                                let target_lum = if is_dark {
+                                    (0.20 + (1.0 - lum_srgb) * 0.72).clamp(0.22, 0.92)
+                                } else {
+                                    lum_srgb
+                                };
+                                let dl = target_lum - lum_srgb;
+                                let cr = (rf + dl).clamp(0.0, 1.0) * 255.0;
+                                let cg = (gf + dl).clamp(0.0, 1.0) * 255.0;
+                                let cb = (bf + dl).clamp(0.0, 1.0) * 255.0;
+                                (
+                                    (f32::from(base_r) * (1.0 - sat_weight) + cr * sat_weight)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8,
+                                    (f32::from(base_g) * (1.0 - sat_weight) + cg * sat_weight)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8,
+                                    (f32::from(base_b) * (1.0 - sat_weight) + cb * sat_weight)
+                                        .round()
+                                        .clamp(0.0, 255.0)
+                                        as u8,
+                                )
+                            }
+                        } else {
+                            (base_r, base_g, base_b)
+                        }
+                    }
+                };
+
+                let img_w_u8 = if use_mask {
+                    img_mask[(y as usize) * (w as usize) + (x as usize)]
+                } else {
+                    0
+                };
+                let (or, og, ob) = if img_w_u8 == 0 {
+                    (tr, tg, tb)
+                } else {
+                    let (ir, ig, ib) = if is_dark {
+                        let dr = ((u16::from(orig_r) * 230) >> 8) as u8;
+                        let dg = ((u16::from(orig_g) * 230) >> 8) as u8;
+                        let db = ((u16::from(orig_b) * 230) >> 8) as u8;
+                        if opts.smart_diagram_adaptive {
+                            let max_c = orig_r.max(orig_g).max(orig_b);
+                            let min_c = orig_r.min(orig_g).min(orig_b);
+                            if min_c > 234 && (max_c - min_c) < 14 {
+                                (tr, tg, tb)
+                            } else {
+                                (dr, dg, db)
+                            }
+                        } else {
+                            (dr, dg, db)
+                        }
+                    } else {
+                        let hr = ((u32::from(orig_r) * (192 + (u32::from(paper[0]) >> 2))) >> 8)
+                            .min(255) as u8;
+                        let hg = ((u32::from(orig_g) * (192 + (u32::from(paper[1]) >> 2))) >> 8)
+                            .min(255) as u8;
+                        let hb = ((u32::from(orig_b) * (192 + (u32::from(paper[2]) >> 2))) >> 8)
+                            .min(255) as u8;
+                        (hr, hg, hb)
+                    };
+                    if img_w_u8 == 255 {
+                        (ir, ig, ib)
+                    } else {
+                        let fw = u16::from(img_w_u8);
+                        let inv = 255 - fw;
+                        (
+                            ((u16::from(tr) * inv + u16::from(ir) * fw) / 255) as u8,
+                            ((u16::from(tg) * inv + u16::from(ig) * fw) / 255) as u8,
+                            ((u16::from(tb) * inv + u16::from(ib) * fw) / 255) as u8,
+                        )
+                    }
+                };
+                out.put_pixel(x, y, Rgba([or, og, ob, a]));
+            }
+        }
+        out
+    }
+
+    // Build a 64x64 test image covering all 256 grayscale values, low/high chroma,
+    // near-white diagram margins, semi-transparent, and alpha == 0 pixels.
+    let mut img = RgbaImage::new(64, 64);
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let idx = (y * 64 + x) as usize;
+            let px = if idx < 256 {
+                let v = idx as u8;
+                Rgba([v, v, v, 255])
+            } else if idx.is_multiple_of(17) {
+                // Transparent pixel with non-zero RGB payload
+                Rgba([(x * 3) as u8, (y * 5) as u8, 123, 0])
+            } else if idx.is_multiple_of(13) {
+                // Near-white low-chroma pixel for smart_diagram_adaptive
+                let base = 236 + (idx % 18) as u8;
+                Rgba([base, base.saturating_sub(4), base.saturating_sub(8), 255])
+            } else if idx.is_multiple_of(11) {
+                // Low-chroma pixel (chroma < 16)
+                let base = ((x * 4) % 240) as u8;
+                Rgba([base, base.saturating_add(5), base.saturating_add(10), 200])
+            } else {
+                // Diverse chromatic pixels
+                let r = ((x * 7 + y * 3) & 255) as u8;
+                let g = ((x * 13 + y * 11 + 40) & 255) as u8;
+                let b = ((x * 5 + y * 17 + 90) & 255) as u8;
+                Rgba([r, g, b, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+
+    let rect_sets: Vec<Vec<PixelRect>> = vec![
+        vec![],
+        // Out-of-bounds and degenerate rects
+        vec![
+            PixelRect::new(100, 100, 120, 120),
+            PixelRect::new(10, 10, 10, 20),
+            PixelRect::new(20, 10, 10, 20),
+        ],
+        // Border-touching and overlapping interior rects
+        vec![
+            PixelRect::new(0, 0, 12, 10),
+            PixelRect::new(54, 56, 64, 64),
+            PixelRect::new(18, 18, 42, 46),
+            PixelRect::new(36, 30, 50, 52),
+        ],
+    ];
+
+    let theme_ids = ["original", "night_color", "black_gold", "eye_care"];
+    let tone_pairs = [(1.0f32, 1.0f32), (1.25f32, 0.85f32)];
+
+    for theme_id in theme_ids {
+        let paper_ink = resolve_paper_ink(Some(theme_id), None, None).unwrap();
+        for &(contrast, gamma) in &tone_pairs {
+            for &preserve_images in &[false, true] {
+                for &smart_diagram_adaptive in &[false, true] {
+                    let opts = ThemeRenderOptions {
+                        paper_ink: paper_ink.clone(),
+                        preserve_images,
+                        smart_diagram_adaptive,
+                        contrast,
+                        gamma,
+                        sharpen: 0.0,
+                    };
+                    for rects in &rect_sets {
+                        let actual = apply_theme_to_image(&img, &opts, rects);
+                        let expected = ref_apply_theme(&img, &opts, rects);
+                        assert_eq!(
+                            actual.as_raw(),
+                            expected.as_raw(),
+                            "mismatch for theme={theme_id} contrast={contrast} gamma={gamma} \
+                             preserve={preserve_images} adaptive={smart_diagram_adaptive} rects={rects:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Exercise 1x1 and 2x3 border clamping edge cases
+    for (tw, th) in [(1u32, 1u32), (2u32, 3u32)] {
+        let tiny = RgbaImage::from_fn(tw, th, |x, y| {
+            Rgba([(x * 80 + 40) as u8, (y * 60 + 20) as u8, 200, 255])
+        });
+        let rects = vec![PixelRect::new(0, 0, tw, th)];
+        let opts =
+            ThemeRenderOptions::new(resolve_paper_ink(Some("black_gold"), None, None).unwrap());
+        assert_eq!(
+            apply_theme_to_image(&tiny, &opts, &rects).as_raw(),
+            ref_apply_theme(&tiny, &opts, &rects).as_raw()
+        );
+    }
+
+    // Exercise parallel rayon paths (>= 262_144 pixels) for both pixel loop and mask feathering
+    let large = RgbaImage::from_fn(600, 500, |x, y| {
+        if (x + y) % 5 == 0 {
+            let v = ((x + y) & 255) as u8;
+            Rgba([v, v, v, 255])
+        } else if (x * 3 + y) % 29 == 0 {
+            Rgba([245, 242, 240, 255])
+        } else {
+            Rgba([((x * 3) & 255) as u8, ((y * 5) & 255) as u8, 140, 255])
+        }
+    });
+    let large_rects = vec![PixelRect::new(10, 10, 590, 490)];
+    for theme_id in ["black_gold", "eye_care", "night_color"] {
+        let mut opts =
+            ThemeRenderOptions::new(resolve_paper_ink(Some(theme_id), None, None).unwrap());
+        opts.smart_diagram_adaptive = true;
+        opts.contrast = 1.15;
+        let actual = apply_theme_to_image(&large, &opts, &large_rects);
+        let expected = ref_apply_theme(&large, &opts, &large_rects);
+        assert_eq!(
+            actual.as_raw(),
+            expected.as_raw(),
+            "parallel mismatch for theme={theme_id}"
+        );
+    }
+}
+
+#[test]
 fn real_gaussian_blur_and_all_24_backgrounds() {
     // Step edge image: left half black, right half white
     let mut edge = RgbaImage::new(64, 32);
@@ -239,6 +642,27 @@ fn real_gaussian_blur_and_all_24_backgrounds() {
     assert!(
         mid_left > 20 && mid_left < 180 && mid_right > 100 && mid_right < 245,
         "real Gaussian blur must produce smooth transition across edge: left={mid_left}, right={mid_right}"
+    );
+
+    // Vertical step edge: top half black, bottom half white (exercises box_blur_v)
+    let mut v_edge = RgbaImage::new(37, 63);
+    for y in 0..63 {
+        for x in 0..37 {
+            let v = if y < 31 { 0 } else { 255 };
+            v_edge.put_pixel(x, y, Rgba([v, v, v, 210]));
+        }
+    }
+    let v_blurred = apply_gaussian_blur(&v_edge, 6.0);
+    let top_near = v_blurred.get_pixel(18, 29)[0];
+    let bot_near = v_blurred.get_pixel(18, 33)[0];
+    assert!(
+        top_near > 20 && top_near < 180 && bot_near > 100 && bot_near < 245,
+        "vertical Gaussian blur must smooth across vertical step edge: top={top_near}, bot={bot_near}"
+    );
+    assert_eq!(
+        v_blurred.get_pixel(18, 29)[3],
+        210,
+        "constant alpha must be preserved across Gaussian blur"
     );
 
     // Render all 24 backgrounds cleanly
@@ -429,6 +853,111 @@ fn hayro_pure_rust_fallback_rendering_and_tiling() {
         .unwrap();
     assert_eq!((tile.width, tile.height), (512, 512));
     assert_eq!(tile.backend, BackendKind::HayroFallback);
+}
+
+#[test]
+fn hayro_text_extraction_encrypted_and_concurrent_search() {
+    let engine = PdfEngine::hayro_only();
+    let sample_bytes = fs::read(sample_pdf_path()).unwrap();
+    let doc = engine
+        .open_bytes(sample_bytes.clone(), "sample-yejian.pdf", None)
+        .unwrap();
+
+    let expected_pages: Vec<String> = (1..=doc.page_count())
+        .map(|page| {
+            let data = doc.extract_page_text(page).unwrap();
+            assert_eq!(data.page, page);
+            assert!(data.chars.is_empty());
+            assert!(data.words.is_empty());
+            data.text
+        })
+        .collect();
+
+    // Concurrent extract_page_text across threads on a fresh Hayro YejianDocument
+    let concurrent_doc = engine
+        .open_bytes(sample_bytes.clone(), "sample-yejian.pdf", None)
+        .unwrap();
+    let threads = 8usize;
+    let barrier = std::sync::Barrier::new(threads);
+    std::thread::scope(|scope| {
+        for tid in 0..threads {
+            let doc = concurrent_doc.clone();
+            let barrier = &barrier;
+            let expected_pages = &expected_pages;
+            scope.spawn(move || {
+                barrier.wait();
+                for offset in 0..expected_pages.len() {
+                    let page = ((tid + offset) % expected_pages.len()) as u32 + 1;
+                    let data = doc.extract_page_text(page).unwrap();
+                    assert_eq!(data.page, page);
+                    assert_eq!(data.text, expected_pages[(page - 1) as usize]);
+                    assert!(data.chars.is_empty());
+                    assert!(data.words.is_empty());
+                }
+            });
+        }
+    });
+
+    // Password-protected PDF text extraction via Hayro produces identical text
+    let mut lopdf_doc = lopdf::Document::load_mem(&sample_bytes).unwrap();
+    if !lopdf_doc.trailer.has(b"ID") {
+        let id_bytes = b"0123456789abcdef".to_vec();
+        lopdf_doc.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::String(id_bytes.clone(), lopdf::StringFormat::Hexadecimal),
+                lopdf::Object::String(id_bytes, lopdf::StringFormat::Hexadecimal),
+            ]),
+        );
+    }
+    let state =
+        lopdf::encryption::EncryptionState::try_from(lopdf::encryption::EncryptionVersion::V2 {
+            document: &lopdf_doc,
+            owner_password: "owner-password",
+            user_password: "yejian-user-pass",
+            key_length: 128,
+            permissions: lopdf::encryption::Permissions::PRINTABLE,
+        })
+        .unwrap();
+    lopdf_doc.encrypt(&state).unwrap();
+    let mut enc_bytes = Vec::new();
+    lopdf_doc.save_to(&mut enc_bytes).unwrap();
+
+    let enc_doc = engine
+        .open_bytes(
+            enc_bytes.clone(),
+            "encrypted-sample.pdf",
+            Some("yejian-user-pass"),
+        )
+        .unwrap();
+    for page in 1..=enc_doc.page_count() {
+        let expected_enc_text = lopdf::Document::load_mem(&enc_bytes)
+            .ok()
+            .and_then(|mut doc| {
+                if doc.is_encrypted() {
+                    doc.decrypt("yejian-user-pass").ok()?;
+                }
+                doc.extract_text(&[page]).ok()
+            })
+            .unwrap_or_default();
+        let data = enc_doc.extract_page_text(page).unwrap();
+        assert_eq!(data.page, page);
+        assert_eq!(data.text, expected_enc_text);
+        assert!(data.chars.is_empty());
+        assert!(data.words.is_empty());
+    }
+
+    // Multi-page search on nahan-luxun.pdf preserves all 3 matches on pages 1..=20
+    let demo_path = repo_root().join("media/demo/nahan-luxun.pdf");
+    if demo_path.exists() {
+        let demo_doc = engine.open_file(&demo_path, None).unwrap();
+        let mut opts = SearchOptions::literal("希望");
+        opts.start_page = Some(1);
+        opts.end_page = Some(20);
+        let res = search_document(&demo_doc, &opts).unwrap();
+        assert_eq!((res.searched_from, res.searched_to), (1, 20));
+        assert_eq!(res.total_matches, 3);
+    }
 }
 
 // ============================================================================
@@ -685,14 +1214,19 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
     fs::write(&secret_file, b"%PDF-1.7\n").unwrap();
 
     // Valid inside file and not-yet-created output inside allowed dir
-    assert!(resolve_safe_local_path(inside_file.to_str().unwrap(), &[allowed.clone()]).is_ok());
+    assert!(
+        resolve_safe_local_path(inside_file.to_str().unwrap(), std::slice::from_ref(&allowed))
+            .is_ok()
+    );
     let new_out = allowed.join("sub").join("out.png");
-    assert!(resolve_safe_local_path(new_out.to_str().unwrap(), &[allowed.clone()]).is_ok());
+    assert!(
+        resolve_safe_local_path(new_out.to_str().unwrap(), std::slice::from_ref(&allowed)).is_ok()
+    );
 
     // Traversal attack rejected
     let traversal = allowed.join("..").join("secret").join("private.pdf");
     assert!(matches!(
-        resolve_safe_local_path(traversal.to_str().unwrap(), &[allowed.clone()]),
+        resolve_safe_local_path(traversal.to_str().unwrap(), std::slice::from_ref(&allowed)),
         Err(YejianError::PathDenied { .. })
     ));
 
@@ -702,7 +1236,7 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
         let link_path = allowed.join("escape-link.pdf");
         std::os::unix::fs::symlink(&secret_file, &link_path).unwrap();
         assert!(matches!(
-            resolve_safe_local_path(link_path.to_str().unwrap(), &[allowed.clone()]),
+            resolve_safe_local_path(link_path.to_str().unwrap(), std::slice::from_ref(&allowed)),
             Err(YejianError::PathDenied { .. })
         ));
     }
@@ -719,6 +1253,39 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
     assert!(is_private_or_reserved_ip_str("fc00::1"));
     assert!(is_private_or_reserved_ip_str("fe80::1%en0"));
     assert!(!is_private_or_reserved_ip_str("93.184.216.34"));
+    assert!(!is_private_or_reserved_ip_str(
+        "2606:2800:220:1:248:1893:25c8:1946"
+    ));
+    assert!(!is_private_or_reserved_ip_str("2001:4860:4860::8888"));
+
+    // Transition and reserved IPv6 ranges must be blocked
+    for blocked_ipv6 in [
+        "64:ff9b::7f00:1",  // NAT64 well-known 64:ff9b::/96
+        "64:ff9b:1::1",     // NAT64 local-use 64:ff9b:1::/48
+        "fec0::1",          // Site-local fec0::/10
+        "2002:7f00:0001::", // 6to4 2002::/16
+        "2001::1",          // Teredo 2001:0000::/32
+        "2001:db8::1",      // Documentation 2001:db8::/32
+        "2001:2::1",        // Benchmarking 2001:0002::/48
+        "100::1",           // Discard-only 100::/64
+    ] {
+        let parsed_ip: std::net::Ipv6Addr = blocked_ipv6.parse().unwrap();
+        assert!(
+            security::is_private_ipv6(parsed_ip),
+            "is_private_ipv6 must reject {blocked_ipv6}"
+        );
+        assert!(
+            is_private_or_reserved_ip_str(blocked_ipv6),
+            "is_private_or_reserved_ip_str must reject {blocked_ipv6}"
+        );
+        let url = format!("http://[{blocked_ipv6}]:1/canary.pdf");
+        let err = validate_remote_pdf_url(&url, false)
+            .expect_err(&format!("validate_remote_pdf_url must reject {url}"));
+        assert!(
+            matches!(err, YejianError::SsrfBlocked { ref reason, .. } if reason.contains("Blocked private/reserved IP")),
+            "expected SsrfBlocked with 'Blocked private/reserved IP' for {url}, got: {err:?}"
+        );
+    }
 
     // Remote URL SSRF rules
     assert!(validate_remote_pdf_url("file:///etc/passwd", false).is_err());
@@ -975,10 +1542,239 @@ fn all_24_backgrounds_and_15_paper_inks_resolve_zh_en_and_render_cleanly() {
         assert!((i16::from(px[2]) - 64).abs() <= 1, "drift in B: {px:?}");
     }
 
-    // Dim overlay dims by exact percentage
-    let mut dim_img = RgbaImage::from_pixel(16, 16, Rgba([200, 100, 50, 255]));
+    // Dim overlay dims by exact percentage and preserves non-255 alpha
+    let mut dim_img = RgbaImage::from_pixel(17, 19, Rgba([200, 100, 50, 173]));
     apply_dim_overlay(&mut dim_img, 50.0);
-    assert_eq!(*dim_img.get_pixel(8, 8), Rgba([100, 50, 25, 255]));
+    assert_eq!(*dim_img.get_pixel(8, 8), Rgba([100, 50, 25, 173]));
+}
+
+#[test]
+fn gaussian_blur_and_dim_overlay_match_reference_and_edge_cases() {
+    fn ref_gaussian_box_radii(sigma: f32) -> [usize; 3] {
+        let n = 3.0f32;
+        let w_ideal = ((12.0 * sigma * sigma / n) + 1.0).sqrt();
+        let mut wl = w_ideal.floor() as usize;
+        if wl.is_multiple_of(2) {
+            wl = wl.saturating_sub(1);
+        }
+        let wl = wl.max(1);
+        let wu = wl + 2;
+        let m_ideal = (12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n)
+            / (-4.0 * wl as f32 - 4.0);
+        let m = m_ideal.round().clamp(0.0, n) as usize;
+        let mut out = [0usize; 3];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let width = if i < m { wl } else { wu };
+            *slot = (width.saturating_sub(1)) / 2;
+        }
+        out
+    }
+
+    fn ref_box_blur_h(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+        if radius == 0 || w == 0 || h == 0 {
+            return src.to_vec();
+        }
+        let mut dst = vec![0u8; src.len()];
+        let diam = (2 * radius + 1) as f32;
+        let r = radius as isize;
+        let max_x = (w - 1) as isize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0u32; 4];
+                for dx in -r..=r {
+                    let sx = (x as isize + dx).clamp(0, max_x) as usize;
+                    let idx = (y * w + sx) * 4;
+                    for c in 0..4 {
+                        acc[c] += u32::from(src[idx + c]);
+                    }
+                }
+                let out_idx = (y * w + x) * 4;
+                for c in 0..4 {
+                    dst[out_idx + c] = (acc[c] as f32 / diam).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        dst
+    }
+
+    fn ref_box_blur_v(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+        if radius == 0 || w == 0 || h == 0 {
+            return src.to_vec();
+        }
+        let mut dst = vec![0u8; src.len()];
+        let diam = (2 * radius + 1) as f32;
+        let r = radius as isize;
+        let max_y = (h - 1) as isize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0u32; 4];
+                for dy in -r..=r {
+                    let sy = (y as isize + dy).clamp(0, max_y) as usize;
+                    let idx = (sy * w + x) * 4;
+                    for c in 0..4 {
+                        acc[c] += u32::from(src[idx + c]);
+                    }
+                }
+                let out_idx = (y * w + x) * 4;
+                for c in 0..4 {
+                    dst[out_idx + c] = (acc[c] as f32 / diam).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        dst
+    }
+
+    fn ref_gaussian_blur(src: &RgbaImage, blur_px: f32) -> RgbaImage {
+        let sigma = blur_px.clamp(0.0, 16.0);
+        let w = src.width() as usize;
+        let h = src.height() as usize;
+        if sigma < 0.25 || w < 2 || h < 2 {
+            return src.clone();
+        }
+        let mut buf = src.as_raw().clone();
+        for r in ref_gaussian_box_radii(sigma) {
+            if r == 0 {
+                continue;
+            }
+            let h_pass = ref_box_blur_h(&buf, w, h, r);
+            buf = ref_box_blur_v(&h_pass, w, h, r);
+        }
+        RgbaImage::from_raw(src.width(), src.height(), buf).unwrap()
+    }
+
+    fn ref_dim_overlay(src: &RgbaImage, dim_percent: f32) -> RgbaImage {
+        let mut out = src.clone();
+        let dim = dim_percent.clamp(0.0, 60.0);
+        if dim <= 1e-3 {
+            return out;
+        }
+        let keep = 1.0 - (dim / 100.0);
+        for px in out.pixels_mut() {
+            px[0] = (f32::from(px[0]) * keep).round().clamp(0.0, 255.0) as u8;
+            px[1] = (f32::from(px[1]) * keep).round().clamp(0.0, 255.0) as u8;
+            px[2] = (f32::from(px[2]) * keep).round().clamp(0.0, 255.0) as u8;
+        }
+        out
+    }
+
+    fn make_gradient(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let r = ((x * 7 + y * 13) % 256) as u8;
+            let g = ((x * 19 + y * 5 + 37) % 256) as u8;
+            let b = ((x * 3 + y * 29 + 111) % 256) as u8;
+            let a = ((x * 11 + y * 17 + 64) % 256) as u8;
+            Rgba([r, g, b, a])
+        })
+    }
+
+    // 1. Edge-case dimensions: 0x0, 1x1, h < thread_count, h <= radius, odd dimensions
+    let empty = RgbaImage::new(0, 0);
+    assert_eq!(apply_gaussian_blur(&empty, 12.0).dimensions(), (0, 0));
+    let mut empty_dim = RgbaImage::new(0, 0);
+    apply_dim_overlay(&mut empty_dim, 25.0);
+    assert_eq!(empty_dim.dimensions(), (0, 0));
+
+    let single = RgbaImage::from_pixel(1, 1, Rgba([123, 45, 67, 89]));
+    assert_eq!(apply_gaussian_blur(&single, 12.0), single);
+
+    let blur_cases = [
+        (37u32, 53u32, 12.0f32),
+        (29, 5, 12.0),  // h <= radius
+        (17, 2, 6.0),   // h < thread_count
+        (65, 33, 2.5),  // odd dimensions
+        (41, 43, 20.0), // clamped to 16.0
+    ];
+    for (w, h, blur_px) in blur_cases {
+        let img = make_gradient(w, h);
+        let actual = apply_gaussian_blur(&img, blur_px);
+        let expected = ref_gaussian_blur(&img, blur_px);
+        assert_eq!(actual.dimensions(), expected.dimensions());
+        for (i, (&a, &e)) in actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw().iter())
+            .enumerate()
+        {
+            let diff = (i16::from(a) - i16::from(e)).abs();
+            assert!(
+                diff <= 1,
+                "blur drift > 1 LSB for {w}x{h} blur={blur_px} at byte {i}: actual={a}, expected={e}"
+            );
+        }
+    }
+
+    // 2. Dim overlay exact 0-drift parity + alpha preservation across small (sequential)
+    //    and large (>= 262_144 px, parallel) buffers and clamping boundaries.
+    let dim_cases = [
+        (37u32, 53u32, 0.0f32),
+        (37, 53, -10.0),
+        (37, 53, 12.5),
+        (37, 53, 37.3),
+        (37, 53, 80.0),   // clamped to 60.0
+        (640, 480, 20.0), // >= 262_144 px (parallel row path)
+    ];
+    for (w, h, dim_pct) in dim_cases {
+        let img = make_gradient(w, h);
+        let expected = ref_dim_overlay(&img, dim_pct);
+        let mut actual = img.clone();
+        apply_dim_overlay(&mut actual, dim_pct);
+        assert_eq!(
+            actual.as_raw(),
+            expected.as_raw(),
+            "dim overlay must have zero pixel drift for {w}x{h} dim={dim_pct}"
+        );
+        for (orig_px, dimmed_px) in img.pixels().zip(actual.pixels()) {
+            assert_eq!(
+                dimmed_px[3], orig_px[3],
+                "dim overlay must preserve alpha channel"
+            );
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn blur_and_dim_1080p_night_voyage_release_perf() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let bg = resolve_background(Some("night_voyage"))
+        .expect("resolve_background")
+        .expect("night_voyage preset");
+    let base = render_background(1920, 1080, bg, 0.0, 0.0);
+
+    // Warm up Rayon pool
+    let mut warm = apply_gaussian_blur(&base, 12.0);
+    apply_dim_overlay(&mut warm, 20.0);
+    black_box(&warm);
+
+    let mut blur_times = Vec::with_capacity(5);
+    let mut dim_times = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let t_blur = Instant::now();
+        let mut blurred = apply_gaussian_blur(&base, 12.0);
+        blur_times.push(t_blur.elapsed().as_secs_f64() * 1000.0);
+        black_box(&blurred);
+
+        let t_dim = Instant::now();
+        apply_dim_overlay(&mut blurred, 20.0);
+        dim_times.push(t_dim.elapsed().as_secs_f64() * 1000.0);
+        black_box(&blurred);
+    }
+
+    blur_times.sort_by(|a, b| a.total_cmp(b));
+    dim_times.sort_by(|a, b| a.total_cmp(b));
+    let blur_median_ms = blur_times[blur_times.len() / 2];
+    let dim_median_ms = dim_times[dim_times.len() / 2];
+
+    assert!(
+        blur_median_ms <= 100.0,
+        "1080p night_voyage Gaussian blur median {blur_median_ms:.2} ms exceeded 100 ms budget (samples: {blur_times:?})"
+    );
+    assert!(
+        dim_median_ms <= 4.0,
+        "1080p night_voyage dim overlay median {dim_median_ms:.2} ms exceeded 4 ms budget (samples: {dim_times:?})"
+    );
 }
 
 #[test]
@@ -1233,4 +2029,363 @@ fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
     let html_res = export_interactive_reader_html(&xss_doc, &HtmlExportOptions::default()).unwrap();
     assert!(!html_res.html.contains("</script><img"));
     assert!(html_res.html.contains("function escHtml"));
+}
+
+#[test]
+fn split_pdf_single_load_checksums_pdfium_and_metadata_regression() {
+    let tmp = TempDir::new().unwrap();
+    let sample = sample_pdf_path();
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let source_details = inspect_pdf_details(&sample).unwrap();
+
+    let verify_chunks = |chunks: &[ToolkitOutputSummary], expected_counts: &[u32]| {
+        assert_eq!(chunks.len(), expected_counts.len());
+        for (idx, (chunk, &expected_pages)) in chunks.iter().zip(expected_counts).enumerate() {
+            assert_eq!(chunk.page_count, expected_pages);
+            assert_eq!(
+                chunk.size_bytes,
+                fs::metadata(&chunk.output_path).unwrap().len()
+            );
+            assert!(
+                verify_file_sha256(&chunk.output_path, &chunk.sha256).unwrap(),
+                "SHA-256 mismatch for chunk {}",
+                idx + 1
+            );
+
+            let file_name = chunk.output_path.file_name().unwrap().to_string_lossy();
+            assert!(
+                file_name.ends_with(&format!("_part{:03}.pdf", idx + 1)),
+                "unexpected chunk filename: {file_name}"
+            );
+
+            let opened = pdfium.open_file(&chunk.output_path, None).unwrap();
+            assert_eq!(opened.page_count(), expected_pages);
+
+            let details = inspect_pdf_details(&chunk.output_path).unwrap();
+            assert_eq!(details.page_count, expected_pages);
+            assert_eq!(details.pdf_version, source_details.pdf_version);
+            assert_eq!(details.metadata, source_details.metadata);
+            assert_eq!(details.sha256, chunk.sha256);
+        }
+    };
+
+    // SinglePages
+    let single_dir = tmp.path().join("single");
+    let single_parts = split_pdf(&sample, &single_dir, SplitMode::SinglePages).unwrap();
+    verify_chunks(&single_parts, &[1, 1, 1]);
+
+    // EveryNPages
+    let every_n_dir = tmp.path().join("every_n");
+    let every_n_parts = split_pdf(&sample, &every_n_dir, SplitMode::EveryNPages(2)).unwrap();
+    verify_chunks(&every_n_parts, &[2, 1]);
+
+    // Ranges including strictly ascending, overlapping, reversed, and duplicate pages
+    let ranges_dir = tmp.path().join("ranges");
+    let range_parts = split_pdf(
+        &sample,
+        &ranges_dir,
+        SplitMode::Ranges(vec![
+            "1-2".into(),
+            "3,1,3".into(),
+            "3-1".into(),
+            "2,2".into(),
+        ]),
+    )
+    .unwrap();
+    verify_chunks(&range_parts, &[2, 3, 3, 2]);
+}
+
+fn build_pdf_with_text_pages(pages_lines: &[&[&[u8]]]) -> Vec<u8> {
+    use lopdf::content::{Content, Operation};
+    use lopdf::{Dictionary, Document, Object, Stream, StringFormat, dictionary};
+
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! {
+            "F1" => font_id,
+        },
+    });
+
+    let mut page_ids = Vec::with_capacity(pages_lines.len());
+    for lines in pages_lines {
+        let mut ops = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![50.into(), 750.into()]),
+            Operation::new("TL", vec![16.into()]),
+        ];
+        for line in *lines {
+            ops.push(Operation::new(
+                "Tj",
+                vec![Object::String(line.to_vec(), StringFormat::Literal)],
+            ));
+            ops.push(Operation::new("T*", vec![]));
+        }
+        ops.push(Operation::new("ET", vec![]));
+
+        let content = Content { operations: ops };
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => resources_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        });
+        page_ids.push(page_id.into());
+    }
+
+    let pages = Dictionary::from_iter(vec![
+        ("Type", "Pages".into()),
+        ("Kids", Object::Array(page_ids)),
+        ("Count", Object::Integer(pages_lines.len() as i64)),
+    ]);
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut buf = Vec::new();
+    doc.save_to(&mut buf).unwrap();
+    buf
+}
+
+#[test]
+fn plain_text_exact_parity_across_pdfium_and_hayro() {
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let hayro = PdfEngine::hayro_only();
+
+    // 1. Sample multi-page PDF on both PDFium and Hayro backends
+    for engine in [&pdfium, &hayro] {
+        let doc = engine.open_file(&sample_pdf_path(), None).unwrap();
+        for page in 1..=doc.page_count() {
+            let plain = doc.extract_plain_text(page).unwrap();
+            let full = doc.extract_page_text(page).unwrap();
+            assert_eq!(
+                plain,
+                full.text,
+                "extract_plain_text must match extract_page_text.text on {} page {page}",
+                engine.backend_name()
+            );
+        }
+        // Page validation errors preserved
+        assert!(matches!(
+            doc.extract_plain_text(0),
+            Err(YejianError::PageOutOfRange { page: 0, .. })
+        ));
+        assert!(matches!(
+            doc.extract_plain_text(doc.page_count() + 1),
+            Err(YejianError::PageOutOfRange { .. })
+        ));
+    }
+
+    // 2. Generated PDF with multi-line text, \r\n, \r, and \0 bytes
+    let special_pdf = build_pdf_with_text_pages(&[
+        &[b"First line with\r\nCRLF", b"Second\rCR line", b"Null\0Byte\0Test"],
+        &[b"Plain page two", b"Another line for normalization check"],
+    ]);
+    for engine in [&pdfium, &hayro] {
+        let doc = engine
+            .open_bytes(special_pdf.clone(), "special-norm.pdf", None)
+            .unwrap();
+        for page in 1..=doc.page_count() {
+            let plain = doc.extract_plain_text(page).unwrap();
+            let full = doc.extract_page_text(page).unwrap();
+            assert_eq!(
+                plain,
+                full.text,
+                "normalized text mismatch on {} page {page}",
+                engine.backend_name()
+            );
+            if engine.backend_kind() == BackendKind::Pdfium {
+                assert!(
+                    !plain.contains('\0') && !plain.contains('\r'),
+                    "PDFium plain text must strip NUL and CR: {plain:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn two_phase_search_exact_equivalence_with_search_page_text() {
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let doc = pdfium.open_file(&sample_pdf_path(), None).unwrap();
+
+    let mut case_sensitive_opts = SearchOptions::literal("Yejian");
+    case_sensitive_opts.case_sensitive = true;
+
+    let mut no_rects_opts = SearchOptions::literal("yejian");
+    no_rects_opts.include_rects = false;
+
+    let mut regex_no_rects = SearchOptions::regex_query(r"Yejian\s+PDF");
+    regex_no_rects.include_rects = false;
+
+    let mut clamped_opts = SearchOptions::literal("e");
+    clamped_opts.max_matches = 4;
+
+    let cases = vec![
+        ("literal_ci_rects", SearchOptions::literal("yejian")),
+        ("literal_cs_rects", case_sensitive_opts),
+        ("literal_ci_no_rects", no_rects_opts),
+        ("regex_rects", SearchOptions::regex_query(r"Yejian\s+PDF")),
+        ("regex_no_rects", regex_no_rects),
+        ("clamped_max_matches", clamped_opts),
+    ];
+
+    let all_pages: Vec<PageTextData> = (1..=doc.page_count())
+        .map(|p| doc.extract_page_text(p).unwrap())
+        .collect();
+
+    for (label, opts) in cases {
+        let doc_res = search_document(&doc, &opts).unwrap();
+        let re = yejian_core::search::compile_search_regex(&opts).unwrap();
+        let max_matches = opts.max_matches.clamp(1, 500);
+
+        let mut expected_total = 0usize;
+        let mut expected_matches = Vec::new();
+        for page_data in &all_pages {
+            if expected_total >= max_matches {
+                break;
+            }
+            let remaining = max_matches - expected_total;
+            if let Some(m) = yejian_core::search::search_page_text_with_regex(
+                page_data,
+                &re,
+                opts.include_rects,
+                remaining,
+            ) {
+                expected_total += m.count;
+                expected_matches.push(m);
+            }
+        }
+
+        assert_eq!(
+            doc_res.total_matches, expected_total,
+            "total_matches mismatch for case {label}"
+        );
+        assert_eq!(
+            doc_res.matches, expected_matches,
+            "matches mismatch for case {label}"
+        );
+
+        // For unclamped single-page comparisons, also check search_page_text directly
+        if max_matches >= 30 {
+            let direct_expected: Vec<PageSearchMatch> = all_pages
+                .iter()
+                .filter_map(|pd| search_page_text(pd, &opts).unwrap())
+                .collect();
+            if expected_total < max_matches {
+                assert_eq!(
+                    doc_res.matches, direct_expected,
+                    "direct search_page_text mismatch for case {label}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn page_range_and_reading_stats_limits_enforced() {
+    // Valid ranges (ascending, reverse, boundary) remain accepted
+    assert_eq!(
+        parse_page_ranges("1-3,5,8-10", 10).unwrap(),
+        vec![1, 2, 3, 5, 8, 9, 10]
+    );
+    assert_eq!(parse_page_ranges("3-1", 5).unwrap(), vec![3, 2, 1]);
+    assert_eq!(
+        parse_page_ranges_with_limit("1-5,10-8", 10, 8).unwrap(),
+        vec![1, 2, 3, 4, 5, 10, 9, 8]
+    );
+
+    // Oversized single range is rejected
+    assert!(matches!(
+        parse_page_ranges("1-100000", 100_000),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Overflow-prone range (start = 1, end = u32::MAX) is rejected without panicking
+    assert!(matches!(
+        parse_page_ranges(&format!("1-{}", u32::MAX), u32::MAX),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges(&format!("{}-1", u32::MAX), u32::MAX),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Repeated ranges expanding past MAX_EXPANDED_PAGES are rejected
+    let repeated = std::iter::repeat_n("1-100", 1000)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(matches!(
+        parse_page_ranges(&repeated, 100),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Excessive comma-separated segments (> MAX_PAGE_RANGE_SEGMENTS) are rejected
+    let too_many_segments = std::iter::repeat_n("1", MAX_PAGE_RANGE_SEGMENTS + 1)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(matches!(
+        parse_page_ranges(&too_many_segments, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Custom limit rejects both range and single-page overflows
+    assert!(matches!(
+        parse_page_ranges_with_limit("1-11", 20, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges_with_limit("1-10,11", 20, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges_with_limit("1", 10, 0),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // split_pdf rejects SplitMode::Ranges exceeding MAX_SPLIT_RANGES
+    let tmp = TempDir::new().unwrap();
+    let sample = sample_pdf_path();
+    let split_dir = tmp.path().join("split-too-many");
+    let too_many_ranges: Vec<String> = (0..=MAX_SPLIT_RANGES).map(|_| "1".to_string()).collect();
+    assert!(matches!(
+        split_pdf(&sample, &split_dir, SplitMode::Ranges(too_many_ranges)),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // ReadingStatsStore::record_session caps persisted pages_visited at MAX_TRACKED_VISITED_PAGES
+    let stats = ReadingStatsStore::new(tmp.path());
+    let doc_key = "huge-book.pdf::999999".to_string();
+    for batch in 0..12u32 {
+        let start = batch * 1000 + 1;
+        let end = start + 999;
+        stats
+            .record_session(NewReadingSession {
+                doc_key: doc_key.clone(),
+                file_name: "huge-book.pdf".into(),
+                file_path: None,
+                total_pages: 20_000,
+                started_at: now_iso8601(),
+                ended_at: now_iso8601(),
+                duration_secs: 60,
+                start_page: start,
+                end_page: end,
+                visited_pages: (start..=end).collect(),
+            })
+            .unwrap();
+    }
+    let book = stats.get_book_stats(&doc_key).unwrap();
+    assert_eq!(book.pages_visited.len(), MAX_TRACKED_VISITED_PAGES);
 }
