@@ -1992,3 +1992,67 @@ fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
     assert!(!html_res.html.contains("</script><img"));
     assert!(html_res.html.contains("function escHtml"));
 }
+
+#[test]
+fn split_pdf_single_load_checksums_pdfium_and_metadata_regression() {
+    let tmp = TempDir::new().unwrap();
+    let sample = sample_pdf_path();
+    let pdfium = PdfEngine::pdfium_only().unwrap();
+    let source_details = inspect_pdf_details(&sample).unwrap();
+
+    let verify_chunks = |chunks: &[ToolkitOutputSummary], expected_counts: &[u32]| {
+        assert_eq!(chunks.len(), expected_counts.len());
+        for (idx, (chunk, &expected_pages)) in chunks.iter().zip(expected_counts).enumerate() {
+            assert_eq!(chunk.page_count, expected_pages);
+            assert_eq!(
+                chunk.size_bytes,
+                fs::metadata(&chunk.output_path).unwrap().len()
+            );
+            assert!(
+                verify_file_sha256(&chunk.output_path, &chunk.sha256).unwrap(),
+                "SHA-256 mismatch for chunk {}",
+                idx + 1
+            );
+
+            let file_name = chunk.output_path.file_name().unwrap().to_string_lossy();
+            assert!(
+                file_name.ends_with(&format!("_part{:03}.pdf", idx + 1)),
+                "unexpected chunk filename: {file_name}"
+            );
+
+            let opened = pdfium.open_file(&chunk.output_path, None).unwrap();
+            assert_eq!(opened.page_count(), expected_pages);
+
+            let details = inspect_pdf_details(&chunk.output_path).unwrap();
+            assert_eq!(details.page_count, expected_pages);
+            assert_eq!(details.pdf_version, source_details.pdf_version);
+            assert_eq!(details.metadata, source_details.metadata);
+            assert_eq!(details.sha256, chunk.sha256);
+        }
+    };
+
+    // SinglePages
+    let single_dir = tmp.path().join("single");
+    let single_parts = split_pdf(&sample, &single_dir, SplitMode::SinglePages).unwrap();
+    verify_chunks(&single_parts, &[1, 1, 1]);
+
+    // EveryNPages
+    let every_n_dir = tmp.path().join("every_n");
+    let every_n_parts = split_pdf(&sample, &every_n_dir, SplitMode::EveryNPages(2)).unwrap();
+    verify_chunks(&every_n_parts, &[2, 1]);
+
+    // Ranges including strictly ascending, overlapping, reversed, and duplicate pages
+    let ranges_dir = tmp.path().join("ranges");
+    let range_parts = split_pdf(
+        &sample,
+        &ranges_dir,
+        SplitMode::Ranges(vec![
+            "1-2".into(),
+            "3,1,3".into(),
+            "3-1".into(),
+            "2,2".into(),
+        ]),
+    )
+    .unwrap();
+    verify_chunks(&range_parts, &[2, 3, 3, 2]);
+}
