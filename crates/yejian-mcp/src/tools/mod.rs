@@ -5,7 +5,7 @@ pub mod core_tools;
 pub mod schemas;
 
 use serde_json::{Map, Value, json};
-use yejian_core::OutlineNode;
+use yejian_core::{OutlineNode, YejianError};
 
 use crate::pdf_loader::PdfSourceArgs;
 use crate::protocol::McpServer;
@@ -69,7 +69,7 @@ pub async fn call_tool(
 
     Ok(match outcome {
         Ok(val) => val,
-        Err(err) => tool_error(&err.to_string()),
+        Err(err) => tool_error_from_anyhow(&err),
     })
 }
 
@@ -83,13 +83,94 @@ pub fn text_result(text: impl Into<String>) -> Value {
 }
 
 pub fn tool_error(message: &str) -> Value {
+    tool_error_with_code(message, "INTERNAL_ERROR", json!({}))
+}
+
+pub fn tool_error_with_code(message: &str, error_code: &str, params: Value) -> Value {
     json!({
         "content": [{
             "type": "text",
             "text": format!("Error: {message}")
         }],
+        "structuredContent": {
+            "errorCode": error_code,
+            "params": params
+        },
         "isError": true
     })
+}
+
+/// Map a [`YejianError`] variant to a stable `(errorCode, safeParams)` pair
+/// suitable for client-side localization without leaking internal paths,
+/// environment variable names, or stack traces.
+pub fn yejian_error_to_code_and_params(err: &YejianError) -> (&'static str, Value) {
+    match err {
+        YejianError::PasswordRequired => ("PASSWORD_REQUIRED", json!({})),
+        YejianError::InvalidPassword => ("INVALID_PASSWORD", json!({})),
+        YejianError::FileTooLarge {
+            actual_bytes,
+            max_bytes,
+        } => {
+            let max_mb = ((*max_bytes as f64) / (1024.0 * 1024.0)).max(0.1);
+            let actual_mb = ((*actual_bytes as f64) / (1024.0 * 1024.0)).max(0.01);
+            (
+                "FILE_TOO_LARGE",
+                json!({
+                    "actualBytes": actual_bytes,
+                    "maxBytes": max_bytes,
+                    "actualMb": (actual_mb * 10.0).round() / 10.0,
+                    "maxMb": (max_mb * 10.0).round() / 10.0,
+                }),
+            )
+        }
+        YejianError::InvalidPdf(_) => ("INVALID_PDF", json!({})),
+        YejianError::PageOutOfRange { page, total_pages } => (
+            "PAGE_OUT_OF_RANGE",
+            json!({
+                "page": page,
+                "totalPages": total_pages,
+            }),
+        ),
+        YejianError::UnknownBackground { input, .. } => {
+            ("UNKNOWN_BACKGROUND", json!({ "input": input }))
+        }
+        YejianError::UnknownPaperInk { input, .. } => {
+            ("UNKNOWN_PAPER_INK", json!({ "input": input }))
+        }
+        YejianError::InvalidColor(value) => ("INVALID_COLOR", json!({ "value": value })),
+        YejianError::PathDenied { .. } => ("PATH_DENIED", json!({})),
+        YejianError::InvalidPath(_) => ("INVALID_PATH", json!({})),
+        YejianError::SsrfBlocked { .. } => ("SSRF_BLOCKED", json!({})),
+        YejianError::InvalidUrl { .. } => ("INVALID_URL", json!({})),
+        YejianError::InvalidRegex { .. } => ("INVALID_REGEX", json!({})),
+        YejianError::InvalidPageRange { spec, .. } => {
+            ("INVALID_PAGE_RANGE", json!({ "spec": spec }))
+        }
+        YejianError::Backend(_) => ("BACKEND_ERROR", json!({})),
+        YejianError::Toolkit(_) => ("TOOLKIT_ERROR", json!({})),
+        YejianError::Image(_) => ("IMAGE_ERROR", json!({})),
+        YejianError::Storage(_) => ("STORAGE_ERROR", json!({})),
+        YejianError::Io(io_err) => match io_err.kind() {
+            std::io::ErrorKind::NotFound => ("FILE_NOT_FOUND", json!({})),
+            std::io::ErrorKind::PermissionDenied => ("PERMISSION_DENIED", json!({})),
+            _ => ("IO_ERROR", json!({})),
+        },
+        YejianError::Json(_) => ("SERIALIZATION_ERROR", json!({})),
+    }
+}
+
+/// Convert an `anyhow::Error` from a tool handler into a backward-compatible MCP
+/// error payload containing `isError: true`, `content[0].text`, and
+/// `structuredContent.errorCode`.
+pub fn tool_error_from_anyhow(err: &anyhow::Error) -> Value {
+    let message = err.to_string();
+    for cause in err.chain() {
+        if let Some(yejian_err) = cause.downcast_ref::<YejianError>() {
+            let (code, params) = yejian_error_to_code_and_params(yejian_err);
+            return tool_error_with_code(&message, code, params);
+        }
+    }
+    tool_error_with_code(&message, "INTERNAL_ERROR", json!({}))
 }
 
 pub fn get_opt_str(args: &Map<String, Value>, key: &str) -> Option<String> {
@@ -155,4 +236,113 @@ pub fn count_outline_nodes(nodes: &[OutlineNode]) -> usize {
         .iter()
         .map(|n| 1 + count_outline_nodes(&n.children))
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_yejian_error_variants_to_structured_error_codes() {
+        let cases: Vec<(YejianError, &str)> = vec![
+            (YejianError::PasswordRequired, "PASSWORD_REQUIRED"),
+            (YejianError::InvalidPassword, "INVALID_PASSWORD"),
+            (
+                YejianError::FileTooLarge {
+                    actual_bytes: 20 * 1024 * 1024,
+                    max_bytes: 10 * 1024 * 1024,
+                },
+                "FILE_TOO_LARGE",
+            ),
+            (YejianError::InvalidPdf("bad header".into()), "INVALID_PDF"),
+            (
+                YejianError::PageOutOfRange {
+                    page: 9,
+                    total_pages: 4,
+                },
+                "PAGE_OUT_OF_RANGE",
+            ),
+            (
+                YejianError::PathDenied {
+                    path: "/etc/passwd".into(),
+                },
+                "PATH_DENIED",
+            ),
+            (
+                YejianError::SsrfBlocked {
+                    url: "http://127.0.0.1/secret.pdf".into(),
+                    reason: "loopback".into(),
+                },
+                "SSRF_BLOCKED",
+            ),
+            (
+                YejianError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "missing",
+                )),
+                "FILE_NOT_FOUND",
+            ),
+        ];
+
+        for (err, expected_code) in cases {
+            let anyhow_err: anyhow::Error = err.into();
+            let payload = tool_error_from_anyhow(&anyhow_err);
+            assert_eq!(payload["isError"], json!(true));
+            assert!(
+                payload["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Error: ")
+            );
+            assert_eq!(payload["structuredContent"]["errorCode"], json!(expected_code));
+        }
+
+        // Verify safe numeric parameters for FILE_TOO_LARGE and PAGE_OUT_OF_RANGE
+        let large = tool_error_from_anyhow(
+            &YejianError::FileTooLarge {
+                actual_bytes: 25 * 1024 * 1024,
+                max_bytes: 10 * 1024 * 1024,
+            }
+            .into(),
+        );
+        assert_eq!(large["structuredContent"]["params"]["maxMb"], json!(10.0));
+        assert_eq!(large["structuredContent"]["params"]["actualMb"], json!(25.0));
+
+        let range = tool_error_from_anyhow(
+            &YejianError::PageOutOfRange {
+                page: 12,
+                total_pages: 5,
+            }
+            .into(),
+        );
+        assert_eq!(range["structuredContent"]["params"]["page"], json!(12));
+        assert_eq!(range["structuredContent"]["params"]["totalPages"], json!(5));
+
+        // Verify PATH_DENIED does not leak YEJIAN_ALLOWED_DIRS in structured params
+        let denied = tool_error_from_anyhow(
+            &YejianError::PathDenied {
+                path: "/secret/file.pdf".into(),
+            }
+            .into(),
+        );
+        let params_str = denied["structuredContent"]["params"].to_string();
+        assert!(!params_str.contains("YEJIAN_ALLOWED_DIRS"));
+        assert!(!params_str.contains("/secret/file.pdf"));
+
+        // Verify wrapped anyhow error still downcasts YejianError via error chain
+        let wrapped = anyhow::Error::new(YejianError::InvalidPassword).context("while opening");
+        let wrapped_payload = tool_error_from_anyhow(&wrapped);
+        assert_eq!(
+            wrapped_payload["structuredContent"]["errorCode"],
+            json!("INVALID_PASSWORD")
+        );
+
+        // Non-YejianError falls back to INTERNAL_ERROR
+        let generic = tool_error_from_anyhow(&anyhow::anyhow!("unexpected boom"));
+        assert_eq!(generic["isError"], json!(true));
+        assert_eq!(
+            generic["structuredContent"]["errorCode"],
+            json!("INTERNAL_ERROR")
+        );
+    }
 }

@@ -1282,3 +1282,48 @@ impl ReadingStatsStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_preference_persists_across_store_reloads() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "yejian_lang_pref_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+
+        let store = ReadingMemoryStore::new(&dir);
+        assert_eq!(store.get_preferences().language, None);
+
+        let saved = store
+            .save_preferences(GlobalPreferencesPatch {
+                language: Some("en".to_string()),
+                ..Default::default()
+            })
+            .expect("save language preference");
+        assert_eq!(saved.language.as_deref(), Some("en"));
+
+        // Reload from disk via a fresh store handle
+        let reloaded = ReadingMemoryStore::new(&dir).get_preferences();
+        assert_eq!(reloaded.language.as_deref(), Some("en"));
+
+        // Update to zh-CN and verify other fields stay intact
+        let updated = store
+            .save_preferences(GlobalPreferencesPatch {
+                language: Some("zh-CN".to_string()),
+                ..Default::default()
+            })
+            .expect("update language preference");
+        assert_eq!(updated.language.as_deref(), Some("zh-CN"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

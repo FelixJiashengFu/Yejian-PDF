@@ -1243,3 +1243,91 @@ fn cli_doctor_print_config_and_toolkit_test() {
     assert!(Path::new(&rendered_png).is_file());
     assert!(render_json["width"].as_u64().unwrap() > 1100);
 }
+
+#[tokio::test]
+async fn language_preference_and_structured_error_codes_test() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    cfg.max_pdf_bytes = 64; // tiny limit to trigger FILE_TOO_LARGE
+    let server = McpServer::new(cfg);
+
+    // 1. Save language preference via yejian_app_save_state and restore via yejian_app_bootstrap
+    let saved = call_tool_ok(
+        &server,
+        "yejian_app_save_state",
+        json!({ "language": "en", "zoom": 125 }),
+    )
+    .await;
+    assert_eq!(saved["structuredContent"]["preferences"]["language"], json!("en"));
+
+    let boot = call_tool_ok(&server, "yejian_app_bootstrap", json!({})).await;
+    assert_eq!(boot["structuredContent"]["preferences"]["language"], json!("en"));
+    assert_eq!(boot["structuredContent"]["preferences"]["zoom"], json!(125));
+
+    // 2. FILE_TOO_LARGE structured error code on oversized base64 PDF
+    let b64_large = base64::engine::general_purpose::STANDARD.encode(EMBEDDED_SAMPLE_PDF);
+    let large_resp = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_app_open_pdf",
+            "arguments": { "pdf_base64": b64_large, "file_name": "big.pdf" }
+        }),
+    )
+    .await;
+    assert_eq!(large_resp["result"]["isError"], json!(true));
+    assert!(
+        large_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Error: ")
+    );
+    assert_eq!(
+        large_resp["result"]["structuredContent"]["errorCode"],
+        json!("FILE_TOO_LARGE")
+    );
+    assert_eq!(
+        large_resp["result"]["structuredContent"]["params"]["maxBytes"],
+        json!(64)
+    );
+
+    // 3. PATH_DENIED structured error code when path is outside allowed_dirs
+    let denied_resp = rpc_call(
+        &server,
+        3,
+        "tools/call",
+        json!({
+            "name": "yejian_app_open_pdf",
+            "arguments": { "file_path": "/etc/hosts" }
+        }),
+    )
+    .await;
+    assert_eq!(denied_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        denied_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+
+    // 4. PAGE_OUT_OF_RANGE structured error code on embedded sample PDF
+    let range_resp = rpc_call(
+        &server,
+        4,
+        "tools/call",
+        json!({
+            "name": "yejian_app_render_page",
+            "arguments": { "use_sample": true, "page": 999 }
+        }),
+    )
+    .await;
+    assert_eq!(range_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        range_resp["result"]["structuredContent"]["errorCode"],
+        json!("PAGE_OUT_OF_RANGE")
+    );
+    assert_eq!(
+        range_resp["result"]["structuredContent"]["params"]["page"],
+        json!(999)
+    );
+}

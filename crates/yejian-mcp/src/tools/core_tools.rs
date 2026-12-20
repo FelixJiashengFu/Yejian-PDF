@@ -341,7 +341,7 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
     let total_pages = loaded.doc.page_count().max(1);
     let page = get_opt_u32(args, "page").unwrap_or(1);
     if page == 0 || page > total_pages {
-        bail!("Page {page} out of range (1..={total_pages})");
+        return Err(yejian_core::YejianError::PageOutOfRange { page, total_pages }.into());
     }
 
     let zoom = get_opt_u32(args, "zoom").unwrap_or(100).clamp(25, 500);

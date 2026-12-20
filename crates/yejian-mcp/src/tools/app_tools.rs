@@ -3,13 +3,13 @@
 
 use std::path::Path;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use yejian_core::{
     DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, PageRotation,
-    RenderPageRequest, SearchOptions, ThemeRenderOptions, encode_image, resolve_background,
-    resolve_paper_ink, search_document,
+    RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianError, encode_image,
+    resolve_background, resolve_paper_ink, search_document,
 };
 
 use crate::pdf_loader::load_pdf_source;
@@ -156,7 +156,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
     let page =
         get_opt_u32(args, "page").ok_or_else(|| anyhow!("Missing required parameter \"page\""))?;
     if page == 0 || page > total_pages {
-        bail!("Page {page} out of range (1..={total_pages})");
+        return Err(YejianError::PageOutOfRange { page, total_pages }.into());
     }
 
     let zoom = get_opt_u32(args, "zoom").unwrap_or(100).clamp(25, 500);
@@ -387,6 +387,7 @@ pub fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) -> Res
     let contrast = get_opt_f32(args, "contrast");
     let gamma = get_opt_f32(args, "gamma");
     let sharpen = get_opt_f32(args, "sharpen");
+    let language = get_opt_str(args, "language");
 
     let preferences = server
         .memory_store
@@ -402,6 +403,7 @@ pub fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) -> Res
             contrast,
             gamma,
             sharpen,
+            language,
             ..Default::default()
         })?;
 
