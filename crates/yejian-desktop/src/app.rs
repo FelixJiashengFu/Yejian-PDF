@@ -2458,8 +2458,6 @@ impl eframe::App for YejianDesktopApp {
                     let mut res = ViewportResources {
                         palette: &palette,
                         theme_opts: &theme_opts,
-                        bg_texture: self.bg_texture.as_ref(),
-                        bg_fallback_color: bg_fallback,
                         page_cache: &mut self.page_cache,
                         tile_cache: &mut self.tile_cache,
                         worker: &mut self.worker,
@@ -2473,8 +2471,6 @@ impl eframe::App for YejianDesktopApp {
                         ui,
                         &self.recent_books,
                         &self.recent_memories,
-                        self.bg_texture.as_ref(),
-                        bg_fallback,
                         &palette,
                         self.engine.backend_name(),
                     );
