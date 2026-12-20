@@ -2823,7 +2823,7 @@
         </button>
       </div>
       <div class="search-meta-row">
-        <span id="searchCounter">输入关键词以检索全文</span>
+        <span id="searchCounter" role="status" aria-live="polite" aria-atomic="true">输入关键词以检索全文</span>
         <div class="row-flex">
           <button class="btn icon-only btn-sm outlined" id="searchPrevBtn" title="上一处匹配" aria-label="上一处匹配" disabled>
             <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
@@ -2837,7 +2837,7 @@
     </div>
 
     <!-- Transient Status Toast -->
-    <div class="status-toast hidden" id="statusBanner" role="status" aria-live="polite"></div>
+    <div class="status-toast hidden" id="statusBanner" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- Main Workspace -->
     <div class="workspace-area">
@@ -2846,9 +2846,9 @@
         <div class="drawer-top">
           <div class="row-flex">
             <div class="segmented-tabs" role="tablist" aria-label="导航面板标签">
-              <button class="seg-tab active" role="tab" aria-selected="true" data-lefttab="thumbs">缩略图</button>
-              <button class="seg-tab" role="tab" aria-selected="false" data-lefttab="outline">目录</button>
-              <button class="seg-tab" role="tab" aria-selected="false" data-lefttab="notes">笔记</button>
+              <button class="seg-tab active" id="tabLeftThumbs" role="tab" aria-selected="true" aria-controls="panelThumbs" tabindex="0" data-lefttab="thumbs">缩略图</button>
+              <button class="seg-tab" id="tabLeftOutline" role="tab" aria-selected="false" aria-controls="panelOutline" tabindex="-1" data-lefttab="outline">目录</button>
+              <button class="seg-tab" id="tabLeftNotes" role="tab" aria-selected="false" aria-controls="panelNotes" tabindex="-1" data-lefttab="notes">笔记</button>
             </div>
             <button class="btn icon-only btn-sm" id="closeLeftDrawerBtn" aria-label="关闭左侧栏">
               <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -2856,16 +2856,16 @@
           </div>
         </div>
 
-        <div class="drawer-body" id="panelThumbs" role="tabpanel">
+        <div class="drawer-body" id="panelThumbs" role="tabpanel" aria-labelledby="tabLeftThumbs">
           <div class="thumb-grid" id="thumbGrid"></div>
           <button class="btn outlined hidden" id="thumbLoadMoreBtn" style="width:100%;">加载更多缩略图</button>
         </div>
 
-        <div class="drawer-body hidden" id="panelOutline" role="tabpanel">
+        <div class="drawer-body hidden" id="panelOutline" role="tabpanel" aria-labelledby="tabLeftOutline">
           <ul class="outline-list" id="outlineTree"></ul>
         </div>
 
-        <div class="drawer-body hidden" id="panelNotes" role="tabpanel">
+        <div class="drawer-body hidden" id="panelNotes" role="tabpanel" aria-labelledby="tabLeftNotes">
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
               <h2 class="section-label">页签书签</h2>
@@ -2929,10 +2929,10 @@
             </button>
           </div>
           <div class="underline-tabs" role="tablist" aria-label="外观分类">
-            <button class="underline-tab active" role="tab" aria-selected="true" data-apptab="ink">
+            <button class="underline-tab active" id="tabAppInk" role="tab" aria-selected="true" aria-controls="appTabInk" tabindex="0" data-apptab="ink">
               纸墨 <span class="count">15</span>
             </button>
-            <button class="underline-tab" role="tab" aria-selected="false" data-apptab="bg">
+            <button class="underline-tab" id="tabAppBg" role="tab" aria-selected="false" aria-controls="appTabBg" tabindex="-1" data-apptab="bg">
               背景 <span class="count">24</span>
             </button>
           </div>
@@ -2940,7 +2940,7 @@
 
         <div class="drawer-body">
           <!-- Tab: 15 Paper-Ink Themes + Custom Paper-Ink -->
-          <div id="appTabInk" style="display:flex;flex-direction:column;gap:16px;">
+          <div id="appTabInk" role="tabpanel" aria-labelledby="tabAppInk" style="display:flex;flex-direction:column;gap:16px;">
             <div>
               <div class="section-head">
                 <h3 class="section-label">页面纸墨</h3>
@@ -2977,19 +2977,19 @@
           </div>
 
           <!-- Tab: 24 Reading Backgrounds + Custom Background -->
-          <div id="appTabBg" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+          <div id="appTabBg" class="hidden" role="tabpanel" aria-labelledby="tabAppBg" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div class="section-head">
                 <h3 class="section-label">阅读背景</h3>
                 <span class="section-hint">24 SCENES</span>
               </div>
               <div class="group-pills" role="tablist" aria-label="背景分组">
-                <button class="group-pill active" data-bggroup="solid">素色</button>
-                <button class="group-pill" data-bggroup="gradient">渐变</button>
-                <button class="group-pill" data-bggroup="texture">纹理</button>
-                <button class="group-pill" data-bggroup="atmosphere">氛围</button>
+                <button class="group-pill" id="tabBgGroupSolid" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="solid">素色</button>
+                <button class="group-pill" id="tabBgGroupGradient" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="gradient">渐变</button>
+                <button class="group-pill" id="tabBgGroupTexture" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="texture">纹理</button>
+                <button class="group-pill active" id="tabBgGroupAtmosphere" role="tab" aria-selected="true" aria-controls="bgGrid" tabindex="0" data-bggroup="atmosphere">氛围</button>
               </div>
-              <div class="bg-grid" id="bgGrid"></div>
+              <div class="bg-grid" id="bgGrid" role="tabpanel" aria-labelledby="tabBgGroupAtmosphere"></div>
             </div>
 
             <div class="control-card">
@@ -3084,17 +3084,17 @@
       </button>
 
       <div class="zoom-control-wrap">
-        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-label="选择缩放比例，当前 100%" aria-expanded="false">100%</button>
+        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-label="选择缩放比例，当前 100%" aria-haspopup="menu" aria-controls="zoomPopover" aria-expanded="false">100%</button>
         <div class="zoom-popover" id="zoomPopover" role="menu" aria-label="缩放预设">
-          <button class="zoom-preset-btn" data-zoom="50">50%</button>
-          <button class="zoom-preset-btn" data-zoom="75">75%</button>
-          <button class="zoom-preset-btn" data-zoom="100">100%</button>
-          <button class="zoom-preset-btn" data-zoom="125">125%</button>
-          <button class="zoom-preset-btn" data-zoom="150">150%</button>
-          <button class="zoom-preset-btn" data-zoom="200">200%</button>
-          <button class="zoom-preset-btn" data-zoom="300">300%</button>
-          <button class="zoom-preset-btn" data-zoom="400">400%</button>
-          <button class="zoom-preset-btn" data-zoom="500">500%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="50">50%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="75">75%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="true" tabindex="-1" data-zoom="100">100%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="125">125%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="150">150%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="200">200%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="300">300%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="400">400%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="500">500%</button>
         </div>
       </div>
 
@@ -3102,7 +3102,7 @@
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
-      <button class="btn icon-only btn-sm" id="fitWidthBtn" title="适合宽度 (0)" aria-label="适合宽度">
+      <button class="btn icon-only btn-sm" id="fitWidthBtn" title="适合宽度 (0)" aria-label="适合宽度" aria-pressed="true">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="7 8 3 12 7 16"></polyline>
           <polyline points="17 8 21 12 17 16"></polyline>
@@ -3221,6 +3221,196 @@
          2. Safe Utilities & Linear-Light Color LUTs
          ========================================================================= */
       const $ = (id) => document.getElementById(id);
+
+      /* =========================================================================
+         2a. Shared ARIA Widget Helpers (Tablist, Menu Popover, Toggle, Current, Live)
+         ========================================================================= */
+      function setPressedState(el, isPressed, activeClass = 'active') {
+        if (!el) return;
+        const pressed = Boolean(isPressed);
+        el.classList.toggle(activeClass, pressed);
+        el.setAttribute('aria-pressed', String(pressed));
+      }
+
+      function setCurrentState(el, isCurrent, token = 'page', activeClass = 'active') {
+        if (!el) return;
+        const active = Boolean(isCurrent);
+        el.classList.toggle(activeClass, active);
+        if (active) {
+          el.setAttribute('aria-current', token);
+        } else {
+          el.removeAttribute('aria-current');
+        }
+      }
+
+      function announceLiveStatus(el, message, { assertive = false } = {}) {
+        if (!el) return;
+        el.setAttribute('role', assertive ? 'alert' : 'status');
+        el.setAttribute('aria-live', assertive ? 'assertive' : 'polite');
+        el.setAttribute('aria-atomic', 'true');
+        el.textContent = message;
+      }
+
+      function createTablistController({ container, tabSelector, getKey, sharedPanel = null, onSelect }) {
+        const tabs = Array.from(container.querySelectorAll(tabSelector));
+
+        function sync(activeKey) {
+          let activeTab = null;
+          tabs.forEach((tab) => {
+            const isActive = getKey(tab) === activeKey;
+            tab.setAttribute('role', 'tab');
+            tab.classList.toggle('active', isActive);
+            tab.setAttribute('aria-selected', String(isActive));
+            tab.setAttribute('tabindex', isActive ? '0' : '-1');
+            if (isActive) activeTab = tab;
+          });
+          if (sharedPanel && activeTab && activeTab.id) {
+            sharedPanel.setAttribute('role', 'tabpanel');
+            sharedPanel.setAttribute('aria-labelledby', activeTab.id);
+          }
+        }
+
+        function activateTab(tab, { focus = false } = {}) {
+          if (!tab) return;
+          const key = getKey(tab);
+          sync(key);
+          if (typeof onSelect === 'function') onSelect(key, tab);
+          if (focus) tab.focus();
+        }
+
+        tabs.forEach((tab, idx) => {
+          tab.addEventListener('click', () => activateTab(tab, { focus: false }));
+          tab.addEventListener('keydown', (e) => {
+            let nextIdx = -1;
+            if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+            else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === 'Home') nextIdx = 0;
+            else if (e.key === 'End') nextIdx = tabs.length - 1;
+            if (nextIdx === -1) return;
+            e.preventDefault();
+            e.stopPropagation();
+            activateTab(tabs[nextIdx], { focus: true });
+          });
+        });
+
+        return { sync, activateTab, tabs };
+      }
+
+      function createMenuPopoverController({ trigger, menu, itemSelector, onSelect }) {
+        const items = Array.from(menu.querySelectorAll(itemSelector));
+        trigger.setAttribute('aria-haspopup', 'menu');
+        if (menu.id) trigger.setAttribute('aria-controls', menu.id);
+
+        function isOpen() {
+          return menu.classList.contains('open');
+        }
+
+        function focusItem(index) {
+          if (!items.length) return;
+          const wrapped = ((index % items.length) + items.length) % items.length;
+          items[wrapped].focus();
+        }
+
+        function getCheckedIndex() {
+          return items.findIndex((item) => item.getAttribute('aria-checked') === 'true');
+        }
+
+        function open({ focusStrategy = 'checked' } = {}) {
+          menu.classList.add('open');
+          trigger.setAttribute('aria-expanded', 'true');
+          const checkedIdx = getCheckedIndex();
+          if (focusStrategy === 'last') {
+            focusItem(checkedIdx >= 0 ? checkedIdx : items.length - 1);
+          } else {
+            focusItem(checkedIdx >= 0 ? checkedIdx : 0);
+          }
+        }
+
+        function close({ restoreFocus = false } = {}) {
+          const wasOpen = isOpen();
+          menu.classList.remove('open');
+          trigger.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && wasOpen) {
+            trigger.focus();
+          }
+        }
+
+        function toggle() {
+          if (isOpen()) close({ restoreFocus: false });
+          else open({ focusStrategy: 'checked' });
+        }
+
+        function syncChecked(predicate) {
+          items.forEach((item) => {
+            const checked = Boolean(predicate(item));
+            item.setAttribute('role', 'menuitemradio');
+            item.setAttribute('aria-checked', String(checked));
+            item.setAttribute('tabindex', '-1');
+            item.classList.toggle('active', checked);
+          });
+        }
+
+        trigger.addEventListener('click', () => toggle());
+        trigger.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopPropagation();
+            open({ focusStrategy: 'checked' });
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            open({ focusStrategy: 'last' });
+          } else if (e.key === 'Escape' && isOpen()) {
+            e.preventDefault();
+            e.stopPropagation();
+            close({ restoreFocus: true });
+          }
+        });
+
+        items.forEach((item, idx) => {
+          item.addEventListener('click', () => {
+            if (typeof onSelect === 'function') onSelect(item);
+            close({ restoreFocus: false });
+          });
+          item.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(idx + 1);
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(idx - 1);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(0);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(items.length - 1);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (typeof onSelect === 'function') onSelect(item);
+              close({ restoreFocus: true });
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              close({ restoreFocus: true });
+            } else if (e.key === 'Tab') {
+              close({ restoreFocus: false });
+            }
+          });
+        });
+
+        return { open, close, toggle, isOpen, syncChecked, items };
+      }
+
+      let leftTabsCtrl = null;
+      let appTabsCtrl = null;
+      let bgGroupTabsCtrl = null;
+      let zoomMenuCtrl = null;
 
       function clamp(val, min, max) {
         return Math.min(max, Math.max(min, val));
@@ -4399,9 +4589,15 @@
         const zoomBtn = $('zoomBtn');
         zoomBtn.textContent = `${state.zoom}%`;
         zoomBtn.setAttribute('aria-label', `选择缩放比例，当前 ${state.zoom}%`);
-        document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
-          btn.classList.toggle('active', Number(btn.dataset.zoom) === state.zoom);
-        });
+        if (zoomMenuCtrl) {
+          zoomMenuCtrl.syncChecked((btn) => Number(btn.dataset.zoom) === state.zoom);
+        } else {
+          document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
+            const checked = Number(btn.dataset.zoom) === state.zoom;
+            btn.classList.toggle('active', checked);
+            btn.setAttribute('aria-checked', String(checked));
+          });
+        }
       }
 
       function updateClarityBadge(physW, physH, dpr, isExact) {
@@ -4694,16 +4890,18 @@
         const bgGrid = $('bgGrid');
         const filtered = BACKGROUNDS.filter((b) => b.group === state.bgGroup);
         bgGrid.innerHTML = filtered
-          .map(
-            (b) => `
-            <button class="bg-card ${!state.customBgUrl && b.id === state.background ? 'active' : ''}" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})">
+          .map((b) => {
+            const active = !state.customBgUrl && b.id === state.background;
+            return `
+            <button class="bg-card ${active ? 'active' : ''}" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})" aria-pressed="${active}">
               <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
               <span class="bg-card-name">${b.nameZh}</span>
-            </button>`
-          )
+            </button>`;
+          })
           .join('');
 
         bgGrid.querySelectorAll('[data-bg]').forEach((btn) => {
+          setPressedState(btn, !state.customBgUrl && btn.dataset.bg === state.background);
           btn.onclick = () => {
             state.background = btn.dataset.bg;
             state.customBgUrl = null;
@@ -4712,15 +4910,23 @@
           };
         });
 
-        document.querySelectorAll('[data-bggroup]').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.bggroup === state.bgGroup);
-        });
+        if (bgGroupTabsCtrl) {
+          bgGroupTabsCtrl.sync(state.bgGroup);
+        } else {
+          document.querySelectorAll('[data-bggroup]').forEach((btn) => {
+            const active = btn.dataset.bggroup === state.bgGroup;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', String(active));
+            btn.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
 
         // 15 Paper-Ink Aa Preview Cards
         const inkGrid = $('inkGrid');
-        inkGrid.innerHTML = PAPER_INKS.map(
-          (p) => `
-          <button class="ink-card ${p.id === state.paperInk ? 'active' : ''}" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})">
+        inkGrid.innerHTML = PAPER_INKS.map((p) => {
+          const active = p.id === state.paperInk;
+          return `
+          <button class="ink-card ${active ? 'active' : ''}" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})" aria-pressed="${active}">
             <span class="ink-preview" style="background:${p.paperColor};color:${p.inkColor};">
               <span class="ink-aa">Aa</span>
               <span class="ink-lines">
@@ -4730,10 +4936,11 @@
               ${p.badge ? `<span class="ink-color-badge">${p.badge}</span>` : ''}
             </span>
             <span class="ink-card-name">${p.nameZh}</span>
-          </button>`
-        ).join('');
+          </button>`;
+        }).join('');
 
         inkGrid.querySelectorAll('[data-ink]').forEach((btn) => {
+          setPressedState(btn, btn.dataset.ink === state.paperInk);
           btn.onclick = () => {
             state.paperInk = btn.dataset.ink;
             updateAppearanceSummary();
@@ -4781,10 +4988,10 @@
         const el = $('statusBanner');
         if (!msg) {
           el.classList.add('hidden');
-          el.textContent = '';
+          announceLiveStatus(el, '');
           return;
         }
-        el.textContent = msg;
+        announceLiveStatus(el, msg);
         el.classList.remove('hidden');
         if (autoClearMs > 0) {
           statusHideTimer = window.setTimeout(() => {
@@ -4810,28 +5017,21 @@
         const pct = state.totalPages > 0 ? Math.round((state.page / state.totalPages) * 100) : 0;
         $('progressLine').style.width = `${pct}%`;
 
-        $('toggleDualBtn').classList.toggle('active', state.dualPage);
-        $('toggleDualBtn').setAttribute('aria-pressed', String(state.dualPage));
-        $('moreDualBtn').classList.toggle('active', state.dualPage);
-        $('moreDualBtn').setAttribute('aria-pressed', String(state.dualPage));
-        $('toggleRulerBtn').classList.toggle('active', state.readingRuler);
-        $('toggleRulerBtn').setAttribute('aria-pressed', String(state.readingRuler));
-        $('moreRulerBtn').classList.toggle('active', state.readingRuler);
-        $('moreRulerBtn').setAttribute('aria-pressed', String(state.readingRuler));
-        $('toggleFullscreenBtn').classList.toggle('active', state.zenFullscreen);
-        $('toggleFullscreenBtn').setAttribute('aria-pressed', String(state.zenFullscreen));
-        $('fitWidthBtn').classList.toggle('active', state.fitMode === 'width');
-        $('fitPageBtn').classList.toggle('active', state.fitMode === 'page');
-        $('fitPageBtn').setAttribute('aria-pressed', String(state.fitMode === 'page'));
-        $('moreFitPageBtn').classList.toggle('active', state.fitMode === 'page');
-        $('moreFitPageBtn').setAttribute('aria-pressed', String(state.fitMode === 'page'));
+        setPressedState($('toggleDualBtn'), state.dualPage);
+        setPressedState($('moreDualBtn'), state.dualPage);
+        setPressedState($('toggleRulerBtn'), state.readingRuler);
+        setPressedState($('moreRulerBtn'), state.readingRuler);
+        setPressedState($('toggleFullscreenBtn'), state.zenFullscreen);
+        setPressedState($('fitWidthBtn'), state.fitMode === 'width');
+        setPressedState($('fitPageBtn'), state.fitMode === 'page');
+        setPressedState($('moreFitPageBtn'), state.fitMode === 'page');
 
         const activePages = state.dualPage ? [state.page, state.page + 1] : [state.page];
         document.querySelectorAll('.thumb-item').forEach((item) => {
-          item.classList.toggle('active', activePages.includes(Number(item.dataset.page)));
+          setCurrentState(item, activePages.includes(Number(item.dataset.page)), 'page');
         });
         document.querySelectorAll('.outline-btn').forEach((btn) => {
-          btn.classList.toggle('active', Number(btn.dataset.page) === state.page);
+          setCurrentState(btn, Number(btn.dataset.page) === state.page, 'page');
         });
 
         $('noteEditorLabel').textContent = `第 ${state.page} 页阅读笔记`;
@@ -4847,8 +5047,7 @@
         const isCurrentBm = bmPages.has(state.page);
         $('pageSlotA').classList.toggle('bookmarked', isCurrentBm);
         $('pageSlotB').classList.toggle('bookmarked', state.dualPage && bmPages.has(state.page + 1));
-        $('quickBookmarkBtn').classList.toggle('active', isCurrentBm);
-        $('quickBookmarkBtn').setAttribute('aria-pressed', String(isCurrentBm));
+        setPressedState($('quickBookmarkBtn'), isCurrentBm);
         $('quickBookmarkSvg').style.fill = isCurrentBm ? 'currentColor' : 'none';
         $('toggleBookmarkBtn').textContent = isCurrentBm ? '取消本页书签' : '收藏当前页';
       }
@@ -4933,10 +5132,12 @@
 
           const items = Array.isArray(res.thumbnails) ? res.thumbnails : [];
           const frag = document.createDocumentFragment();
+          const activePages = state.dualPage ? [state.page, state.page + 1] : [state.page];
           for (const t of items) {
             const btn = document.createElement('button');
-            btn.className = `thumb-item ${t.page === state.page ? 'active' : ''}`;
+            btn.className = 'thumb-item';
             btn.dataset.page = String(t.page);
+            setCurrentState(btn, activePages.includes(t.page), 'page');
             const img = document.createElement('img');
             img.src = t.dataUrl;
             img.alt = `第 ${t.page} 页`;
@@ -5013,8 +5214,9 @@
         list.innerHTML = items
           .map((item, idx) => {
             const pad = 8 + Math.min(item.level, 5) * 14;
+            const isCurrent = item.page === state.page;
             return `<li>
-              <button class="outline-btn ${item.page === state.page ? 'active' : ''}" data-outline-idx="${idx}" data-page="${item.page || ''}" style="padding-left:${pad}px;">
+              <button class="outline-btn ${isCurrent ? 'active' : ''}"${isCurrent ? ' aria-current="page"' : ''} data-outline-idx="${idx}" data-page="${item.page || ''}" style="padding-left:${pad}px;">
                 <span>${escapeHtml(item.title)}</span>
                 <span class="outline-page">${item.page ? `P.${item.page}` : ''}</span>
               </button>
@@ -5022,6 +5224,7 @@
           })
           .join('');
         list.querySelectorAll('.outline-btn').forEach((btn) => {
+          setCurrentState(btn, Number(btn.dataset.page) === state.page, 'page');
           btn.onclick = () => {
             const p = Number(btn.dataset.page);
             if (Number.isFinite(p) && p >= 1) {
@@ -5276,7 +5479,7 @@
         $('searchNextBtn').disabled = true;
 
         if (!query) {
-          counter.textContent = '输入关键词以检索全文';
+          announceLiveStatus(counter, '输入关键词以检索全文');
           out.innerHTML = '';
           renderSearchHighlightsForSlot('A', state.page);
           return;
@@ -5286,12 +5489,12 @@
           try {
             new RegExp(query);
           } catch (e) {
-            counter.textContent = `正则表达式无效：${e.message}`;
+            announceLiveStatus(counter, `正则表达式无效：${e.message}`, { assertive: true });
             return;
           }
         }
 
-        counter.textContent = '正在检索全文…';
+        announceLiveStatus(counter, '正在检索全文…');
         out.innerHTML = '';
 
         try {
@@ -5319,7 +5522,7 @@
           const matches = Array.isArray(res.matches) ? res.matches : [];
           state.searchMatches = matches;
           if (!matches.length) {
-            counter.textContent = '未找到匹配内容';
+            announceLiveStatus(counter, '未找到匹配内容');
             out.innerHTML = '<div class="empty-state" style="padding:14px;">无匹配结果，请尝试更换关键词</div>';
             renderSearchHighlightsForSlot('A', state.page);
             return;
@@ -5331,19 +5534,20 @@
           renderSearchResultsList(res.totalMatches || matches.reduce((s, m) => s + (m.count || 1), 0));
           jumpToSearchMatch(0);
         } catch (err) {
-          counter.textContent = err instanceof Error ? err.message : String(err);
+          announceLiveStatus(counter, err instanceof Error ? err.message : String(err), { assertive: true });
         }
       }
 
       function renderSearchResultsList(totalHits) {
         const out = $('searchResults');
         const totalPagesHit = state.searchMatches.length;
-        $('searchCounter').textContent = `第 ${state.searchActiveIdx + 1} / ${totalPagesHit} 页命中（共 ${totalHits} 处）`;
+        announceLiveStatus($('searchCounter'), `第 ${state.searchActiveIdx + 1} / ${totalPagesHit} 页命中（共 ${totalHits} 处）`);
 
         out.innerHTML = state.searchMatches
           .map((m, idx) => {
             const snippet = (Array.isArray(m.snippets) && m.snippets[0]) || '';
-            return `<button class="search-hit ${idx === state.searchActiveIdx ? 'current' : ''}" data-hit-idx="${idx}">
+            const isCurrent = idx === state.searchActiveIdx;
+            return `<button class="search-hit ${isCurrent ? 'current' : ''}"${isCurrent ? ' aria-current="true"' : ''} data-hit-idx="${idx}">
               <div class="search-hit-head">
                 <span>第 ${m.page} 页</span>
                 <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${m.count || 1} 处</span>
@@ -5354,6 +5558,7 @@
           .join('');
 
         out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
+          setCurrentState(btn, Number(btn.dataset.hitIdx) === state.searchActiveIdx, 'true', 'current');
           btn.onclick = () => jumpToSearchMatch(Number(btn.dataset.hitIdx));
         });
       }
@@ -5557,7 +5762,10 @@
           $('toggleAppearanceBtn').classList.remove('active');
           $('toggleAppearanceBtn').setAttribute('aria-expanded', 'false');
         }
-        if (id === 'zoomPopover') $('zoomBtn').setAttribute('aria-expanded', 'false');
+        if (id === 'zoomPopover') {
+          if (zoomMenuCtrl) zoomMenuCtrl.close({ restoreFocus: false });
+          else $('zoomBtn').setAttribute('aria-expanded', 'false');
+        }
         if (id === 'moreActionsPopover') {
           $('moreActionsBtn').classList.remove('active');
           $('moreActionsBtn').setAttribute('aria-expanded', 'false');
@@ -5580,11 +5788,16 @@
 
       function setLeftTab(tab) {
         state.leftTab = tab;
-        document.querySelectorAll('[data-lefttab]').forEach((btn) => {
-          const active = btn.dataset.lefttab === tab;
-          btn.classList.toggle('active', active);
-          btn.setAttribute('aria-selected', String(active));
-        });
+        if (leftTabsCtrl) {
+          leftTabsCtrl.sync(tab);
+        } else {
+          document.querySelectorAll('[data-lefttab]').forEach((btn) => {
+            const active = btn.dataset.lefttab === tab;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', String(active));
+            btn.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
         $('panelThumbs').classList.toggle('hidden', tab !== 'thumbs');
         $('panelOutline').classList.toggle('hidden', tab !== 'outline');
         $('panelNotes').classList.toggle('hidden', tab !== 'notes');
@@ -5605,11 +5818,16 @@
 
       function setAppearanceTab(tab) {
         state.appTab = tab;
-        document.querySelectorAll('[data-apptab]').forEach((btn) => {
-          const active = btn.dataset.apptab === tab;
-          btn.classList.toggle('active', active);
-          btn.setAttribute('aria-selected', String(active));
-        });
+        if (appTabsCtrl) {
+          appTabsCtrl.sync(tab);
+        } else {
+          document.querySelectorAll('[data-apptab]').forEach((btn) => {
+            const active = btn.dataset.apptab === tab;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', String(active));
+            btn.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
         $('appTabInk').classList.toggle('hidden', tab !== 'ink');
         $('appTabBg').classList.toggle('hidden', tab !== 'bg');
       }
@@ -5770,13 +5988,11 @@
         };
         $('searchCaseBtn').onclick = () => {
           state.searchCase = !state.searchCase;
-          $('searchCaseBtn').classList.toggle('active', state.searchCase);
-          $('searchCaseBtn').setAttribute('aria-pressed', String(state.searchCase));
+          setPressedState($('searchCaseBtn'), state.searchCase);
         };
         $('searchRegexBtn').onclick = () => {
           state.searchRegex = !state.searchRegex;
-          $('searchRegexBtn').classList.toggle('active', state.searchRegex);
-          $('searchRegexBtn').setAttribute('aria-pressed', String(state.searchRegex));
+          setPressedState($('searchRegexBtn'), state.searchRegex);
         };
         $('searchPrevBtn').onclick = () => jumpToSearchMatch(state.searchActiveIdx - 1);
         $('searchNextBtn').onclick = () => jumpToSearchMatch(state.searchActiveIdx + 1);
@@ -5784,9 +6000,13 @@
         // Left drawer
         $('toggleDrawerBtn').onclick = () => toggleLeftDrawer();
         $('closeLeftDrawerBtn').onclick = () => toggleLeftDrawer(false);
-        document.querySelectorAll('[data-lefttab]').forEach((btn) => {
-          btn.onclick = () => setLeftTab(btn.dataset.lefttab);
+        leftTabsCtrl = createTablistController({
+          container: document.querySelector('#leftDrawer .segmented-tabs'),
+          tabSelector: '[data-lefttab]',
+          getKey: (btn) => btn.dataset.lefttab,
+          onSelect: (tab) => setLeftTab(tab),
         });
+        leftTabsCtrl.sync(state.leftTab);
         $('thumbLoadMoreBtn').onclick = () => void loadThumbnailsBatch(false);
         $('toggleBookmarkBtn').onclick = () => void toggleBookmarkForPage(state.page);
         $('quickBookmarkBtn').onclick = () => void toggleBookmarkForPage(state.page);
@@ -5842,15 +6062,25 @@
         // Right appearance & clarity drawer
         $('toggleAppearanceBtn').onclick = () => toggleAppearanceDrawer();
         $('closeAppearanceBtn').onclick = () => toggleAppearanceDrawer(false);
-        document.querySelectorAll('[data-apptab]').forEach((btn) => {
-          btn.onclick = () => setAppearanceTab(btn.dataset.apptab);
+        appTabsCtrl = createTablistController({
+          container: document.querySelector('#appearanceDrawer .underline-tabs'),
+          tabSelector: '[data-apptab]',
+          getKey: (btn) => btn.dataset.apptab,
+          onSelect: (tab) => setAppearanceTab(tab),
         });
-        document.querySelectorAll('[data-bggroup]').forEach((btn) => {
-          btn.onclick = () => {
-            state.bgGroup = btn.dataset.bggroup;
+        appTabsCtrl.sync(state.appTab);
+
+        bgGroupTabsCtrl = createTablistController({
+          container: document.querySelector('#appTabBg .group-pills'),
+          tabSelector: '[data-bggroup]',
+          getKey: (btn) => btn.dataset.bggroup,
+          sharedPanel: $('bgGrid'),
+          onSelect: (group) => {
+            state.bgGroup = group;
             renderAppearanceGrids();
-          };
+          },
         });
+        bgGroupTabsCtrl.sync(state.bgGroup);
 
         // Custom background upload & URL
         $('uploadBgBtn').onclick = () => $('customBgFile').click();
@@ -5964,20 +6194,18 @@
 
         $('zoomOutBtn').onclick = () => stepZoom(-1);
         $('zoomInBtn').onclick = () => stepZoom(1);
-        $('zoomBtn').onclick = () => {
-          const pop = $('zoomPopover');
-          const next = !pop.classList.contains('open');
-          pop.classList.toggle('open', next);
-          $('zoomBtn').setAttribute('aria-expanded', String(next));
-        };
-        document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
-          btn.onclick = () => {
+        zoomMenuCtrl = createMenuPopoverController({
+          trigger: $('zoomBtn'),
+          menu: $('zoomPopover'),
+          itemSelector: '.zoom-preset-btn',
+          onSelect: (btn) => {
             state.fitMode = 'custom';
             state.zoom = Number(btn.dataset.zoom);
-            closeOverlay('zoomPopover');
+            updateNavigationUi();
             scheduleHiDpiZoomRender(80);
-          };
+          },
         });
+        updateZoomControls();
         $('fitWidthBtn').onclick = () => {
           state.fitMode = 'width';
           state.zoom = 100;
@@ -6178,7 +6406,8 @@
             } else if ($('openPopover').classList.contains('open')) {
               closeOverlay('openPopover');
             } else if ($('zoomPopover').classList.contains('open')) {
-              closeOverlay('zoomPopover');
+              if (zoomMenuCtrl) zoomMenuCtrl.close({ restoreFocus: true });
+              else closeOverlay('zoomPopover');
             } else if ($('appearanceDrawer').classList.contains('open')) {
               toggleAppearanceDrawer(false);
             } else if ($('leftDrawer').classList.contains('open')) {
