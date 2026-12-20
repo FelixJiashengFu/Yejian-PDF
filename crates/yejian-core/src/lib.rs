@@ -58,9 +58,9 @@ pub use security::{
 pub use storage::{
     AnnotationStore, BookReadingStats, BookmarkEntry, DocumentAnnotations, DocumentMemory,
     DocumentMemoryPatch, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
-    InkStroke, InkTool, NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore,
-    ReadingSession, ReadingStatsStore, ReadingStatsSummary, default_data_dir,
-    export_annotations_to_markdown, make_doc_key, now_iso8601,
+    InkStroke, InkTool, MAX_TRACKED_VISITED_PAGES, NewReadingSession, PageNoteEntry,
+    ReadingMemoryState, ReadingMemoryStore, ReadingSession, ReadingStatsStore, ReadingStatsSummary,
+    default_data_dir, export_annotations_to_markdown, make_doc_key, now_iso8601,
 };
 pub use theme::{
     EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,
@@ -69,7 +69,8 @@ pub use theme::{
     resize_rgba_lanczos, suggest_ui_polarity_for_image,
 };
 pub use toolkit::{
-    DetailedPdfInfo, EmbeddedFontInfo, FileChecksumInfo, SplitMode, ToolkitOutputSummary,
+    DetailedPdfInfo, EmbeddedFontInfo, FileChecksumInfo, MAX_EXPANDED_PAGES,
+    MAX_PAGE_RANGE_SEGMENTS, MAX_SPLIT_RANGES, SplitMode, ToolkitOutputSummary,
     compute_file_sha256, extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges,
-    rotate_pages_and_save, split_pdf, verify_file_sha256,
+    parse_page_ranges_with_limit, rotate_pages_and_save, split_pdf, verify_file_sha256,
 };

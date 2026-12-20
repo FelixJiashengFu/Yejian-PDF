@@ -1267,3 +1267,99 @@ fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
     assert!(!html_res.html.contains("</script><img"));
     assert!(html_res.html.contains("function escHtml"));
 }
+
+#[test]
+fn page_range_and_reading_stats_limits_enforced() {
+    // Valid ranges (ascending, reverse, boundary) remain accepted
+    assert_eq!(
+        parse_page_ranges("1-3,5,8-10", 10).unwrap(),
+        vec![1, 2, 3, 5, 8, 9, 10]
+    );
+    assert_eq!(parse_page_ranges("3-1", 5).unwrap(), vec![3, 2, 1]);
+    assert_eq!(
+        parse_page_ranges_with_limit("1-5,10-8", 10, 8).unwrap(),
+        vec![1, 2, 3, 4, 5, 10, 9, 8]
+    );
+
+    // Oversized single range is rejected
+    assert!(matches!(
+        parse_page_ranges("1-100000", 100_000),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Overflow-prone range (start = 1, end = u32::MAX) is rejected without panicking
+    assert!(matches!(
+        parse_page_ranges(&format!("1-{}", u32::MAX), u32::MAX),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges(&format!("{}-1", u32::MAX), u32::MAX),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Repeated ranges expanding past MAX_EXPANDED_PAGES are rejected
+    let repeated = std::iter::repeat_n("1-100", 1000)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(matches!(
+        parse_page_ranges(&repeated, 100),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Excessive comma-separated segments (> MAX_PAGE_RANGE_SEGMENTS) are rejected
+    let too_many_segments = std::iter::repeat_n("1", MAX_PAGE_RANGE_SEGMENTS + 1)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(matches!(
+        parse_page_ranges(&too_many_segments, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Custom limit rejects both range and single-page overflows
+    assert!(matches!(
+        parse_page_ranges_with_limit("1-11", 20, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges_with_limit("1-10,11", 20, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges_with_limit("1", 10, 0),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // split_pdf rejects SplitMode::Ranges exceeding MAX_SPLIT_RANGES
+    let tmp = TempDir::new().unwrap();
+    let sample = sample_pdf_path();
+    let split_dir = tmp.path().join("split-too-many");
+    let too_many_ranges: Vec<String> = (0..=MAX_SPLIT_RANGES).map(|_| "1".to_string()).collect();
+    assert!(matches!(
+        split_pdf(&sample, &split_dir, SplitMode::Ranges(too_many_ranges)),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // ReadingStatsStore::record_session caps persisted pages_visited at MAX_TRACKED_VISITED_PAGES
+    let stats = ReadingStatsStore::new(tmp.path());
+    let doc_key = "huge-book.pdf::999999".to_string();
+    for batch in 0..12u32 {
+        let start = batch * 1000 + 1;
+        let end = start + 999;
+        stats
+            .record_session(NewReadingSession {
+                doc_key: doc_key.clone(),
+                file_name: "huge-book.pdf".into(),
+                file_path: None,
+                total_pages: 20_000,
+                started_at: now_iso8601(),
+                ended_at: now_iso8601(),
+                duration_secs: 60,
+                start_page: start,
+                end_page: end,
+                visited_pages: (start..=end).collect(),
+            })
+            .unwrap();
+    }
+    let book = stats.get_book_stats(&doc_key).unwrap();
+    assert_eq!(book.pages_visited.len(), MAX_TRACKED_VISITED_PAGES);
+}
