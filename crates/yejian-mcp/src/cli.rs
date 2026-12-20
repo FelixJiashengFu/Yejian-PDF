@@ -52,6 +52,14 @@ pub struct Cli {
     #[arg(long, value_name = "DIRS")]
     pub allowed_dirs: Option<String>,
 
+    /// Explicitly allow starting HTTP transport on a non-loopback host without an API key (unsafe)
+    #[arg(long, default_value_t = false)]
+    pub allow_unauthenticated_non_loopback: bool,
+
+    /// Explicitly allow starting HTTP transport on a non-loopback host without YEJIAN_ALLOWED_DIRS (unsafe)
+    #[arg(long, default_value_t = false)]
+    pub allow_unrestricted_non_loopback_dirs: bool,
+
     /// Override local data directory for reading-memory.json, annotations.json, reading-stats.json
     #[arg(long, value_name = "DIR")]
     pub data_dir: Option<PathBuf>,
@@ -124,6 +132,12 @@ impl Cli {
         }
         if let Some(ref dirs) = self.allowed_dirs {
             cfg.allowed_dirs = parse_allowed_dirs(dirs);
+        }
+        if self.allow_unauthenticated_non_loopback {
+            cfg.allow_unauthenticated_non_loopback = true;
+        }
+        if self.allow_unrestricted_non_loopback_dirs {
+            cfg.allow_unrestricted_non_loopback_dirs = true;
         }
         if let Some(ref data_dir) = self.data_dir {
             cfg.data_dir = data_dir.clone();
