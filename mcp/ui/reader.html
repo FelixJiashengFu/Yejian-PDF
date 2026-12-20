@@ -3073,7 +3073,7 @@
         <line x1="12" y1="18" x2="12" y2="12"></line>
         <polyline points="9 15 12 12 15 15"></polyline>
       </svg>
-      <span>松手以在页间 PDF 中打开文档</span>
+      <span data-i18n="drop.hint">松手以在页间 PDF 中打开文档</span>
     </div>
 
     <!-- Minimal Editorial Topbar -->
@@ -3082,7 +3082,7 @@
         <div class="brand-mark">
           <span class="brand-seal" aria-hidden="true">页</span>
           <div class="brand-text">
-            <span class="brand-name">页间</span>
+            <span class="brand-name" data-i18n="brand.name">页间</span>
             <span class="brand-sub">PDF READER</span>
           </div>
         </div>
@@ -3091,26 +3091,26 @@
           <h1 class="doc-title doc-title-loading" id="docTitle" title="正在加载文档…">正在加载文档…</h1>
           <span class="doc-pages" id="docPagesBadge">· —</span>
         </div>
-        <span class="clarity-badge" id="clarityBadge" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
+        <span class="clarity-badge" id="clarityBadge" data-i18n-title="clarity.badgeTitle" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
       </div>
 
-      <div class="action-cluster" role="toolbar" aria-label="阅读器工具栏">
+      <div class="action-cluster" role="toolbar" data-i18n-aria="toolbar.aria" aria-label="阅读器工具栏">
         <input type="file" id="fileInput" accept=".pdf,application/pdf" class="hidden" />
 
-        <button class="btn icon-only" id="openMenuBtn" title="打开 PDF / 最近阅读 (Ctrl/⌘+O)" aria-label="打开 PDF" aria-expanded="false">
+        <button class="btn icon-only" id="openMenuBtn" data-i18n-title="toolbar.openTitle" data-i18n-aria="toolbar.openAria" title="打开 PDF / 最近阅读 (Ctrl/⌘+O)" aria-label="打开 PDF" aria-expanded="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
           </svg>
         </button>
 
-        <button class="btn icon-only" id="toggleSearchBtn" title="全文搜索 (Ctrl/⌘+F)" aria-label="全文搜索" aria-expanded="false">
+        <button class="btn icon-only" id="toggleSearchBtn" data-i18n-title="toolbar.searchTitle" data-i18n-aria="toolbar.searchAria" title="全文搜索 (Ctrl/⌘+F)" aria-label="全文搜索" aria-expanded="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
         </button>
 
-        <button class="btn icon-only" id="toggleDrawerBtn" title="目录 / 缩略图 / 笔记 (T)" aria-label="文档侧边栏" aria-expanded="false">
+        <button class="btn icon-only" id="toggleDrawerBtn" data-i18n-title="toolbar.drawerTitle" data-i18n-aria="toolbar.drawerAria" title="目录 / 缩略图 / 笔记 (T)" aria-label="文档侧边栏" aria-expanded="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <rect x="3" y="4" width="18" height="16" rx="2"></rect>
             <line x1="9" y1="4" x2="9" y2="20"></line>
@@ -3119,14 +3119,14 @@
           </svg>
         </button>
 
-        <button class="btn icon-only hide-narrow" id="toggleDualBtn" title="单页 / 双页对开模式 (D)" aria-label="双页模式" aria-pressed="false">
+        <button class="btn icon-only hide-narrow" id="toggleDualBtn" data-i18n-title="toolbar.dualTitle" data-i18n-aria="toolbar.dualAria" title="单页 / 双页对开模式 (D)" aria-label="双页模式" aria-pressed="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2z"></path>
             <path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>
           </svg>
         </button>
 
-        <button class="btn icon-only hide-narrow" id="toggleRulerBtn" title="阅读专注标尺 (R)" aria-label="阅读标尺" aria-pressed="false">
+        <button class="btn icon-only hide-narrow" id="toggleRulerBtn" data-i18n-title="toolbar.rulerTitle" data-i18n-aria="toolbar.rulerAria" title="阅读专注标尺 (R)" aria-label="阅读标尺" aria-pressed="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <line x1="3" y1="7" x2="21" y2="7"></line>
             <rect x="3" y="10" width="18" height="4" rx="1"></rect>
@@ -3134,17 +3134,17 @@
           </svg>
         </button>
 
-        <button class="btn btn-pill-appearance" id="toggleAppearanceBtn" title="阅读外观与清晰度 (B)" aria-label="阅读外观" aria-expanded="false">
+        <button class="btn btn-pill-appearance" id="toggleAppearanceBtn" data-i18n-title="toolbar.appearanceTitle" data-i18n-aria="toolbar.appearanceAria" title="阅读外观与清晰度 (B)" aria-label="阅读外观" aria-expanded="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="9"></circle>
             <path d="M12 3a9 9 0 0 0 0 18v-9z"></path>
             <circle cx="15.5" cy="9" r="1"></circle>
             <circle cx="16.5" cy="13.5" r="1"></circle>
           </svg>
-          <span class="btn-label">外观</span>
+          <span class="btn-label" data-i18n="toolbar.appearance">外观</span>
         </button>
 
-        <button class="btn icon-only" id="toggleFullscreenBtn" title="禅定全屏 (F)" aria-label="全屏阅读" aria-pressed="false">
+        <button class="btn icon-only" id="toggleFullscreenBtn" data-i18n-title="toolbar.fullscreenTitle" data-i18n-aria="toolbar.fullscreenAria" title="禅定全屏 (F)" aria-label="全屏阅读" aria-pressed="false">
           <svg class="icon-svg" id="fullscreenIcon" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <polyline points="15 3 21 3 21 9"></polyline>
             <polyline points="9 21 3 21 3 15"></polyline>
@@ -3161,20 +3161,20 @@
           </svg>
         </button>
 
-        <button class="btn outlined hidden" id="askAiBtn" aria-label="AI 总结" title="发送当前页给 AI 助手提炼要点">
+        <button class="btn outlined hidden" id="askAiBtn" data-i18n-aria="toolbar.askAi" data-i18n-title="toolbar.askAiTitle" aria-label="AI 总结" title="发送当前页给 AI 助手提炼要点">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"></path>
           </svg>
-          <span>AI 总结</span>
+          <span data-i18n="toolbar.askAi">AI 总结</span>
         </button>
       </div>
     </header>
 
     <!-- Open Document / Recent Popover -->
-    <div class="floating-panel" id="openPopover" role="dialog" aria-label="打开 PDF 文档">
+    <div class="floating-panel" id="openPopover" role="dialog" data-i18n-aria="open.aria" aria-label="打开 PDF 文档">
       <div class="panel-title-row">
-        <h2 class="panel-title">打开文档</h2>
-        <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" aria-label="关闭">
+        <h2 class="panel-title" data-i18n="open.title">打开文档</h2>
+        <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" data-i18n-aria="common.close" aria-label="关闭">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -3186,30 +3186,30 @@
         <button class="connection-switch-btn" id="toggleServerFormBtn" type="button">切换</button>
       </div>
       <div class="row-flex">
-        <button class="btn btn-accent" id="openFileBtn" style="flex:1;">选择本地 PDF</button>
-        <button class="btn outlined" id="openSampleBtn">内置示例</button>
+        <button class="btn btn-accent" id="openFileBtn" style="flex:1;" data-i18n="open.chooseFile">选择本地 PDF</button>
+        <button class="btn outlined" id="openSampleBtn" data-i18n="open.sample">内置示例</button>
       </div>
       <div class="row-flex">
-        <label class="sr-only" for="pathInput">本地 PDF 绝对路径</label>
-        <input type="text" id="pathInput" class="input-field" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
-        <button class="btn outlined" id="openPathBtn">载入</button>
+        <label class="sr-only" for="pathInput" data-i18n="open.pathPlaceholder">本地 PDF 绝对路径</label>
+        <input type="text" id="pathInput" class="input-field" data-i18n-placeholder="open.pathPlaceholder" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
+        <button class="btn outlined" id="openPathBtn" data-i18n="open.loadPath">载入</button>
       </div>
       <div class="demo-mode-note hidden" id="demoModeNote">
         当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。
       </div>
       <div id="standaloneServerBox" class="standalone-server-box hidden">
-        <div class="section-hint">本地 MCP HTTP 连接</div>
+        <div class="section-hint" data-i18n="open.mcpHint">本地 MCP HTTP 连接</div>
         <div class="row-flex">
           <label class="sr-only" for="mcpUrlInput">本地 MCP HTTP 地址</label>
           <input type="url" id="mcpUrlInput" class="input-field" placeholder="http://127.0.0.1:3333/mcp" style="flex:1;" />
-          <button class="btn outlined btn-sm" id="connectMcpBtn" type="button">连接</button>
+          <button class="btn outlined btn-sm" id="connectMcpBtn" type="button" data-i18n="open.connect">连接</button>
         </div>
-        <input type="password" id="mcpApiKeyInput" class="input-field" placeholder="API key（可选）" aria-label="MCP API key" autocomplete="off" />
+        <input type="password" id="mcpApiKeyInput" class="input-field" data-i18n-placeholder="open.apiKeyPlaceholder" placeholder="API key（可选）" aria-label="MCP API key" autocomplete="off" />
         <div class="mcp-inline-error hidden" id="mcpConnectError" role="alert"></div>
       </div>
       <div>
         <div class="section-head" style="margin-bottom:6px;">
-          <h3 class="section-label">最近阅读</h3>
+          <h3 class="section-label" data-i18n="open.recent">最近阅读</h3>
           <span class="section-hint" id="modeIndicator">DEMO</span>
         </div>
         <div class="recent-list" id="recentList"></div>
@@ -3254,32 +3254,32 @@
     </div>
 
     <!-- Floating Full-Text Search Bar (Ctrl/Cmd+F) -->
-    <div class="floating-panel search-panel" id="searchBar" role="search" aria-label="文档全文搜索">
+    <div class="floating-panel search-panel" id="searchBar" role="search" data-i18n-aria="search.aria" aria-label="文档全文搜索">
       <div class="search-controls">
         <div class="search-input-wrap">
           <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:14px;height:14px;color:var(--ui-fg-subtle);" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="search" id="searchInput" placeholder="搜索文档内容… (Enter 查找)" aria-label="搜索关键词" />
-          <button class="search-flag-btn" id="searchCaseBtn" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
-          <button class="search-flag-btn" id="searchRegexBtn" title="正则表达式搜索" aria-label="正则表达式搜索" aria-pressed="false">.*</button>
+          <input type="search" id="searchInput" data-i18n-placeholder="search.placeholder" data-i18n-aria="search.inputAria" placeholder="搜索文档内容… (Enter 查找)" aria-label="搜索关键词" />
+          <button class="search-flag-btn" id="searchCaseBtn" data-i18n-title="search.caseTitle" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
+          <button class="search-flag-btn" id="searchRegexBtn" data-i18n-title="search.regexTitle" title="正则表达式搜索" aria-label="正则表达式搜索" aria-pressed="false">.*</button>
         </div>
         <button class="btn btn-accent btn-sm" id="searchGoBtn" aria-busy="false">
           <span class="btn-spinner" aria-hidden="true"></span>
-          <span class="btn-label-text">查找</span>
+          <span class="btn-label-text" data-i18n="search.find">查找</span>
         </button>
-        <button class="btn icon-only btn-sm" id="closeSearchBtn" aria-label="关闭搜索">
+        <button class="btn icon-only btn-sm" id="closeSearchBtn" data-i18n-aria="search.closeAria" aria-label="关闭搜索">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="search-meta-row">
-        <span id="searchCounter" role="status" aria-live="polite" aria-atomic="true">输入关键词以检索全文</span>
+        <span id="searchCounter" role="status" aria-live="polite" aria-atomic="true" data-i18n="search.idle">输入关键词以检索全文</span>
         <div class="row-flex">
-          <button class="btn icon-only btn-sm outlined" id="searchPrevBtn" title="上一处匹配" aria-label="上一处匹配" disabled>
+          <button class="btn icon-only btn-sm outlined" id="searchPrevBtn" data-i18n-title="search.prev" data-i18n-aria="search.prev" title="上一处匹配" aria-label="上一处匹配" disabled>
             <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
           </button>
-          <button class="btn icon-only btn-sm outlined" id="searchNextBtn" title="下一处匹配" aria-label="下一处匹配" disabled>
+          <button class="btn icon-only btn-sm outlined" id="searchNextBtn" data-i18n-title="search.next" data-i18n-aria="search.next" title="下一处匹配" aria-label="下一处匹配" disabled>
             <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
         </div>
@@ -3296,15 +3296,15 @@
         <div class="stage-render-progress-bar"></div>
       </div>
       <!-- Left Drawer: Thumbnails | TOC Outline | Bookmarks & Notes (T) -->
-      <aside class="side-drawer" id="leftDrawer" aria-label="缩略图、目录与笔记">
+      <aside class="side-drawer" id="leftDrawer" data-i18n-aria="left.aria" aria-label="缩略图、目录与笔记">
         <div class="drawer-top">
           <div class="row-flex">
-            <div class="segmented-tabs" role="tablist" aria-label="导航面板标签">
-              <button class="seg-tab active" id="tabLeftThumbs" role="tab" aria-selected="true" aria-controls="panelThumbs" tabindex="0" data-lefttab="thumbs">缩略图</button>
-              <button class="seg-tab" id="tabLeftOutline" role="tab" aria-selected="false" aria-controls="panelOutline" tabindex="-1" data-lefttab="outline">目录</button>
-              <button class="seg-tab" id="tabLeftNotes" role="tab" aria-selected="false" aria-controls="panelNotes" tabindex="-1" data-lefttab="notes">笔记</button>
+            <div class="segmented-tabs" role="tablist" data-i18n-aria="left.tabsAria" aria-label="导航面板标签">
+              <button class="seg-tab active" id="tabLeftThumbs" role="tab" aria-selected="true" aria-controls="panelThumbs" tabindex="0" data-lefttab="thumbs" data-i18n="left.thumbs">缩略图</button>
+              <button class="seg-tab" id="tabLeftOutline" role="tab" aria-selected="false" aria-controls="panelOutline" tabindex="-1" data-lefttab="outline" data-i18n="left.outline">目录</button>
+              <button class="seg-tab" id="tabLeftNotes" role="tab" aria-selected="false" aria-controls="panelNotes" tabindex="-1" data-lefttab="notes" data-i18n="left.notes">笔记</button>
             </div>
-            <button class="btn icon-only btn-sm" id="closeLeftDrawerBtn" aria-label="关闭左侧栏">
+            <button class="btn icon-only btn-sm" id="closeLeftDrawerBtn" data-i18n-aria="left.closeAria" aria-label="关闭左侧栏">
               <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
@@ -3312,7 +3312,7 @@
 
         <div class="drawer-body" id="panelThumbs" role="tabpanel" aria-labelledby="tabLeftThumbs">
           <div class="thumb-grid" id="thumbGrid"></div>
-          <button class="btn outlined hidden" id="thumbLoadMoreBtn" style="width:100%;">加载更多缩略图</button>
+          <button class="btn outlined hidden" id="thumbLoadMoreBtn" style="width:100%;" data-i18n="thumbs.loadMore">加载更多缩略图</button>
         </div>
 
         <div class="drawer-body hidden" id="panelOutline" role="tabpanel" aria-labelledby="tabLeftOutline">
@@ -3323,8 +3323,8 @@
           <div id="annotationSyncBanner" class="inline-retry-banner hidden" role="status" aria-live="polite"></div>
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
-              <h2 class="section-label">页签书签</h2>
-              <button class="btn outlined btn-sm" id="toggleBookmarkBtn">收藏当前页</button>
+              <h2 class="section-label" data-i18n="notes.bookmarksLabel">页签书签</h2>
+              <button class="btn outlined btn-sm" id="toggleBookmarkBtn" data-i18n="notes.addBookmark">收藏当前页</button>
             </div>
             <div id="bookmarksList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
@@ -3332,14 +3332,14 @@
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
               <h2 class="section-label"><label id="noteEditorLabel" for="noteInput">第 1 页阅读笔记</label></h2>
-              <button class="btn btn-accent btn-sm" id="saveNoteBtn">保存笔记</button>
+              <button class="btn btn-accent btn-sm" id="saveNoteBtn" data-i18n="notes.save">保存笔记</button>
             </div>
-            <textarea id="noteInput" class="textarea-field" rows="3" placeholder="在此记录关键结论、公式推导或批注…"></textarea>
+            <textarea id="noteInput" class="textarea-field" rows="3" data-i18n-placeholder="notes.placeholder" placeholder="在此记录关键结论、公式推导或批注…"></textarea>
           </div>
 
           <div class="notes-section" style="flex:1;">
             <div class="section-head" style="margin-bottom:0;">
-              <h2 class="section-label">全部笔记</h2>
+              <h2 class="section-label" data-i18n="notes.allNotes">全部笔记</h2>
               <span class="section-hint" id="notesCountHint">0 条</span>
             </div>
             <div id="notesList" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -3347,13 +3347,13 @@
         </div>
 
         <div class="drawer-footer hidden" id="notesFooter">
-          <button class="btn outlined btn-sm" id="copyMdBtn" style="flex:1;">复制 Markdown</button>
-          <button class="btn outlined btn-sm" id="downloadMdBtn" style="flex:1;">导出 .md</button>
+          <button class="btn outlined btn-sm" id="copyMdBtn" style="flex:1;" data-i18n="notes.copyMd">复制 Markdown</button>
+          <button class="btn outlined btn-sm" id="downloadMdBtn" style="flex:1;" data-i18n="notes.exportMd">导出 .md</button>
         </div>
       </aside>
 
       <!-- Reading Stage -->
-      <main class="stage-scroll" id="stageScroll" tabindex="0" aria-label="PDF 页面阅读区">
+      <main class="stage-scroll" id="stageScroll" tabindex="0" data-i18n-aria="stage.aria" aria-label="PDF 页面阅读区">
         <div class="stage-error-card hidden" id="stageErrorCard" role="alert" aria-live="assertive">
           <div class="stage-error-title" id="stageErrorTitle">页面加载失败</div>
           <div class="stage-error-msg" id="stageErrorMessage"></div>
@@ -3403,24 +3403,24 @@
       </main>
 
       <!-- Right Appearance & Clarity Drawer (B) -->
-      <aside class="side-drawer right" id="appearanceDrawer" aria-label="阅读外观与清晰度">
+      <aside class="side-drawer right" id="appearanceDrawer" data-i18n-aria="appearance.aria" aria-label="阅读外观与清晰度">
         <div class="drawer-top">
           <div class="row-flex" style="justify-content:space-between;align-items:flex-start;">
             <div>
               <div class="eyebrow">READING STYLE</div>
-              <h2 class="appearance-title">阅读外观</h2>
-              <p class="appearance-sub">背景与纸墨，各自成景。</p>
+              <h2 class="appearance-title" data-i18n="appearance.title">阅读外观</h2>
+              <p class="appearance-sub" data-i18n="appearance.subtitle">背景与纸墨，各自成景。</p>
             </div>
-            <button class="btn icon-only btn-sm" id="closeAppearanceBtn" aria-label="关闭外观面板">
+            <button class="btn icon-only btn-sm" id="closeAppearanceBtn" data-i18n-aria="appearance.closeAria" aria-label="关闭外观面板">
               <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
-          <div class="underline-tabs" role="tablist" aria-label="外观分类">
+          <div class="underline-tabs" role="tablist" data-i18n-aria="appearance.tabsAria" aria-label="外观分类">
             <button class="underline-tab active" id="tabAppInk" role="tab" aria-selected="true" aria-controls="appTabInk" tabindex="0" data-apptab="ink">
-              纸墨 <span class="count">15</span>
+              <span data-i18n="appearance.tabInk">纸墨</span> <span class="count">15</span>
             </button>
             <button class="underline-tab" id="tabAppBg" role="tab" aria-selected="false" aria-controls="appTabBg" tabindex="-1" data-apptab="bg">
-              背景 <span class="count">24</span>
+              <span data-i18n="appearance.tabBg">背景</span> <span class="count">24</span>
             </button>
           </div>
         </div>
@@ -3430,7 +3430,7 @@
           <div id="appTabInk" role="tabpanel" aria-labelledby="tabAppInk" style="display:flex;flex-direction:column;gap:16px;">
             <div>
               <div class="section-head">
-                <h3 class="section-label">页面纸墨</h3>
+                <h3 class="section-label" data-i18n="appearance.paperInkSection">页面纸墨</h3>
                 <span class="section-hint">15 PRESETS</span>
               </div>
               <div class="ink-grid" id="inkGrid"></div>
@@ -3438,7 +3438,7 @@
 
             <div>
               <div class="section-head">
-                <h3 class="section-label">自定义纸墨</h3>
+                <h3 class="section-label" data-i18n="appearance.customInkSection">自定义纸墨</h3>
                 <span class="section-hint">CUSTOM</span>
               </div>
               <div class="custom-ink-box" id="customInkPreview">
@@ -3450,12 +3450,12 @@
               </div>
               <div class="color-pickers-row">
                 <label class="color-picker-item">
-                  <span>纸张</span>
+                  <span data-i18n="appearance.paperColor">纸张</span>
                   <input type="color" id="customPaperPicker" class="color-swatch-input" value="#FAF3E0" />
                   <span class="hex-code" id="customPaperHex">#FAF3E0</span>
                 </label>
                 <label class="color-picker-item">
-                  <span>文字</span>
+                  <span data-i18n="appearance.inkColor">文字</span>
                   <input type="color" id="customInkPicker" class="color-swatch-input" value="#2B2118" />
                   <span class="hex-code" id="customInkHex">#2B2118</span>
                 </label>
@@ -3467,50 +3467,50 @@
           <div id="appTabBg" class="hidden" role="tabpanel" aria-labelledby="tabAppBg" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div class="section-head">
-                <h3 class="section-label">阅读背景</h3>
+                <h3 class="section-label" data-i18n="appearance.bgSection">阅读背景</h3>
                 <span class="section-hint">24 SCENES</span>
               </div>
-              <div class="group-pills" role="tablist" aria-label="背景分组">
-                <button class="group-pill" id="tabBgGroupSolid" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="solid">素色</button>
-                <button class="group-pill" id="tabBgGroupGradient" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="gradient">渐变</button>
-                <button class="group-pill" id="tabBgGroupTexture" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="texture">纹理</button>
-                <button class="group-pill active" id="tabBgGroupAtmosphere" role="tab" aria-selected="true" aria-controls="bgGrid" tabindex="0" data-bggroup="atmosphere">氛围</button>
+              <div class="group-pills" role="tablist" data-i18n-aria="appearance.bgGroupsAria" aria-label="背景分组">
+                <button class="group-pill" id="tabBgGroupSolid" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="solid" data-i18n="bgGroup.solid">素色</button>
+                <button class="group-pill" id="tabBgGroupGradient" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="gradient" data-i18n="bgGroup.gradient">渐变</button>
+                <button class="group-pill" id="tabBgGroupTexture" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="texture" data-i18n="bgGroup.texture">纹理</button>
+                <button class="group-pill active" id="tabBgGroupAtmosphere" role="tab" aria-selected="true" aria-controls="bgGrid" tabindex="0" data-bggroup="atmosphere" data-i18n="bgGroup.atmosphere">氛围</button>
               </div>
               <div class="bg-grid" id="bgGrid" role="tabpanel" aria-labelledby="tabBgGroupAtmosphere"></div>
             </div>
 
             <div class="control-card">
               <div class="section-head" style="margin-bottom:0;">
-                <h3 class="section-label">自定义背景图</h3>
-                <button class="btn btn-sm" id="clearCustomBgBtn" style="color:var(--ui-fg-muted);">清除</button>
+                <h3 class="section-label" data-i18n="appearance.customBgSection">自定义背景图</h3>
+                <button class="btn btn-sm" id="clearCustomBgBtn" style="color:var(--ui-fg-muted);" data-i18n="appearance.clear">清除</button>
               </div>
               <input type="file" id="customBgFile" accept="image/*" class="hidden" />
               <div class="row-flex">
-                <button class="btn outlined btn-sm" id="uploadBgBtn" style="flex:1;">本地图片</button>
-                <label class="sr-only" for="customBgUrlInput">自定义背景图 URL</label>
-                <input type="url" id="customBgUrlInput" class="input-field" placeholder="或输入图片 URL" style="flex:1.4;padding:4px 7px;font-size:11.5px;" />
-                <button class="btn outlined btn-sm" id="applyBgUrlBtn">应用</button>
+                <button class="btn outlined btn-sm" id="uploadBgBtn" style="flex:1;" data-i18n="appearance.localImage">本地图片</button>
+                <label class="sr-only" for="customBgUrlInput" data-i18n="appearance.imageUrlPlaceholder">自定义背景图 URL</label>
+                <input type="url" id="customBgUrlInput" class="input-field" data-i18n-placeholder="appearance.imageUrlPlaceholder" placeholder="或输入图片 URL" style="flex:1.4;padding:4px 7px;font-size:11.5px;" />
+                <button class="btn outlined btn-sm" id="applyBgUrlBtn" data-i18n="appearance.apply">应用</button>
               </div>
               <div class="slider-block">
                 <div class="slider-head">
-                  <span>背景暗度</span>
+                  <span data-i18n="appearance.dim">背景暗度</span>
                   <span class="slider-val" id="dimVal">0%</span>
                 </div>
-                <input type="range" id="dimSlider" min="0" max="60" step="1" value="0" aria-label="背景暗度" />
+                <input type="range" id="dimSlider" min="0" max="60" step="1" value="0" data-i18n-aria="appearance.dim" aria-label="背景暗度" />
               </div>
               <div class="slider-block">
                 <div class="slider-head">
-                  <span>背景虚化</span>
+                  <span data-i18n="appearance.blur">背景虚化</span>
                   <span class="slider-val" id="blurVal">0px</span>
                 </div>
-                <input type="range" id="blurSlider" min="0" max="16" step="1" value="0" aria-label="背景虚化" />
+                <input type="range" id="blurSlider" min="0" max="16" step="1" value="0" data-i18n-aria="appearance.blur" aria-label="背景虚化" />
               </div>
               <div class="slider-head">
-                <label for="uiToneSelect">界面文字色调</label>
+                <label for="uiToneSelect" data-i18n="appearance.uiTone">界面文字色调</label>
                 <select id="uiToneSelect" class="select-field" style="padding:4px 8px;font-size:11.5px;">
-                  <option value="auto">自动适配</option>
-                  <option value="dark">浅色文字（配深背景）</option>
-                  <option value="light">深色文字（配浅背景）</option>
+                  <option value="auto" data-i18n="appearance.toneAuto">自动适配</option>
+                  <option value="dark" data-i18n="appearance.toneDark">浅色文字（配深背景）</option>
+                  <option value="light" data-i18n="appearance.toneLight">深色文字（配浅背景）</option>
                 </select>
               </div>
             </div>
@@ -3519,29 +3519,40 @@
           <!-- Always-Accessible Clarity & Smart Image Controls -->
           <div class="control-card">
             <div class="section-head" style="margin-bottom:0;">
-              <h3 class="section-label">清晰度与护图</h3>
+              <h3 class="section-label" data-i18n="clarity.section">清晰度与护图</h3>
               <span class="section-hint">CLARITY</span>
             </div>
             <label class="switch-row">
               <span class="switch-copy">
-                <span class="switch-title">智能图像保护</span>
-                <span class="switch-desc">深色与纸墨主题下保留图表/照片原色</span>
+                <span class="switch-title" data-i18n="clarity.preserveImages">智能图像保护</span>
+                <span class="switch-desc" data-i18n="clarity.preserveImagesDesc">深色与纸墨主题下保留图表/照片原色</span>
               </span>
               <input type="checkbox" id="preserveImagesToggle" class="switch-input" checked />
             </label>
             <div class="slider-block">
               <div class="slider-head">
-                <span>画面对比度</span>
+                <span data-i18n="clarity.contrast">画面对比度</span>
                 <span class="slider-val" id="contrastVal">100%</span>
               </div>
-              <input type="range" id="contrastSlider" min="70" max="150" step="5" value="100" aria-label="画面对比度" />
+              <input type="range" id="contrastSlider" min="70" max="150" step="5" value="100" data-i18n-aria="clarity.contrast" aria-label="画面对比度" />
             </div>
             <div class="slider-block">
               <div class="slider-head">
-                <span>文字锐度</span>
+                <span data-i18n="clarity.sharpen">文字锐度</span>
                 <span class="slider-val" id="sharpenVal">0%</span>
               </div>
-              <input type="range" id="sharpenSlider" min="0" max="100" step="5" value="0" aria-label="文字锐度" />
+              <input type="range" id="sharpenSlider" min="0" max="100" step="5" value="0" data-i18n-aria="clarity.sharpen" aria-label="文字锐度" />
+            </div>
+          </div>
+
+          <!-- Compact Language Selector (中文 / English) -->
+          <div class="control-card" style="padding:10px 12px;">
+            <div class="row-flex" style="justify-content:space-between;align-items:center;gap:10px;">
+              <span class="section-label" data-i18n="lang.label">界面语言</span>
+              <div class="segmented-tabs" id="langSelector" role="group" data-i18n-aria="lang.aria" aria-label="界面语言" style="flex:0 0 auto;min-width:136px;">
+                <button type="button" class="seg-tab active" data-lang="zh-CN" aria-pressed="true">中文</button>
+                <button type="button" class="seg-tab" data-lang="en" aria-pressed="false">English</button>
+              </div>
             </div>
           </div>
 
@@ -3572,31 +3583,31 @@
 
         <div class="drawer-footer">
           <span id="appearanceSummary">当前 · 星空 / 夜间</span>
-          <button class="btn btn-sm" id="resetAppearanceBtn">恢复默认</button>
+          <button class="btn btn-sm" id="resetAppearanceBtn" data-i18n="appearance.reset">恢复默认</button>
         </div>
       </aside>
     </div>
 
     <!-- Floating Bottom Reading Capsule -->
-    <footer class="bottombar" id="bottombar" role="navigation" aria-label="翻页与缩放控制">
-      <button class="btn icon-only btn-sm" id="prevBtn" title="上一页 (← / PageUp)" aria-label="上一页">
+    <footer class="bottombar" id="bottombar" role="navigation" data-i18n-aria="bottom.aria" aria-label="翻页与缩放控制">
+      <button class="btn icon-only btn-sm" id="prevBtn" data-i18n-title="bottom.prevTitle" data-i18n-aria="bottom.prevAria" title="上一页 (← / PageUp)" aria-label="上一页">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
       </button>
-      <input type="number" id="pageInput" class="page-input" min="1" value="1" aria-label="当前页码" />
+      <input type="number" id="pageInput" class="page-input" min="1" value="1" data-i18n-aria="bottom.pageInputAria" aria-label="当前页码" />
       <span class="page-total" id="totalPagesLabel">/ —</span>
-      <button class="btn icon-only btn-sm" id="nextBtn" title="下一页 (→ / PageDown)" aria-label="下一页">
+      <button class="btn icon-only btn-sm" id="nextBtn" data-i18n-title="bottom.nextTitle" data-i18n-aria="bottom.nextAria" title="下一页 (→ / PageDown)" aria-label="下一页">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
       </button>
 
       <span class="v-divider" aria-hidden="true"></span>
 
-      <button class="btn icon-only btn-sm" id="zoomOutBtn" title="缩小 (-)" aria-label="缩小">
+      <button class="btn icon-only btn-sm" id="zoomOutBtn" data-i18n-title="bottom.zoomOutTitle" data-i18n-aria="bottom.zoomOutAria" title="缩小 (-)" aria-label="缩小">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
       <div class="zoom-control-wrap">
-        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-label="选择缩放比例，当前 100%" aria-haspopup="menu" aria-controls="zoomPopover" aria-expanded="false">100%</button>
-        <div class="zoom-popover" id="zoomPopover" role="menu" aria-label="缩放预设">
+        <button class="btn zoom-pill-btn" id="zoomBtn" data-i18n-title="bottom.zoomTitle" title="选择缩放比例 (25%–500%)" aria-label="选择缩放比例，当前 100%" aria-haspopup="menu" aria-controls="zoomPopover" aria-expanded="false">100%</button>
+        <div class="zoom-popover" id="zoomPopover" role="menu" data-i18n-aria="bottom.zoomPresetsAria" aria-label="缩放预设">
           <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="50">50%</button>
           <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="75">75%</button>
           <button class="zoom-preset-btn" role="menuitemradio" aria-checked="true" tabindex="-1" data-zoom="100">100%</button>
@@ -3609,11 +3620,11 @@
         </div>
       </div>
 
-      <button class="btn icon-only btn-sm" id="zoomInBtn" title="放大 (+)" aria-label="放大">
+      <button class="btn icon-only btn-sm" id="zoomInBtn" data-i18n-title="bottom.zoomInTitle" data-i18n-aria="bottom.zoomInAria" title="放大 (+)" aria-label="放大">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
-      <button class="btn icon-only btn-sm" id="fitWidthBtn" title="适合宽度 (0)" aria-label="适合宽度" aria-pressed="true">
+      <button class="btn icon-only btn-sm" id="fitWidthBtn" data-i18n-title="bottom.fitWidthTitle" data-i18n-aria="bottom.fitWidthAria" title="适合宽度 (0)" aria-label="适合宽度" aria-pressed="true">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="7 8 3 12 7 16"></polyline>
           <polyline points="17 8 21 12 17 16"></polyline>
@@ -3621,7 +3632,7 @@
         </svg>
       </button>
 
-      <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" title="适合整页" aria-label="适合整页" aria-pressed="false">
+      <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" data-i18n-title="bottom.fitPageTitle" data-i18n-aria="bottom.fitPageAria" title="适合整页" aria-label="适合整页" aria-pressed="false">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <rect x="4" y="4" width="16" height="16" rx="2"></rect>
           <polyline points="9 12 12 9 15 12"></polyline>
@@ -3629,14 +3640,14 @@
         </svg>
       </button>
 
-      <button class="btn icon-only btn-sm" id="rotateBtn" title="顺时针旋转 90° (Shift+R)" aria-label="旋转页面">
+      <button class="btn icon-only btn-sm" id="rotateBtn" data-i18n-title="bottom.rotateTitle" data-i18n-aria="bottom.rotateAria" title="顺时针旋转 90° (Shift+R)" aria-label="旋转页面">
         <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
       </button>
 
-      <button class="btn icon-only btn-sm" id="quickBookmarkBtn" title="收藏当前页" aria-label="收藏当前页" aria-pressed="false">
+      <button class="btn icon-only btn-sm" id="quickBookmarkBtn" data-i18n-title="bottom.bookmarkTitle" data-i18n-aria="bottom.bookmarkAria" title="收藏当前页" aria-label="收藏当前页" aria-pressed="false">
         <svg class="icon-svg" id="quickBookmarkSvg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
         </svg>
@@ -3651,16 +3662,16 @@
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
           </svg>
-          <h2 id="passwordModalTitle" style="margin:0;font-size:14px;font-weight:700;">此 PDF 受密码保护</h2>
+          <h2 id="passwordModalTitle" style="margin:0;font-size:14px;font-weight:700;" data-i18n="password.title">此 PDF 受密码保护</h2>
         </div>
-        <p id="passwordPromptHint" style="margin:0;font-size:12px;color:var(--ui-fg-muted);line-height:1.5;">
+        <p id="passwordPromptHint" style="margin:0;font-size:12px;color:var(--ui-fg-muted);line-height:1.5;" data-i18n="password.hint">
           请输入打开密码以继续阅读。
         </p>
-        <label class="sr-only" for="passwordInput">文档密码</label>
-        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" aria-describedby="passwordPromptHint" autocomplete="off" autofocus />
+        <label class="sr-only" for="passwordInput" data-i18n="password.placeholder">文档密码</label>
+        <input type="password" id="passwordInput" class="input-field" data-i18n-placeholder="password.placeholder" placeholder="输入文档密码…" aria-describedby="passwordPromptHint" autocomplete="off" autofocus />
         <div class="row-flex" style="justify-content:flex-end;gap:8px;">
-          <button class="btn outlined" id="passwordCancelBtn" type="button">取消</button>
-          <button class="btn btn-accent" id="passwordSubmitBtn" type="button">解锁并打开</button>
+          <button class="btn outlined" id="passwordCancelBtn" type="button" data-i18n="common.cancel">取消</button>
+          <button class="btn btn-accent" id="passwordSubmitBtn" type="button" data-i18n="password.submit">解锁并打开</button>
         </div>
       </div>
     </dialog>
@@ -3681,33 +3692,33 @@
 
       const BACKGROUNDS = [
         // Group 1: Solid (素色)
-        { id: 'rice_paper', nameZh: '宣纸', nameEn: 'Rice Paper', group: 'solid', groupZh: '素色', polarity: 'light', css: '#F3EFE6' },
-        { id: 'snow_white', nameZh: '雪白', nameEn: 'Snow White', group: 'solid', groupZh: '素色', polarity: 'light', css: '#F6F7F9' },
-        { id: 'cyan_mist', nameZh: '青雾', nameEn: 'Cyan Mist', group: 'solid', groupZh: '素色', polarity: 'light', css: '#E5ECEA' },
-        { id: 'sand_beige', nameZh: '米沙', nameEn: 'Sand Beige', group: 'solid', groupZh: '素色', polarity: 'light', css: '#EAE1D0' },
-        { id: 'ink_night', nameZh: '墨夜', nameEn: 'Ink Night', group: 'solid', groupZh: '素色', polarity: 'dark', css: '#12151B' },
-        { id: 'pine_soot', nameZh: '松烟', nameEn: 'Pine Soot', group: 'solid', groupZh: '素色', polarity: 'dark', css: '#1E2126' },
+        { id: 'rice_paper', nameZh: '宣纸', nameEn: 'Rice Paper', group: 'solid', groupZh: '素色', groupEn: 'Solid', polarity: 'light', css: '#F3EFE6' },
+        { id: 'snow_white', nameZh: '雪白', nameEn: 'Snow White', group: 'solid', groupZh: '素色', groupEn: 'Solid', polarity: 'light', css: '#F6F7F9' },
+        { id: 'cyan_mist', nameZh: '青雾', nameEn: 'Cyan Mist', group: 'solid', groupZh: '素色', groupEn: 'Solid', polarity: 'light', css: '#E5ECEA' },
+        { id: 'sand_beige', nameZh: '米沙', nameEn: 'Sand Beige', group: 'solid', groupZh: '素色', groupEn: 'Solid', polarity: 'light', css: '#EAE1D0' },
+        { id: 'ink_night', nameZh: '墨夜', nameEn: 'Ink Night', group: 'solid', groupZh: '素色', groupEn: 'Solid', polarity: 'dark', css: '#12151B' },
+        { id: 'pine_soot', nameZh: '松烟', nameEn: 'Pine Soot', group: 'solid', groupZh: '素色', groupEn: 'Solid', polarity: 'dark', css: '#1E2126' },
         // Group 2: Gradient (渐变)
-        { id: 'dawn', nameZh: '晨曦', nameEn: 'Dawn', group: 'gradient', groupZh: '渐变', polarity: 'light', css: 'linear-gradient(135deg,#FBF7F0,#F5E4D3,#E7D8DE)' },
-        { id: 'dusk_cloud', nameZh: '暮云', nameEn: 'Dusk Cloud', group: 'gradient', groupZh: '渐变', polarity: 'dark', css: 'linear-gradient(135deg,#1A1D2C,#2E2A42,#473644)' },
-        { id: 'distant_mountain', nameZh: '远山', nameEn: 'Distant Mountain', group: 'gradient', groupZh: '渐变', polarity: 'light', css: 'linear-gradient(135deg,#EEF3F1,#D3DFDC,#B4C6C5)' },
-        { id: 'sea_salt', nameZh: '海盐', nameEn: 'Sea Salt', group: 'gradient', groupZh: '渐变', polarity: 'light', css: 'linear-gradient(135deg,#F4FAFC,#DDECF2,#C9E0EA)' },
-        { id: 'night_voyage', nameZh: '夜航', nameEn: 'Night Voyage', group: 'gradient', groupZh: '渐变', polarity: 'dark', css: 'linear-gradient(135deg,#08101C,#102238,#17304A)' },
-        { id: 'aurora', nameZh: '极光', nameEn: 'Aurora', group: 'gradient', groupZh: '渐变', polarity: 'dark', css: 'linear-gradient(135deg,#0A121D,#12313A,#1B243A)' },
+        { id: 'dawn', nameZh: '晨曦', nameEn: 'Dawn', group: 'gradient', groupZh: '渐变', groupEn: 'Gradient', polarity: 'light', css: 'linear-gradient(135deg,#FBF7F0,#F5E4D3,#E7D8DE)' },
+        { id: 'dusk_cloud', nameZh: '暮云', nameEn: 'Dusk Cloud', group: 'gradient', groupZh: '渐变', groupEn: 'Gradient', polarity: 'dark', css: 'linear-gradient(135deg,#1A1D2C,#2E2A42,#473644)' },
+        { id: 'distant_mountain', nameZh: '远山', nameEn: 'Distant Mountain', group: 'gradient', groupZh: '渐变', groupEn: 'Gradient', polarity: 'light', css: 'linear-gradient(135deg,#EEF3F1,#D3DFDC,#B4C6C5)' },
+        { id: 'sea_salt', nameZh: '海盐', nameEn: 'Sea Salt', group: 'gradient', groupZh: '渐变', groupEn: 'Gradient', polarity: 'light', css: 'linear-gradient(135deg,#F4FAFC,#DDECF2,#C9E0EA)' },
+        { id: 'night_voyage', nameZh: '夜航', nameEn: 'Night Voyage', group: 'gradient', groupZh: '渐变', groupEn: 'Gradient', polarity: 'dark', css: 'linear-gradient(135deg,#08101C,#102238,#17304A)' },
+        { id: 'aurora', nameZh: '极光', nameEn: 'Aurora', group: 'gradient', groupZh: '渐变', groupEn: 'Gradient', polarity: 'dark', css: 'linear-gradient(135deg,#0A121D,#12313A,#1B243A)' },
         // Group 3: Texture (纹理)
-        { id: 'linen', nameZh: '亚麻', nameEn: 'Linen', group: 'texture', groupZh: '纹理', polarity: 'light', css: 'repeating-linear-gradient(0deg,rgba(120,105,82,0.07) 0 1px,transparent 1px 6px),repeating-linear-gradient(90deg,rgba(120,105,82,0.07) 0 1px,transparent 1px 6px),#EAE4D7' },
-        { id: 'paper_grain', nameZh: '纸纹', nameEn: 'Paper Grain', group: 'texture', groupZh: '纹理', polarity: 'light', css: 'radial-gradient(circle at 20% 25%,rgba(90,75,55,0.06) 0 1px,transparent 1.5px),radial-gradient(circle at 75% 65%,rgba(90,75,55,0.05) 0 1px,transparent 1.5px),radial-gradient(circle at 50% 80%,rgba(120,100,72,0.04) 0 1.2px,transparent 2px),#EFE9DC' },
-        { id: 'marble', nameZh: '大理石', nameEn: 'Marble', group: 'texture', groupZh: '纹理', polarity: 'light', css: 'linear-gradient(125deg,#E8EAEC 0%,#DFE3E7 44%,#CFD4D9 51%,#ECEEEF 100%)' },
-        { id: 'wood_desk', nameZh: '木桌', nameEn: 'Wood Desk', group: 'texture', groupZh: '纹理', polarity: 'dark', css: 'repeating-linear-gradient(6deg,rgba(18,11,7,0.28) 0 2px,rgba(92,66,48,0.12) 2px 12px),#2B211A' },
-        { id: 'terrazzo', nameZh: '水磨石', nameEn: 'Terrazzo', group: 'texture', groupZh: '纹理', polarity: 'light', css: 'radial-gradient(circle at 18% 22%,#B8A99A 2px,transparent 2.6px),radial-gradient(circle at 68% 72%,#8E9B97 2px,transparent 2.6px),radial-gradient(circle at 46% 36%,#C88D74 1.6px,transparent 2.2px),#E7E4DF' },
-        { id: 'charcoal', nameZh: '炭黑', nameEn: 'Charcoal', group: 'texture', groupZh: '纹理', polarity: 'dark', css: 'radial-gradient(circle at 30% 30%,rgba(255,255,255,0.045) 0 1px,transparent 1.4px),radial-gradient(circle at 74% 64%,rgba(255,255,255,0.035) 0 1px,transparent 1.4px),#191A1D' },
+        { id: 'linen', nameZh: '亚麻', nameEn: 'Linen', group: 'texture', groupZh: '纹理', groupEn: 'Texture', polarity: 'light', css: 'repeating-linear-gradient(0deg,rgba(120,105,82,0.07) 0 1px,transparent 1px 6px),repeating-linear-gradient(90deg,rgba(120,105,82,0.07) 0 1px,transparent 1px 6px),#EAE4D7' },
+        { id: 'paper_grain', nameZh: '纸纹', nameEn: 'Paper Grain', group: 'texture', groupZh: '纹理', groupEn: 'Texture', polarity: 'light', css: 'radial-gradient(circle at 20% 25%,rgba(90,75,55,0.06) 0 1px,transparent 1.5px),radial-gradient(circle at 75% 65%,rgba(90,75,55,0.05) 0 1px,transparent 1.5px),radial-gradient(circle at 50% 80%,rgba(120,100,72,0.04) 0 1.2px,transparent 2px),#EFE9DC' },
+        { id: 'marble', nameZh: '大理石', nameEn: 'Marble', group: 'texture', groupZh: '纹理', groupEn: 'Texture', polarity: 'light', css: 'linear-gradient(125deg,#E8EAEC 0%,#DFE3E7 44%,#CFD4D9 51%,#ECEEEF 100%)' },
+        { id: 'wood_desk', nameZh: '木桌', nameEn: 'Wood Desk', group: 'texture', groupZh: '纹理', groupEn: 'Texture', polarity: 'dark', css: 'repeating-linear-gradient(6deg,rgba(18,11,7,0.28) 0 2px,rgba(92,66,48,0.12) 2px 12px),#2B211A' },
+        { id: 'terrazzo', nameZh: '水磨石', nameEn: 'Terrazzo', group: 'texture', groupZh: '纹理', groupEn: 'Texture', polarity: 'light', css: 'radial-gradient(circle at 18% 22%,#B8A99A 2px,transparent 2.6px),radial-gradient(circle at 68% 72%,#8E9B97 2px,transparent 2.6px),radial-gradient(circle at 46% 36%,#C88D74 1.6px,transparent 2.2px),#E7E4DF' },
+        { id: 'charcoal', nameZh: '炭黑', nameEn: 'Charcoal', group: 'texture', groupZh: '纹理', groupEn: 'Texture', polarity: 'dark', css: 'radial-gradient(circle at 30% 30%,rgba(255,255,255,0.045) 0 1px,transparent 1.4px),radial-gradient(circle at 74% 64%,rgba(255,255,255,0.035) 0 1px,transparent 1.4px),#191A1D' },
         // Group 4: Atmosphere (氛围)
-        { id: 'starry_sky', nameZh: '星空', nameEn: 'Starry Sky', group: 'atmosphere', groupZh: '氛围', polarity: 'dark', css: `${STARRY_SVG},radial-gradient(circle at 26% 24%,rgba(68,116,190,0.28),transparent 54%),radial-gradient(circle at 76% 68%,rgba(126,88,176,0.16),transparent 50%),#0C1220` },
-        { id: 'candlelight', nameZh: '烛光', nameEn: 'Candlelight', group: 'atmosphere', groupZh: '氛围', polarity: 'dark', css: 'radial-gradient(circle at 50% 45%,rgba(232,152,72,0.34),rgba(130,72,34,0.16) 46%,#140E0B 100%)' },
-        { id: 'rain_window', nameZh: '雨窗', nameEn: 'Rain Window', group: 'atmosphere', groupZh: '氛围', polarity: 'dark', css: `${RAIN_SVG},radial-gradient(circle at 34% 28%,rgba(150,195,225,0.16),transparent 42%),linear-gradient(180deg,#17212B,#223242)` },
-        { id: 'tundra', nameZh: '苔原', nameEn: 'Tundra', group: 'atmosphere', groupZh: '氛围', polarity: 'dark', css: 'linear-gradient(180deg,#253632,#182220 55%,#0F1715)' },
-        { id: 'sunset', nameZh: '落日', nameEn: 'Sunset', group: 'atmosphere', groupZh: '氛围', polarity: 'dark', css: 'radial-gradient(circle at 50% 82%,rgba(235,132,78,0.44),rgba(148,72,86,0.24) 48%,#1E1622 100%)' },
-        { id: 'blank_space', nameZh: '留白', nameEn: 'Blank Space', group: 'atmosphere', groupZh: '氛围', polarity: 'light', css: 'radial-gradient(circle at 50% 45%,rgba(255,255,255,0.52),rgba(215,210,202,0.34)),#F2F1EE' },
+        { id: 'starry_sky', nameZh: '星空', nameEn: 'Starry Sky', group: 'atmosphere', groupZh: '氛围', groupEn: 'Atmosphere', polarity: 'dark', css: `${STARRY_SVG},radial-gradient(circle at 26% 24%,rgba(68,116,190,0.28),transparent 54%),radial-gradient(circle at 76% 68%,rgba(126,88,176,0.16),transparent 50%),#0C1220` },
+        { id: 'candlelight', nameZh: '烛光', nameEn: 'Candlelight', group: 'atmosphere', groupZh: '氛围', groupEn: 'Atmosphere', polarity: 'dark', css: 'radial-gradient(circle at 50% 45%,rgba(232,152,72,0.34),rgba(130,72,34,0.16) 46%,#140E0B 100%)' },
+        { id: 'rain_window', nameZh: '雨窗', nameEn: 'Rain Window', group: 'atmosphere', groupZh: '氛围', groupEn: 'Atmosphere', polarity: 'dark', css: `${RAIN_SVG},radial-gradient(circle at 34% 28%,rgba(150,195,225,0.16),transparent 42%),linear-gradient(180deg,#17212B,#223242)` },
+        { id: 'tundra', nameZh: '苔原', nameEn: 'Tundra', group: 'atmosphere', groupZh: '氛围', groupEn: 'Atmosphere', polarity: 'dark', css: 'linear-gradient(180deg,#253632,#182220 55%,#0F1715)' },
+        { id: 'sunset', nameZh: '落日', nameEn: 'Sunset', group: 'atmosphere', groupZh: '氛围', groupEn: 'Atmosphere', polarity: 'dark', css: 'radial-gradient(circle at 50% 82%,rgba(235,132,78,0.44),rgba(148,72,86,0.24) 48%,#1E1622 100%)' },
+        { id: 'blank_space', nameZh: '留白', nameEn: 'Blank Space', group: 'atmosphere', groupZh: '氛围', groupEn: 'Atmosphere', polarity: 'light', css: 'radial-gradient(circle at 50% 45%,rgba(255,255,255,0.52),rgba(215,210,202,0.34)),#F2F1EE' },
       ];
 
       const PAPER_INKS = [
@@ -3715,7 +3726,7 @@
         { id: 'night', nameZh: '夜间', nameEn: 'Night', mode: 'duotone', polarity: 'dark', paperColor: '#1B1D22', inkColor: '#D8DCE3' },
         { id: 'pure_black', nameZh: '纯黑', nameEn: 'Pure Black', mode: 'duotone', polarity: 'dark', paperColor: '#000000', inkColor: '#EAEAEA' },
         { id: 'ink_gray', nameZh: '墨灰', nameEn: 'Ink Gray', mode: 'duotone', polarity: 'dark', paperColor: '#2A2C30', inkColor: '#D2D4D8' },
-        { id: 'night_color', nameZh: '夜间彩色', nameEn: 'Night Color', mode: 'night_color', polarity: 'dark', paperColor: '#16181D', inkColor: '#E4E7EC', badge: '彩' },
+        { id: 'night_color', nameZh: '夜间彩色', nameEn: 'Night Color', mode: 'night_color', polarity: 'dark', paperColor: '#16181D', inkColor: '#E4E7EC', badgeZh: '彩', badgeEn: 'C' },
         { id: 'eye_care', nameZh: '护眼', nameEn: 'Eye Care', mode: 'duotone', polarity: 'light', paperColor: '#F3ECD8', inkColor: '#2E2921' },
         { id: 'parchment', nameZh: '羊皮纸', nameEn: 'Parchment', mode: 'duotone', polarity: 'light', paperColor: '#EFE3C6', inkColor: '#3A2B1B' },
         { id: 'grayscale', nameZh: '灰阶', nameEn: 'Grayscale', mode: 'duotone', polarity: 'light', paperColor: '#ECECEC', inkColor: '#222222' },
@@ -3727,6 +3738,645 @@
         { id: 'amber', nameZh: '琥珀', nameEn: 'Amber', mode: 'duotone', polarity: 'light', paperColor: '#F5E7C4', inkColor: '#3B2810' },
         { id: 'night_purple', nameZh: '夜紫', nameEn: 'Night Purple', mode: 'duotone', polarity: 'dark', paperColor: '#1E1829', inkColor: '#DDD2EE' },
       ];
+
+      /* =========================================================================
+         1b. Bilingual i18n Dictionary (zh-CN / en) & Typed Error Formatter
+         ========================================================================= */
+      const LANG_STORAGE_KEY = 'yejian_lang_v1';
+      const DEMO_DOC_KEY = 'yejian-demo.pdf::204800';
+
+      const I18N = {
+        'zh-CN': {
+          'doc.windowTitle': '页间 PDF · Yejian Reader',
+          'doc.demoFileName': '安静的力量 · 页间示例.pdf',
+          'doc.untitled': '未命名文档.pdf',
+          'doc.pagesBadge': '· {count} 页',
+          'brand.name': '页间',
+          'drop.hint': '松手以在页间 PDF 中打开文档',
+          'common.close': '关闭',
+          'common.cancel': '取消',
+          'toolbar.aria': '阅读器工具栏',
+          'toolbar.openTitle': '打开 PDF / 最近阅读 (Ctrl/⌘+O)',
+          'toolbar.openAria': '打开 PDF',
+          'toolbar.searchTitle': '全文搜索 (Ctrl/⌘+F)',
+          'toolbar.searchAria': '全文搜索',
+          'toolbar.drawerTitle': '目录 / 缩略图 / 笔记 (T)',
+          'toolbar.drawerAria': '文档侧边栏',
+          'toolbar.dualTitle': '单页 / 双页对开模式 (D)',
+          'toolbar.dualAria': '双页模式',
+          'toolbar.rulerTitle': '阅读专注标尺 (R)',
+          'toolbar.rulerAria': '阅读标尺',
+          'toolbar.appearanceTitle': '阅读外观与清晰度 (B)',
+          'toolbar.appearanceAria': '阅读外观',
+          'toolbar.appearance': '外观',
+          'toolbar.fullscreenTitle': '禅定全屏 (F)',
+          'toolbar.fullscreenAria': '全屏阅读',
+          'toolbar.askAi': 'AI 总结',
+          'toolbar.askAiTitle': '发送当前页给 AI 助手提炼要点',
+          'open.aria': '打开 PDF 文档',
+          'open.title': '打开文档',
+          'open.chooseFile': '选择本地 PDF',
+          'open.sample': '内置示例',
+          'open.pathPlaceholder': '输入本地 PDF 绝对路径…',
+          'open.loadPath': '载入',
+          'open.mcpHint': '本地 MCP HTTP 连接（可选）',
+          'open.connect': '连接',
+          'open.apiKeyPlaceholder': 'API key（可选）',
+          'open.recent': '最近阅读',
+          'open.noRecent': '暂无最近阅读记录',
+          'open.memoryLocated': '已定位阅读记忆《{fileName}》（P.{page}），请选择本地文件或输入路径打开',
+          'search.aria': '文档全文搜索',
+          'search.placeholder': '搜索文档内容… (Enter 查找)',
+          'search.inputAria': '搜索关键词',
+          'search.caseTitle': '区分大小写',
+          'search.regexTitle': '正则表达式搜索',
+          'search.find': '查找',
+          'search.closeAria': '关闭搜索',
+          'search.idle': '输入关键词以检索全文',
+          'search.searching': '正在检索全文…',
+          'search.noMatch': '未找到匹配内容',
+          'search.noMatchDetail': '无匹配结果，请尝试更换关键词',
+          'search.counter': '第 {active} / {pages} 页命中（共 {total} 处）',
+          'search.pageHit': '第 {page} 页',
+          'search.hitCount': '{count} 处',
+          'search.prev': '上一处匹配',
+          'search.next': '下一处匹配',
+          'left.aria': '缩略图、目录与笔记',
+          'left.tabsAria': '导航面板标签',
+          'left.thumbs': '缩略图',
+          'left.outline': '目录',
+          'left.notes': '笔记',
+          'left.closeAria': '关闭左侧栏',
+          'thumbs.loadMore': '加载更多缩略图',
+          'thumbs.loadingRange': '正在加载第 {start}–{end} 页缩略图…',
+          'thumbs.loadMoreProgress': '加载更多缩略图 ({loaded}/{total})',
+          'thumbs.retry': '重试加载缩略图',
+          'thumbs.pageLabel': '第 {page} 页',
+          'outline.untitled': '未命名章节',
+          'outline.empty': '当前文档未包含目录大纲。<br/>可切换「缩略图」或「笔记」快速导航。',
+          'notes.bookmarksLabel': '页签书签',
+          'notes.addBookmark': '收藏当前页',
+          'notes.removeBookmark': '取消本页书签',
+          'notes.emptyBookmarks': '点击下方胶囊栏书签图标或「收藏当前页」添加书签',
+          'notes.bookmarkDefaultTitle': '第 {page} 页书签',
+          'notes.bookmarkPageTitle': '第 {page} 页',
+          'notes.deleteBookmarkAria': '删除第 {page} 页书签',
+          'notes.editorLabel': '第 {page} 页阅读笔记',
+          'notes.save': '保存笔记',
+          'notes.placeholder': '在此记录关键结论、公式推导或批注…',
+          'notes.allNotes': '全部笔记',
+          'notes.count': '{count} 条',
+          'notes.emptyNotes': '还没有阅读笔记',
+          'notes.pageJump': '第 {page} 页',
+          'notes.deleteNoteAria': '删除第 {page} 页笔记',
+          'notes.copyMd': '复制 Markdown',
+          'notes.exportMd': '导出 .md',
+          'notes.saved': '已保存第 {page} 页笔记',
+          'notes.copiedMd': '已复制 Markdown 书签与笔记到剪贴板',
+          'notes.clipboardBlocked': '剪贴板受限，请点击「导出 .md」保存文件',
+          'notes.exportedMd': '已导出 Markdown 笔记文件',
+          'notes.demoBookmarkTitle': 'HiDPI 与多通道光谱图',
+          'notes.demoNoteContent': '开启「智能图像保护」后，暗色纸墨下多色光谱曲线依旧清晰不失真。',
+          'md.title': '# 《{fileName}》阅读书签与笔记',
+          'md.tool': '- 导出工具：页间 PDF (Yejian Reader)',
+          'md.totalPages': '- 总页数：{totalPages} 页',
+          'md.exportedAt': '- 导出时间：{time}',
+          'md.bookmarksHeading': '## 书签目录',
+          'md.noBookmarks': '- （暂无书签）',
+          'md.bookmarkItem': '- **第 {page} 页** — {title}',
+          'md.notesHeading': '## 页面笔记',
+          'md.noNotes': '- （暂无笔记）',
+          'md.notePageHeading': '### 第 {page} 页',
+          'stage.aria': 'PDF 页面阅读区',
+          'appearance.aria': '阅读外观与清晰度',
+          'appearance.title': '阅读外观',
+          'appearance.subtitle': '背景与纸墨，各自成景。',
+          'appearance.closeAria': '关闭外观面板',
+          'appearance.tabsAria': '外观分类',
+          'appearance.tabInk': '纸墨',
+          'appearance.tabBg': '背景',
+          'appearance.paperInkSection': '页面纸墨',
+          'appearance.customInkSection': '自定义纸墨',
+          'appearance.paperColor': '纸张',
+          'appearance.inkColor': '文字',
+          'appearance.bgSection': '阅读背景',
+          'appearance.bgGroupsAria': '背景分组',
+          'appearance.customBgSection': '自定义背景图',
+          'appearance.clear': '清除',
+          'appearance.localImage': '本地图片',
+          'appearance.imageUrlPlaceholder': '或输入图片 URL',
+          'appearance.apply': '应用',
+          'appearance.dim': '背景暗度',
+          'appearance.blur': '背景虚化',
+          'appearance.uiTone': '界面文字色调',
+          'appearance.toneAuto': '自动适配',
+          'appearance.toneDark': '浅色文字（配深背景）',
+          'appearance.toneLight': '深色文字（配浅背景）',
+          'appearance.customBgLabel': '自定义背景',
+          'appearance.customInkLabel': '自定义纸墨',
+          'appearance.summary': '当前 · {bg} / {ink}',
+          'appearance.reset': '恢复默认',
+          'appearance.resetDone': '已恢复默认宣纸与原色清晰度设置',
+          'appearance.customBgApplied': '已应用本地自定义阅读背景',
+          'appearance.customBgUrlApplied': '已应用自定义背景图片',
+          'appearance.invalidImageUrl': '请输入有效的图片地址 (https:// / data:image/)',
+          'bgGroup.solid': '素色',
+          'bgGroup.gradient': '渐变',
+          'bgGroup.texture': '纹理',
+          'bgGroup.atmosphere': '氛围',
+          'clarity.section': '清晰度与护图',
+          'clarity.preserveImages': '智能图像保护',
+          'clarity.preserveImagesDesc': '深色与纸墨主题下保留图表/照片原色',
+          'clarity.contrast': '画面对比度',
+          'clarity.sharpen': '文字锐度',
+          'clarity.badgeTitle': 'HiDPI 物理像素渲染比例',
+          'clarity.badgeExact': '{w}×{h} 物理像素 ({dpr} DPR · 1:1 精确对齐)',
+          'clarity.badgePreview': '{w}×{h} 物理像素 ({dpr} DPR · 缩放预览中)',
+          'lang.label': '界面语言',
+          'lang.aria': '界面语言',
+          'bottom.aria': '翻页与缩放控制',
+          'bottom.prevTitle': '上一页 (← / PageUp)',
+          'bottom.prevAria': '上一页',
+          'bottom.pageInputAria': '当前页码',
+          'bottom.nextTitle': '下一页 (→ / PageDown)',
+          'bottom.nextAria': '下一页',
+          'bottom.zoomOutTitle': '缩小 (-)',
+          'bottom.zoomOutAria': '缩小',
+          'bottom.zoomTitle': '选择缩放比例 (25%–500%)',
+          'bottom.zoomPresetsAria': '缩放预设',
+          'bottom.zoomInTitle': '放大 (+)',
+          'bottom.zoomInAria': '放大',
+          'bottom.fitWidthTitle': '适合宽度 (0)',
+          'bottom.fitWidthAria': '适合宽度',
+          'bottom.fitPageTitle': '适合整页',
+          'bottom.fitPageAria': '适合整页',
+          'bottom.rotateTitle': '顺时针旋转 90° (Shift+R)',
+          'bottom.rotateAria': '旋转页面',
+          'bottom.bookmarkTitle': '收藏当前页',
+          'bottom.bookmarkAria': '收藏当前页',
+          'password.title': '此 PDF 受密码保护',
+          'password.hint': '请输入打开密码以继续阅读。',
+          'password.placeholder': '输入文档密码…',
+          'password.submit': '解锁并打开',
+          'status.hostCancelled': '主机已取消文档加载请求',
+          'status.receivingParams': '正在接收文档参数…',
+          'status.parsingPdf': '正在解析 PDF 文档…',
+          'status.renderingSingle': '正在高清渲染第 {page} / {total} 页…',
+          'status.renderingDual': '正在高清渲染第 {pageA}–{pageB} / {total} 页…',
+          'status.selectValidPdf': '请选择有效的 PDF 文件 (.pdf)',
+          'status.demoNoLocal': '独立演示模式下无法本地解码 PDF；请在「打开文档」中连接本地 MCP HTTP 服务，或在宿主中运行。',
+          'status.readingFile': '正在读取 {fileName}…',
+          'status.connecting': '正在连接服务…',
+          'status.zenEntered': '已进入禅定全屏模式（移至顶部唤出工具栏，按 F 或 Esc 退出）',
+          'ai.promptWithExcerpt': '我正在页间 PDF 中阅读《{fileName}》第 {page}/{totalPages} 页，请帮我提炼这一页的核心要点。\n\n本页摘录：\n{excerpt}',
+          'ai.promptNoExcerpt': '我正在页间 PDF 中阅读《{fileName}》第 {page}/{totalPages} 页，请帮我提炼这一页的核心要点。',
+          'ai.sent': '已发送本页阅读请求至对话',
+          'ai.unsupported': '当前宿主环境不支持直接发送对话消息',
+          'err.PASSWORD_REQUIRED': '该 PDF 已加密，请输入密码以解锁并打开。',
+          'err.INVALID_PASSWORD': '密码不正确，请核对后重试。',
+          'err.FILE_TOO_LARGE': '文件超出大小限制（上限 {maxMb} MB），请压缩或拆分后再打开。',
+          'err.FILE_TOO_LARGE_GENERIC': '文件超出允许的大小限制，请压缩或拆分后再打开。',
+          'err.INVALID_PDF': '无法识别该 PDF 文件，文件可能已损坏或格式不受支持。',
+          'err.PAGE_OUT_OF_RANGE': '页码超出范围（有效范围：第 1–{totalPages} 页）。',
+          'err.PAGE_OUT_OF_RANGE_GENERIC': '请求的页码超出文档范围，请重新选择页码。',
+          'err.PATH_DENIED': '无权访问该路径，请将 PDF 放入允许访问的目录后再试。',
+          'err.INVALID_PATH': '文件路径无效，请检查路径是否正确。',
+          'err.FILE_NOT_FOUND': '未找到该 PDF 文件，请确认文件存在且路径正确。',
+          'err.PERMISSION_DENIED': '没有读取该文件的权限，请检查文件访问权限。',
+          'err.SSRF_BLOCKED': '出于安全策略，无法访问该远程地址，请改用受信任的公开链接或本地文件。',
+          'err.INVALID_URL': '无法从该链接下载 PDF，请检查网址是否有效且可访问。',
+          'err.INVALID_REGEX': '搜索正则表达式语法无效，请检查表达式后重试。',
+          'err.INVALID_PAGE_RANGE': '页码范围格式无效，请检查后重试。',
+          'err.UNKNOWN_BACKGROUND': '未找到所选背景预设，已回退默认背景。',
+          'err.UNKNOWN_PAPER_INK': '未找到所选纸墨预设，已回退默认纸墨。',
+          'err.INVALID_COLOR': '颜色格式无效，请使用有效的十六进制颜色值。',
+          'err.BACKEND_ERROR': 'PDF 渲染引擎暂时不可用，请重试或重新打开文档。',
+          'err.TOOLKIT_ERROR': '处理该 PDF 时出现错误，请检查文件后重试。',
+          'err.IMAGE_ERROR': '页面图像处理失败，请降低缩放比例或重试。',
+          'err.STORAGE_ERROR': '保存阅读状态失败，但您仍可继续阅读。',
+          'err.IO_ERROR': '读取文件时发生 I/O 错误，请检查文件状态后重试。',
+          'err.SERIALIZATION_ERROR': '数据解析失败，请刷新后重试。',
+          'err.HTTP_ERROR': '服务暂时不可用（HTTP {status}），请确认服务正在运行后重试。',
+          'err.HTTP_AUTH': '身份验证失败（HTTP {status}），请检查 API Key 后重试。',
+          'err.REQUEST_TIMEOUT': '请求超时，请稍后重试或检查宿主连接状态。',
+          'err.NETWORK_ERROR': '无法连接到本地阅读服务，请检查服务地址和网络连接。',
+          'err.MCP_PROTOCOL_ERROR': '与阅读服务通信失败，请刷新或重新连接后再试。',
+          'err.TOOL_UNAVAILABLE': '当前连接的服务不支持此功能，请升级服务后重试。',
+          'err.RENDER_EMPTY': '未能获取页面渲染图像，请重试。',
+          'err.IMAGE_DECODE_FAILED': '页面图像解码失败，请重试。',
+          'err.INTERNAL_ERROR': '操作未能完成，请稍后重试。',
+        },
+        en: {
+          'doc.windowTitle': 'Yejian PDF · Reader',
+          'doc.demoFileName': 'The Power of Quiet · Sample.pdf',
+          'doc.untitled': 'Untitled.pdf',
+          'doc.pagesBadge': '· {count} pp',
+          'brand.name': 'Yejian',
+          'drop.hint': 'Drop PDF to open in Yejian Reader',
+          'common.close': 'Close',
+          'common.cancel': 'Cancel',
+          'toolbar.aria': 'Reader toolbar',
+          'toolbar.openTitle': 'Open PDF / Recent (Ctrl/⌘+O)',
+          'toolbar.openAria': 'Open PDF',
+          'toolbar.searchTitle': 'Search document (Ctrl/⌘+F)',
+          'toolbar.searchAria': 'Search document',
+          'toolbar.drawerTitle': 'Outline / Thumbnails / Notes (T)',
+          'toolbar.drawerAria': 'Document sidebar',
+          'toolbar.dualTitle': 'Single / Two-page spread (D)',
+          'toolbar.dualAria': 'Two-page spread',
+          'toolbar.rulerTitle': 'Reading focus ruler (R)',
+          'toolbar.rulerAria': 'Reading ruler',
+          'toolbar.appearanceTitle': 'Appearance & clarity (B)',
+          'toolbar.appearanceAria': 'Appearance',
+          'toolbar.appearance': 'Style',
+          'toolbar.fullscreenTitle': 'Zen fullscreen (F)',
+          'toolbar.fullscreenAria': 'Fullscreen',
+          'toolbar.askAi': 'Ask AI',
+          'toolbar.askAiTitle': 'Send current page to AI for key takeaways',
+          'open.aria': 'Open PDF document',
+          'open.title': 'Open Document',
+          'open.chooseFile': 'Choose PDF',
+          'open.sample': 'Sample',
+          'open.pathPlaceholder': 'Enter absolute local PDF path…',
+          'open.loadPath': 'Open',
+          'open.mcpHint': 'Local MCP HTTP server (optional)',
+          'open.connect': 'Connect',
+          'open.apiKeyPlaceholder': 'API key (optional)',
+          'open.recent': 'Recent',
+          'open.noRecent': 'No recent documents yet',
+          'open.memoryLocated': 'Found reading memory for "{fileName}" (P.{page}). Choose the local file or enter its path to open.',
+          'search.aria': 'Full-text document search',
+          'search.placeholder': 'Search document… (Enter)',
+          'search.inputAria': 'Search keywords',
+          'search.caseTitle': 'Match case',
+          'search.regexTitle': 'Regular expression',
+          'search.find': 'Find',
+          'search.closeAria': 'Close search',
+          'search.idle': 'Enter keywords to search',
+          'search.searching': 'Searching…',
+          'search.noMatch': 'No matches found',
+          'search.noMatchDetail': 'No matches found. Try a different keyword.',
+          'search.counter': 'Page {active} / {pages} matched ({total} hits)',
+          'search.pageHit': 'Page {page}',
+          'search.hitCount': '{count} hits',
+          'search.prev': 'Previous match',
+          'search.next': 'Next match',
+          'left.aria': 'Thumbnails, outline, and notes',
+          'left.tabsAria': 'Navigation tabs',
+          'left.thumbs': 'Pages',
+          'left.outline': 'Outline',
+          'left.notes': 'Notes',
+          'left.closeAria': 'Close sidebar',
+          'thumbs.loadMore': 'Load more thumbnails',
+          'thumbs.loadingRange': 'Loading thumbnails {start}–{end}…',
+          'thumbs.loadMoreProgress': 'Load more ({loaded}/{total})',
+          'thumbs.retry': 'Retry loading thumbnails',
+          'thumbs.pageLabel': 'Page {page}',
+          'outline.untitled': 'Untitled section',
+          'outline.empty': 'This document has no table of contents.<br/>Switch to Pages or Notes to navigate.',
+          'notes.bookmarksLabel': 'Bookmarks',
+          'notes.addBookmark': 'Bookmark page',
+          'notes.removeBookmark': 'Remove bookmark',
+          'notes.emptyBookmarks': 'Click the bookmark icon below or "Bookmark page" to add one.',
+          'notes.bookmarkDefaultTitle': 'Page {page} bookmark',
+          'notes.bookmarkPageTitle': 'Page {page}',
+          'notes.deleteBookmarkAria': 'Remove page {page} bookmark',
+          'notes.editorLabel': 'Page {page} Note',
+          'notes.save': 'Save',
+          'notes.placeholder': 'Write key takeaways, formulas, or annotations…',
+          'notes.allNotes': 'All Notes',
+          'notes.count': '{count}',
+          'notes.emptyNotes': 'No notes yet',
+          'notes.pageJump': 'Page {page}',
+          'notes.deleteNoteAria': 'Delete page {page} note',
+          'notes.copyMd': 'Copy Markdown',
+          'notes.exportMd': 'Export .md',
+          'notes.saved': 'Saved note for page {page}',
+          'notes.copiedMd': 'Copied Markdown bookmarks & notes to clipboard',
+          'notes.clipboardBlocked': 'Clipboard unavailable. Click "Export .md" to save.',
+          'notes.exportedMd': 'Exported Markdown notes',
+          'notes.demoBookmarkTitle': 'HiDPI & Multi-Channel Spectrum',
+          'notes.demoNoteContent': 'With Smart Image Preservation enabled, multi-color charts stay vivid on dark paper themes.',
+          'md.title': '# Reading Bookmarks & Notes — {fileName}',
+          'md.tool': '- Exported with: Yejian PDF Reader',
+          'md.totalPages': '- Total pages: {totalPages}',
+          'md.exportedAt': '- Exported at: {time}',
+          'md.bookmarksHeading': '## Bookmarks',
+          'md.noBookmarks': '- (No bookmarks)',
+          'md.bookmarkItem': '- **Page {page}** — {title}',
+          'md.notesHeading': '## Page Notes',
+          'md.noNotes': '- (No notes)',
+          'md.notePageHeading': '### Page {page}',
+          'stage.aria': 'PDF reading stage',
+          'appearance.aria': 'Appearance and clarity',
+          'appearance.title': 'Appearance',
+          'appearance.subtitle': 'Background and ink, each a scene.',
+          'appearance.closeAria': 'Close appearance panel',
+          'appearance.tabsAria': 'Appearance tabs',
+          'appearance.tabInk': 'Paper & Ink',
+          'appearance.tabBg': 'Scenes',
+          'appearance.paperInkSection': 'Paper & Ink',
+          'appearance.customInkSection': 'Custom Paper & Ink',
+          'appearance.paperColor': 'Paper',
+          'appearance.inkColor': 'Ink',
+          'appearance.bgSection': 'Reading Scenes',
+          'appearance.bgGroupsAria': 'Background groups',
+          'appearance.customBgSection': 'Custom Background',
+          'appearance.clear': 'Clear',
+          'appearance.localImage': 'Local image',
+          'appearance.imageUrlPlaceholder': 'Or image URL',
+          'appearance.apply': 'Apply',
+          'appearance.dim': 'Dimming',
+          'appearance.blur': 'Blur',
+          'appearance.uiTone': 'UI Text Tone',
+          'appearance.toneAuto': 'Auto',
+          'appearance.toneDark': 'Light text (dark bg)',
+          'appearance.toneLight': 'Dark text (light bg)',
+          'appearance.customBgLabel': 'Custom Scene',
+          'appearance.customInkLabel': 'Custom Ink',
+          'appearance.summary': 'Active · {bg} / {ink}',
+          'appearance.reset': 'Reset',
+          'appearance.resetDone': 'Restored default Rice Paper & Original clarity',
+          'appearance.customBgApplied': 'Applied local background image',
+          'appearance.customBgUrlApplied': 'Applied custom background image',
+          'appearance.invalidImageUrl': 'Enter a valid image URL (https:// or data:image/).',
+          'bgGroup.solid': 'Solid',
+          'bgGroup.gradient': 'Gradient',
+          'bgGroup.texture': 'Texture',
+          'bgGroup.atmosphere': 'Atmosphere',
+          'clarity.section': 'Clarity & Images',
+          'clarity.preserveImages': 'Smart Image Preservation',
+          'clarity.preserveImagesDesc': 'Keep charts & photos vivid in dark or tinted themes',
+          'clarity.contrast': 'Contrast',
+          'clarity.sharpen': 'Sharpness',
+          'clarity.badgeTitle': 'HiDPI physical pixel render ratio',
+          'clarity.badgeExact': '{w}×{h} physical px ({dpr} DPR · 1:1 exact)',
+          'clarity.badgePreview': '{w}×{h} physical px ({dpr} DPR · preview)',
+          'lang.label': 'Language',
+          'lang.aria': 'Interface language',
+          'bottom.aria': 'Page and zoom controls',
+          'bottom.prevTitle': 'Previous page (← / PageUp)',
+          'bottom.prevAria': 'Previous page',
+          'bottom.pageInputAria': 'Current page',
+          'bottom.nextTitle': 'Next page (→ / PageDown)',
+          'bottom.nextAria': 'Next page',
+          'bottom.zoomOutTitle': 'Zoom out (-)',
+          'bottom.zoomOutAria': 'Zoom out',
+          'bottom.zoomTitle': 'Choose zoom level (25%–500%)',
+          'bottom.zoomPresetsAria': 'Zoom presets',
+          'bottom.zoomInTitle': 'Zoom in (+)',
+          'bottom.zoomInAria': 'Zoom in',
+          'bottom.fitWidthTitle': 'Fit width (0)',
+          'bottom.fitWidthAria': 'Fit width',
+          'bottom.fitPageTitle': 'Fit page',
+          'bottom.fitPageAria': 'Fit page',
+          'bottom.rotateTitle': 'Rotate 90° clockwise (Shift+R)',
+          'bottom.rotateAria': 'Rotate page',
+          'bottom.bookmarkTitle': 'Bookmark current page',
+          'bottom.bookmarkAria': 'Bookmark current page',
+          'password.title': 'Password-Protected PDF',
+          'password.hint': 'Enter the password to unlock and open this document.',
+          'password.placeholder': 'Enter document password…',
+          'password.submit': 'Unlock & Open',
+          'status.hostCancelled': 'The host cancelled the document request.',
+          'status.receivingParams': 'Receiving document details…',
+          'status.parsingPdf': 'Opening PDF document…',
+          'status.renderingSingle': 'Rendering page {page} / {total}…',
+          'status.renderingDual': 'Rendering pages {pageA}–{pageB} / {total}…',
+          'status.selectValidPdf': 'Please select a valid PDF file (.pdf).',
+          'status.demoNoLocal': 'Local PDF files cannot be decoded in standalone demo mode. Connect a local MCP HTTP server in Open Document, or run inside an MCP host.',
+          'status.readingFile': 'Reading {fileName}…',
+          'status.connecting': 'Connecting to server…',
+          'status.zenEntered': 'Entered Zen fullscreen (hover top edge for toolbar, press F or Esc to exit)',
+          'ai.promptWithExcerpt': 'I am reading "{fileName}" (page {page} of {totalPages}) in Yejian PDF Reader. Please summarize the key takeaways from this page.\n\nPage excerpt:\n{excerpt}',
+          'ai.promptNoExcerpt': 'I am reading "{fileName}" (page {page} of {totalPages}) in Yejian PDF Reader. Please summarize the key takeaways from this page.',
+          'ai.sent': 'Sent page summary request to chat',
+          'ai.unsupported': 'This host does not support sending chat messages directly.',
+          'err.PASSWORD_REQUIRED': 'This PDF is encrypted. Enter the password to unlock it.',
+          'err.INVALID_PASSWORD': 'Incorrect password. Please check and try again.',
+          'err.FILE_TOO_LARGE': 'File exceeds the {maxMb} MB size limit. Compress or split the PDF and try again.',
+          'err.FILE_TOO_LARGE_GENERIC': 'File exceeds the maximum allowed size. Compress or split the PDF and try again.',
+          'err.INVALID_PDF': 'Unable to open this PDF. The file may be corrupted or unsupported.',
+          'err.PAGE_OUT_OF_RANGE': 'Page out of range (valid pages: 1–{totalPages}).',
+          'err.PAGE_OUT_OF_RANGE_GENERIC': 'Requested page is out of range. Please choose a valid page.',
+          'err.PATH_DENIED': 'Access to this folder is not allowed. Move the PDF into an allowed folder and try again.',
+          'err.INVALID_PATH': 'Invalid file path. Check the path and try again.',
+          'err.FILE_NOT_FOUND': 'PDF file not found. Verify that the file exists and the path is correct.',
+          'err.PERMISSION_DENIED': 'Permission denied when reading this file. Check file permissions and try again.',
+          'err.SSRF_BLOCKED': 'This remote URL is blocked by security policy. Use a trusted public URL or a local file instead.',
+          'err.INVALID_URL': 'Unable to download PDF from this URL. Check that the link is valid and reachable.',
+          'err.INVALID_REGEX': 'Invalid regular expression syntax. Check the pattern and try again.',
+          'err.INVALID_PAGE_RANGE': 'Invalid page range format. Check the range and try again.',
+          'err.UNKNOWN_BACKGROUND': 'Selected background preset is unavailable. Using default instead.',
+          'err.UNKNOWN_PAPER_INK': 'Selected paper & ink preset is unavailable. Using default instead.',
+          'err.INVALID_COLOR': 'Invalid color format. Use a valid hex color such as #FAF3E0.',
+          'err.BACKEND_ERROR': 'The PDF rendering engine encountered an error. Please try again.',
+          'err.TOOLKIT_ERROR': 'Unable to process this PDF. Check the file and try again.',
+          'err.IMAGE_ERROR': 'Failed to process the page image. Try lowering the zoom level or retrying.',
+          'err.STORAGE_ERROR': 'Could not save reading preferences, but you can continue reading.',
+          'err.IO_ERROR': 'File read error occurred. Check the file and try again.',
+          'err.SERIALIZATION_ERROR': 'Could not read response data. Please try again.',
+          'err.HTTP_ERROR': 'Server unavailable (HTTP {status}). Make sure the server is running and try again.',
+          'err.HTTP_AUTH': 'Authentication failed (HTTP {status}). Check your API key and try again.',
+          'err.REQUEST_TIMEOUT': 'The request timed out. Please try again or check the host connection.',
+          'err.NETWORK_ERROR': 'Could not reach the local reading server. Check the server address and connection.',
+          'err.MCP_PROTOCOL_ERROR': 'Communication with the reading server failed. Please reconnect or try again.',
+          'err.TOOL_UNAVAILABLE': 'This feature is not supported by the connected server.',
+          'err.RENDER_EMPTY': 'No rendered page image was returned. Please try again.',
+          'err.IMAGE_DECODE_FAILED': 'Failed to decode the rendered page image. Please try again.',
+          'err.INTERNAL_ERROR': 'Something went wrong. Please try again.',
+        },
+      };
+
+      function normalizeLocale(raw) {
+        if (typeof raw !== 'string') return null;
+        const clean = raw.trim().toLowerCase().replace(/_/g, '-');
+        if (!clean) return null;
+        if (clean === 'zh' || clean.startsWith('zh-') || clean === 'cn' || clean === 'chinese' || clean === '中文') {
+          return 'zh-CN';
+        }
+        if (clean === 'en' || clean.startsWith('en-') || clean === 'english') {
+          return 'en';
+        }
+        return null;
+      }
+
+      function localeFromNavigator() {
+        const nav = (Array.isArray(navigator.languages) && navigator.languages[0]) || navigator.language || '';
+        const norm = normalizeLocale(nav);
+        return norm || 'en';
+      }
+
+      function loadSavedLocalLanguage() {
+        try {
+          return normalizeLocale(window.localStorage.getItem(LANG_STORAGE_KEY));
+        } catch {
+          return null;
+        }
+      }
+
+      function saveLocalLanguage(lang) {
+        try {
+          window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+        } catch {
+          // Sandboxed MCP iframe blocks localStorage; server persistence handles it
+        }
+      }
+
+      function t(key, vars) {
+        const lang = (state && state.lang === 'zh-CN') ? 'zh-CN' : 'en';
+        const dict = I18N[lang] || I18N.en;
+        let text = Object.prototype.hasOwnProperty.call(dict, key)
+          ? dict[key]
+          : Object.prototype.hasOwnProperty.call(I18N.en, key)
+            ? I18N.en[key]
+            : key;
+        if (vars && typeof vars === 'object') {
+          for (const [k, v] of Object.entries(vars)) {
+            text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v ?? ''));
+          }
+        }
+        return text;
+      }
+
+      function getBgName(bg) {
+        if (!bg) return '';
+        return state.lang === 'en' ? bg.nameEn : bg.nameZh;
+      }
+
+      function getInkName(ink) {
+        if (!ink) return '';
+        return state.lang === 'en' ? ink.nameEn : ink.nameZh;
+      }
+
+      function createCodedError(errorCode, errorParams = {}, extra = {}) {
+        const err = new Error(errorCode);
+        err.errorCode = errorCode;
+        err.errorParams = errorParams && typeof errorParams === 'object' ? errorParams : {};
+        if (extra.rpcCode !== undefined) err.rpcCode = extra.rpcCode;
+        if (extra.httpStatus !== undefined) err.httpStatus = extra.httpStatus;
+        if (extra.rawMessage !== undefined) err.rawMessage = extra.rawMessage;
+        return err;
+      }
+
+      function inferLegacyErrorCode(rawText) {
+        const s = String(rawText || '');
+        if (/incorrect.*password|invalid.*password|密码错误/i.test(s)) return 'INVALID_PASSWORD';
+        if (/password.*required|encrypted|需要.*密码|已加密/i.test(s)) return 'PASSWORD_REQUIRED';
+        if (/exceed.*maximum.*size|too large|file_too_large/i.test(s)) return 'FILE_TOO_LARGE';
+        if (/access denied|outside.*allowed|访问被拒绝/i.test(s)) return 'PATH_DENIED';
+        if (/blocked url|ssrf|too many redirects/i.test(s)) return 'SSRF_BLOCKED';
+        if (/out of range|页码超出范围/i.test(s)) return 'PAGE_OUT_OF_RANGE';
+        if (/regular expression|regex/i.test(s)) return 'INVALID_REGEX';
+        if (/invalid pdf|magic header|base64/i.test(s)) return 'INVALID_PDF';
+        if (/no such file|not found/i.test(s)) return 'FILE_NOT_FOUND';
+        if (/permission denied/i.test(s)) return 'PERMISSION_DENIED';
+        return 'INTERNAL_ERROR';
+      }
+
+      function formatUserError(err) {
+        const code = err && typeof err.errorCode === 'string'
+          ? err.errorCode
+          : inferLegacyErrorCode(err instanceof Error ? err.message : String(err || ''));
+        const params = (err && err.errorParams && typeof err.errorParams === 'object') ? err.errorParams : {};
+
+        if (code === 'FILE_TOO_LARGE') {
+          if (typeof params.maxMb === 'number' && Number.isFinite(params.maxMb)) {
+            return t('err.FILE_TOO_LARGE', { maxMb: params.maxMb });
+          }
+          if (typeof params.maxBytes === 'number' && params.maxBytes > 0) {
+            const maxMb = Math.max(0.1, Math.round((params.maxBytes / (1024 * 1024)) * 10) / 10);
+            return t('err.FILE_TOO_LARGE', { maxMb });
+          }
+          return t('err.FILE_TOO_LARGE_GENERIC');
+        }
+        if (code === 'PAGE_OUT_OF_RANGE') {
+          if (typeof params.totalPages === 'number' && params.totalPages > 0) {
+            return t('err.PAGE_OUT_OF_RANGE', { totalPages: params.totalPages });
+          }
+          return t('err.PAGE_OUT_OF_RANGE_GENERIC');
+        }
+        if (code === 'HTTP_ERROR') {
+          const status = params.status || (err && err.httpStatus) || 500;
+          if (status === 401 || status === 403) {
+            return t('err.HTTP_AUTH', { status });
+          }
+          return t('err.HTTP_ERROR', { status });
+        }
+
+        const key = `err.${code}`;
+        const dict = I18N[state.lang] || I18N.en;
+        if (Object.prototype.hasOwnProperty.call(dict, key)) {
+          return t(key, params);
+        }
+        return t('err.INTERNAL_ERROR');
+      }
+
+      function applyTranslations() {
+        document.documentElement.lang = state.lang;
+        document.title = t('doc.windowTitle');
+
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          el.textContent = t(el.dataset.i18n);
+        });
+        document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+          el.setAttribute('title', t(el.dataset.i18nTitle));
+        });
+        document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+          el.setAttribute('aria-label', t(el.dataset.i18nAria));
+        });
+        document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+          el.setAttribute('placeholder', t(el.dataset.i18nPlaceholder));
+        });
+
+        document.querySelectorAll('#langSelector [data-lang]').forEach((btn) => {
+          const active = btn.dataset.lang === state.lang;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+
+        if (state.docKey === DEMO_DOC_KEY) {
+          state.fileName = t('doc.demoFileName');
+        }
+
+        updateNavigationUi();
+        updateAppearanceSummary();
+        renderAppearanceGrids();
+        updateClarityBadge();
+        renderRecentList();
+        renderOutlineTree();
+        renderBookmarksAndNotes();
+
+        document.querySelectorAll('#thumbGrid .thumb-item[data-thumb-page]').forEach((item) => {
+          const p = Number(item.dataset.thumbPage);
+          const lbl = item.querySelector('.thumb-label');
+          if (lbl && Number.isFinite(p)) lbl.textContent = t('thumbs.pageLabel', { page: p });
+        });
+        if (state.thumbsLoadedUpTo > 0 && state.thumbsLoadedUpTo < state.totalPages) {
+          $('thumbLoadMoreBtn').textContent = t('thumbs.loadMoreProgress', {
+            loaded: state.thumbsLoadedUpTo,
+            total: state.totalPages,
+          });
+        }
+
+        if (state.searchMatches.length > 0) {
+          const totalHits = state.searchMatches.reduce((s, m) => s + (m.count || 1), 0);
+          renderSearchResultsList(totalHits);
+        } else if (!$('searchInput').value.trim()) {
+          $('searchCounter').textContent = t('search.idle');
+        }
+      }
+
+      function setLanguage(lang, { persist = true, explicit = true } = {}) {
+        const norm = normalizeLocale(lang) || 'en';
+        state.lang = norm;
+        if (explicit) state.langExplicit = true;
+        if (persist) {
+          saveLocalLanguage(norm);
+          scheduleSaveState();
+        }
+        applyTranslations();
+      }
 
       /* =========================================================================
          2. Safe Utilities & Linear-Light Color LUTs
@@ -4060,8 +4710,11 @@
       /* =========================================================================
          3. Application State
          ========================================================================= */
+      const initialSavedLang = loadSavedLocalLanguage();
       const state = {
         mode: 'connecting', // 'mcp-host' | 'http-mcp' | 'demo'
+        lang: initialSavedLang || localeFromNavigator(), // 'zh-CN' | 'en'
+        langExplicit: Boolean(initialSavedLang),
         httpMcpUrl: '',
         httpMcpApiKey: '',
         httpConnection: null,
@@ -4183,6 +4836,11 @@
           this.method = opts.method || null;
           this.toolName = opts.toolName || null;
           this.data = opts.data !== undefined ? opts.data : null;
+          this.errorCode = typeof opts.errorCode === 'string' ? opts.errorCode : null;
+          this.errorParams =
+            opts.errorParams && typeof opts.errorParams === 'object' ? opts.errorParams : {};
+          this.rpcCode = opts.rpcCode !== undefined ? opts.rpcCode : this.code;
+          this.rawMessage = opts.rawMessage !== undefined ? opts.rawMessage : this.message;
           if (opts.cause !== undefined) this.cause = opts.cause;
         }
       }
@@ -4294,6 +4952,10 @@
               entry.reject(
                 new McpTransportError(msg.error.message || `JSON-RPC error ${msg.error.code}`, {
                   code: typeof msg.error.code === 'number' ? msg.error.code : null,
+                  rpcCode: msg.error.code,
+                  errorCode: 'MCP_PROTOCOL_ERROR',
+                  errorParams: { code: msg.error.code },
+                  rawMessage: msg.error.message,
                   data: msg.error.data,
                   method: entry.method,
                   toolName: entry.toolName,
@@ -4328,7 +4990,7 @@
             this.hostContext = Object.assign({}, this.hostContext || {}, msg.params || {});
             if (this.onHostContextChanged) this.onHostContextChanged(this.hostContext);
           } else if (msg.method === 'ui/notifications/tool-cancelled') {
-            setStatus('主机已取消文档加载请求', 3000);
+            setStatus(t('status.hostCancelled'), 3000);
           }
         }
 
@@ -4341,6 +5003,7 @@
               reject(
                 new McpTransportError(`Host request timed out: ${method}`, {
                   isTimeout: true,
+                  errorCode: 'REQUEST_TIMEOUT',
                   method,
                   toolName,
                 })
@@ -4422,6 +5085,11 @@
             }
           }
         }
+        const hostLocale = ctx.locale || ctx.language || ctx.lang;
+        if (!state.langExplicit && typeof hostLocale === 'string' && hostLocale.trim()) {
+          const resolved = normalizeLocale(hostLocale) || 'en';
+          setLanguage(resolved, { persist: false, explicit: false });
+        }
       }
 
       function stripNullish(obj) {
@@ -4480,12 +5148,12 @@
             if (timedOut || (err && err.name === 'AbortError')) {
               throw new McpTransportError(
                 `HTTP MCP request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s: ${toolName || method}`,
-                { isTimeout: true, method, toolName, cause: err }
+                { isTimeout: true, errorCode: 'REQUEST_TIMEOUT', method, toolName, cause: err }
               );
             }
             throw new McpTransportError(
               (err && err.message) || `Network error calling ${toolName || method}`,
-              { isNetworkError: true, method, toolName, cause: err }
+              { isNetworkError: true, errorCode: 'NETWORK_ERROR', method, toolName, cause: err }
             );
           }
 
@@ -4495,6 +5163,8 @@
             }
             throw new McpTransportError(`HTTP ${resp.status} calling ${toolName || method}`, {
               status: resp.status,
+              errorCode: 'HTTP_ERROR',
+              errorParams: { status: resp.status },
               method,
               toolName,
             });
@@ -4522,12 +5192,13 @@
             if (timedOut || (err && err.name === 'AbortError')) {
               throw new McpTransportError(
                 `HTTP MCP response timed out after ${Math.round(effectiveTimeoutMs / 1000)}s: ${toolName || method}`,
-                { isTimeout: true, status: resp.status, method, toolName, cause: err }
+                { isTimeout: true, errorCode: 'REQUEST_TIMEOUT', status: resp.status, method, toolName, cause: err }
               );
             }
             throw new McpTransportError(`Invalid MCP response calling ${toolName || method}`, {
               status: resp.status,
               isNetworkError: true,
+              errorCode: 'SERIALIZATION_ERROR',
               method,
               toolName,
               cause: err,
@@ -4537,6 +5208,10 @@
           if (json && json.error) {
             throw new McpTransportError(json.error.message || `MCP error ${json.error.code}`, {
               code: typeof json.error.code === 'number' ? json.error.code : null,
+              rpcCode: json.error.code,
+              errorCode: 'MCP_PROTOCOL_ERROR',
+              errorParams: { code: json.error.code },
+              rawMessage: json.error.message,
               status: resp.status,
               data: json.error.data,
               method,
@@ -4644,9 +5319,16 @@
         if (!res || typeof res !== 'object') return {};
         if (res.isError) {
           const errItem = Array.isArray(res.content) ? res.content.find((c) => c.type === 'text') : null;
-          throw new McpTransportError((errItem && errItem.text) || '工具调用失败', {
+          const rawMessage = (errItem && errItem.text) || '';
+          const sc = res.structuredContent;
+          const hasCoded =
+            sc && typeof sc === 'object' && typeof sc.errorCode === 'string' && sc.errorCode;
+          throw new McpTransportError(rawMessage || '工具调用失败', {
             isError: true,
             toolName,
+            errorCode: hasCoded ? sc.errorCode : inferLegacyErrorCode(rawMessage),
+            errorParams: hasCoded ? sc.params || {} : {},
+            rawMessage,
           });
         }
         if (res.structuredContent && typeof res.structuredContent === 'object') {
@@ -4692,7 +5374,7 @@
             }
           }
         }
-        throw lastErr || new McpTransportError(`Tool unavailable: ${names.join(', ')}`, { code: -32601 });
+        throw lastErr || new McpTransportError(`Tool unavailable: ${names.join(', ')}`, { code: -32601, errorCode: 'TOOL_UNAVAILABLE' });
       }
 
       /* =========================================================================
@@ -5029,11 +5711,12 @@
               blurPx: state.blurPx,
               customPaperColor: state.customPaperColor,
               customInkColor: state.customInkColor,
+              language: state.langExplicit ? state.lang : undefined,
             },
             recentDocs: [
               {
-                docKey: 'yejian-demo.pdf::204800',
-                fileName: '安静的力量 · 页间示例.pdf',
+                docKey: DEMO_DOC_KEY,
+                fileName: t('doc.demoFileName'),
                 fileSizeBytes: 204800,
                 lastPage: state.page,
                 totalPages: 4,
@@ -5044,11 +5727,11 @@
         if (name === 'yejian_app_open_pdf' || name === 'yejian_app_open_document') {
           return {
             docId: 'demo-doc-1',
-            docKey: 'yejian-demo.pdf::204800',
-            fileName: '安静的力量 · 页间示例.pdf',
+            docKey: DEMO_DOC_KEY,
+            fileName: t('doc.demoFileName'),
             fileSizeBytes: 204800,
             pageCount: 4,
-            metadata: { title: '安静的力量 · 页间示例', author: '页间 PDF' },
+            metadata: { title: t('doc.demoFileName'), author: 'Yejian PDF' },
             outline: DEMO_OUTLINE,
             savedMemory: null,
           };
@@ -5401,11 +6084,21 @@
         }
       }
 
+      let lastClarityInfo = null;
       function updateClarityBadge(physW, physH, dpr, isExact) {
+        if (typeof physW === 'number' && typeof physH === 'number' && typeof dpr === 'number') {
+          lastClarityInfo = { physW, physH, dpr, isExact: Boolean(isExact) };
+        }
+        if (!lastClarityInfo) return;
         const badge = $('clarityBadge');
-        const dprStr = Number.isInteger(dpr) ? `${dpr}×` : `${dpr.toFixed(1)}×`;
+        const d = lastClarityInfo.dpr;
+        const dprStr = Number.isInteger(d) ? `${d}×` : `${d.toFixed(1)}×`;
         badge.textContent = `${dprStr} HiDPI`;
-        badge.title = `${physW}×${physH} 物理像素 (${dprStr} DPR${isExact ? ' · 1:1 精确对齐' : ' · 缩放预览中'})`;
+        badge.title = t(lastClarityInfo.isExact ? 'clarity.badgeExact' : 'clarity.badgePreview', {
+          w: lastClarityInfo.physW,
+          h: lastClarityInfo.physH,
+          dpr: dprStr,
+        });
       }
 
       function updatePannableState() {
@@ -5917,13 +6610,13 @@
         }
 
         if (seq !== renderSeq) return null;
-        if (!res || !res.dataUrl) throw new Error('服务器未返回渲染图像数据');
+        if (!res || !res.dataUrl) throw createCodedError('RENDER_EMPTY');
 
         const img = await new Promise((resolve, reject) => {
           const im = new Image();
           im.decoding = 'async';
           im.onload = () => resolve(im);
-          im.onerror = () => reject(new Error('页面图像解码失败'));
+          im.onerror = () => reject(createCodedError('IMAGE_DECODE_FAILED'));
           im.src = res.dataUrl;
         });
 
@@ -5969,7 +6662,11 @@
         updateNavigationUi();
         setStageRenderProgress(true);
         if (!silent) {
-          setStatus(hasPageB ? `正在高清渲染第 ${pageA}–${pageB} / ${state.totalPages} 页…` : `正在高清渲染第 ${pageA} / ${state.totalPages} 页…`);
+          setStatus(
+            hasPageB
+              ? t('status.renderingDual', { pageA, pageB, total: state.totalPages })
+              : t('status.renderingSingle', { page: pageA, total: state.totalPages })
+          );
         }
 
         $('pageSlotA').setAttribute('aria-label', formatPageRegionLabel(pageA, state.totalPages));
@@ -6025,7 +6722,7 @@
               clearCanvasPreviewFilters();
               setStageRenderProgress(false);
             }
-            const msg = formatErrorMessage(err);
+            const msg = formatUserError(err);
             setStatus(null);
             showStageError(
               hasPageB ? `第 ${pageA}–${pageB} 页渲染失败` : `第 ${pageA} 页渲染失败`,
@@ -6121,10 +6818,15 @@
 
       function updateAppearanceSummary() {
         const bg = resolveBackgroundMeta(state.background);
-        const bgLabel = state.customBgUrl ? '自定义背景' : bg.nameZh;
+        const bgLabel = state.customBgUrl ? t('appearance.customBgLabel') : getBgName(bg);
         const inkMeta = PAPER_INKS.find((p) => p.id === state.paperInk);
-        const inkLabel = state.paperInk === 'custom' ? '自定义纸墨' : inkMeta ? inkMeta.nameZh : '原色';
-        $('appearanceSummary').textContent = `当前 · ${bgLabel} / ${inkLabel}`;
+        const inkLabel =
+          state.paperInk === 'custom'
+            ? t('appearance.customInkLabel')
+            : inkMeta
+              ? getInkName(inkMeta)
+              : getInkName(PAPER_INKS[0]);
+        $('appearanceSummary').textContent = t('appearance.summary', { bg: bgLabel, ink: inkLabel });
 
         // Update custom ink preview box
         const box = $('customInkPreview');
@@ -6150,17 +6852,22 @@
         // 24 Reading Backgrounds (6 per group)
         const bgGrid = $('bgGrid');
         const filtered = BACKGROUNDS.filter((b) => b.group === state.bgGroup);
-        if (bgGrid.dataset.renderedGroup !== state.bgGroup || bgGrid.querySelectorAll('[data-bg]').length !== filtered.length) {
+        if (
+          bgGrid.dataset.renderedGroup !== state.bgGroup ||
+          bgGrid.dataset.renderedLang !== state.lang ||
+          bgGrid.querySelectorAll('[data-bg]').length !== filtered.length
+        ) {
           bgGrid.innerHTML = filtered
             .map(
               (b) => `
-              <button class="bg-card" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})" aria-pressed="false">
+              <button class="bg-card" data-bg="${b.id}" title="${escapeHtml(getBgName(b))}" aria-pressed="false">
                 <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
-                <span class="bg-card-name">${b.nameZh}</span>
+                <span class="bg-card-name">${escapeHtml(getBgName(b))}</span>
               </button>`
             )
             .join('');
           bgGrid.dataset.renderedGroup = state.bgGroup;
+          bgGrid.dataset.renderedLang = state.lang;
           bgGrid.querySelectorAll('[data-bg]').forEach((btn) => {
             btn.onclick = () => {
               state.background = btn.dataset.bg;
@@ -6188,22 +6895,28 @@
 
         // 15 Paper-Ink Aa Preview Cards
         const inkGrid = $('inkGrid');
-        if (inkGrid.dataset.rendered !== '1' || inkGrid.querySelectorAll('[data-ink]').length !== PAPER_INKS.length) {
-          inkGrid.innerHTML = PAPER_INKS.map(
-            (p) => `
-            <button class="ink-card" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})" aria-pressed="false">
+        if (
+          inkGrid.dataset.rendered !== '1' ||
+          inkGrid.dataset.renderedLang !== state.lang ||
+          inkGrid.querySelectorAll('[data-ink]').length !== PAPER_INKS.length
+        ) {
+          inkGrid.innerHTML = PAPER_INKS.map((p) => {
+            const badge = state.lang === 'en' ? p.badgeEn : p.badgeZh;
+            return `
+            <button class="ink-card" data-ink="${p.id}" title="${escapeHtml(getInkName(p))}" aria-pressed="false">
               <span class="ink-preview" style="background:${p.paperColor};color:${p.inkColor};">
                 <span class="ink-aa">Aa</span>
                 <span class="ink-lines">
                   <span class="ink-line" style="background:${p.inkColor};"></span>
                   <span class="ink-line short" style="background:${p.inkColor};"></span>
                 </span>
-                ${p.badge ? `<span class="ink-color-badge">${p.badge}</span>` : ''}
+                ${badge ? `<span class="ink-color-badge">${escapeHtml(badge)}</span>` : ''}
               </span>
-              <span class="ink-card-name">${p.nameZh}</span>
-            </button>`
-          ).join('');
+              <span class="ink-card-name">${escapeHtml(getInkName(p))}</span>
+            </button>`;
+          }).join('');
           inkGrid.dataset.rendered = '1';
+          inkGrid.dataset.renderedLang = state.lang;
           inkGrid.querySelectorAll('[data-ink]').forEach((btn) => {
             btn.onclick = () => {
               state.paperInk = btn.dataset.ink;
@@ -6276,12 +6989,12 @@
           $('docTitle').title = state.fileName;
           $('docTitle').classList.remove('doc-title-loading');
         } else {
-          $('docTitle').textContent = '正在加载文档…';
-          $('docTitle').title = '正在加载文档…';
+          $('docTitle').textContent = state.lang === 'en' ? 'Loading document…' : '正在加载文档…';
+          $('docTitle').title = state.lang === 'en' ? 'Loading document…' : '正在加载文档…';
           $('docTitle').classList.add('doc-title-loading');
         }
         if (state.totalPages > 0) {
-          $('docPagesBadge').textContent = `· ${state.totalPages} 页`;
+          $('docPagesBadge').textContent = t('doc.pagesBadge', { count: state.totalPages });
           $('totalPagesLabel').textContent = `/ ${state.totalPages}`;
         } else {
           $('docPagesBadge').textContent = '· —';
@@ -6315,7 +7028,7 @@
           setCurrentState(btn, Number(btn.dataset.page) === state.page, 'page');
         });
 
-        $('noteEditorLabel').textContent = `第 ${state.page} 页阅读笔记`;
+        $('noteEditorLabel').textContent = t('notes.editorLabel', { page: state.page });
         const currentNote = state.notes.find((n) => n.page === state.page);
         const failedDraftForPage =
           state.annotationSync.failedOp &&
@@ -6334,7 +7047,7 @@
         $('pageSlotB').classList.toggle('bookmarked', state.dualPage && bmPages.has(state.page + 1));
         setPressedState($('quickBookmarkBtn'), isCurrentBm);
         $('quickBookmarkSvg').style.fill = isCurrentBm ? 'currentColor' : 'none';
-        $('toggleBookmarkBtn').textContent = isCurrentBm ? '取消本页书签' : '收藏当前页';
+        $('toggleBookmarkBtn').textContent = isCurrentBm ? t('notes.removeBookmark') : t('notes.addBookmark');
       }
 
       function isSampleRecentDoc(doc) {
@@ -6387,7 +7100,7 @@
         const container = $('recentList');
         syncOpenPopoverModeUi();
         if (!state.recentDocs.length) {
-          container.innerHTML = '<div class="empty-state">暂无最近阅读记录</div>';
+          container.innerHTML = `<div class="empty-state">${escapeHtml(t('open.noRecent'))}</div>`;
           return;
         }
         const isDemo = state.mode === 'demo';
@@ -6434,7 +7147,17 @@
               closeOverlay('openPopover');
               void openPdfSource({ use_sample: true });
             } else {
-              if (state.mode === 'demo') return;
+              if (state.mode === 'demo') {
+                setStatus(
+                  t('open.memoryLocated', { fileName: doc.fileName, page: doc.lastPage || 1 }),
+                  4000
+                );
+                return;
+              }
+              setStatus(
+                t('open.memoryLocated', { fileName: doc.fileName, page: doc.lastPage || 1 }),
+                4000
+              );
               $('fileInput').click();
             }
           };
@@ -6456,7 +7179,7 @@
 
         const start = state.thumbsLoadedUpTo + 1;
         const end = Math.min(state.totalPages, start + 11);
-        moreBtn.textContent = `正在加载第 ${start}–${end} 页缩略图…`;
+        moreBtn.textContent = t('thumbs.loadingRange', { start, end });
         moreBtn.disabled = true;
         moreBtn.classList.remove('hidden');
 
@@ -6488,21 +7211,21 @@
           const items = Array.isArray(res.thumbnails) ? res.thumbnails : [];
           const frag = document.createDocumentFragment();
           const activePages = state.dualPage ? [state.page, state.page + 1] : [state.page];
-          for (const t of items) {
+          for (const item of items) {
             const btn = document.createElement('button');
             btn.className = 'thumb-item';
-            btn.dataset.page = String(t.page);
-            setCurrentState(btn, activePages.includes(t.page), 'page');
+            btn.dataset.page = String(item.page);
+            setCurrentState(btn, activePages.includes(item.page), 'page');
             const img = document.createElement('img');
-            img.src = t.dataUrl;
-            img.alt = `第 ${t.page} 页`;
+            img.src = item.dataUrl;
+            img.alt = t('thumbs.pageLabel', { page: item.page });
             img.loading = 'lazy';
             const span = document.createElement('span');
-            span.textContent = `第 ${t.page} 页`;
+            span.textContent = t('thumbs.pageLabel', { page: item.page });
             btn.appendChild(img);
             btn.appendChild(span);
             btn.onclick = () => {
-              state.page = t.page;
+              state.page = item.page;
               void renderVisiblePages();
             };
             frag.appendChild(btn);
@@ -6511,7 +7234,10 @@
           state.thumbsLoadedUpTo = end;
 
           if (state.thumbsLoadedUpTo < state.totalPages) {
-            moreBtn.textContent = `加载更多缩略图 (${state.thumbsLoadedUpTo}/${state.totalPages})`;
+            moreBtn.textContent = t('thumbs.loadMoreProgress', {
+              loaded: state.thumbsLoadedUpTo,
+              total: state.totalPages,
+            });
             moreBtn.disabled = false;
             moreBtn.classList.remove('hidden');
           } else {
@@ -6519,9 +7245,9 @@
           }
         } catch (err) {
           moreBtn.disabled = false;
-          moreBtn.textContent = '重试加载缩略图';
+          moreBtn.textContent = t('thumbs.retry');
           if (!grid.children.length) {
-            grid.innerHTML = `<div class="empty-state">${escapeHtml(err instanceof Error ? err.message : String(err))}</div>`;
+            grid.innerHTML = `<div class="empty-state">${escapeHtml(formatUserError(err))}</div>`;
           }
         }
       }
@@ -6553,7 +7279,7 @@
       function flattenOutline(nodes, depth = 0, acc = []) {
         for (const n of nodes || []) {
           acc.push({
-            title: n.title || '未命名章节',
+            title: n.title || t('outline.untitled'),
             page: typeof n.page === 'number' ? n.page : null,
             level: typeof n.level === 'number' ? n.level : depth,
           });
@@ -6587,7 +7313,7 @@
               '<li class="empty-state">当前 MCP 服务不支持目录提取工具。<br/>可切换「缩略图」或「笔记」快速导航。</li>';
             return;
           }
-          list.innerHTML = '<li class="empty-state">当前文档未包含目录大纲。<br/>可切换「缩略图」或「笔记」快速导航。</li>';
+          list.innerHTML = `<li class="empty-state">${t('outline.empty')}</li>`;
           return;
         }
         list.innerHTML = items
@@ -6831,12 +7557,12 @@
               state.bookmarks = Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [];
               state.notes = Array.isArray(parsed.notes) ? parsed.notes : [];
             } else if (state.mode === 'demo' && !state.bookmarks.length && !state.notes.length) {
-              state.bookmarks = [{ page: 2, title: 'HiDPI 与多通道光谱图' }];
+              state.bookmarks = [{ page: 2, title: t('notes.demoBookmarkTitle') }];
               state.notes = [
                 {
                   id: 'demo-n1',
                   page: 2,
-                  content: '开启「智能图像保护」后，暗色纸墨下多色光谱曲线依旧清晰不失真。',
+                  content: t('notes.demoNoteContent'),
                   updatedAt: new Date().toISOString(),
                 },
               ];
@@ -6845,7 +7571,7 @@
             state.localStorageAvailable = false;
             localReadOk = false;
             if (state.mode === 'demo' && !state.bookmarks.length) {
-              state.bookmarks = [{ page: 2, title: 'HiDPI 与多通道光谱图' }];
+              state.bookmarks = [{ page: 2, title: t('notes.demoBookmarkTitle') }];
             }
           }
         }
@@ -6924,7 +7650,7 @@
 
         const sortedBms = [...state.bookmarks].sort((a, b) => a.page - b.page);
         if (!sortedBms.length) {
-          bmBox.innerHTML = '<div class="empty-state" style="padding:12px;">点击下方胶囊栏书签图标或「收藏当前页」添加书签</div>';
+          bmBox.innerHTML = `<div class="empty-state" style="padding:12px;">${escapeHtml(t('notes.emptyBookmarks'))}</div>`;
         } else {
           bmBox.querySelectorAll('.empty-state').forEach((el) => el.remove());
           const existingChips = new Map();
@@ -6976,9 +7702,9 @@
         }
 
         const sortedNotes = [...state.notes].sort((a, b) => a.page - b.page);
-        $('notesCountHint').textContent = `${sortedNotes.length} 条`;
+        $('notesCountHint').textContent = t('notes.count', { count: sortedNotes.length });
         if (!sortedNotes.length) {
-          notesBox.innerHTML = '<div class="empty-state" style="padding:14px;">还没有阅读笔记</div>';
+          notesBox.innerHTML = `<div class="empty-state" style="padding:14px;">${escapeHtml(t('notes.emptyNotes'))}</div>`;
         } else {
           notesBox.querySelectorAll('.empty-state').forEach((el) => el.remove());
           const existingCards = new Map();
@@ -7068,7 +7794,11 @@
         const shouldAdd = forceAdd !== null ? forceAdd : idx === -1;
         const title = `第 ${pageNum} 页`;
         if (shouldAdd && idx === -1) {
-          state.bookmarks.push({ page: pageNum, title, createdAt: new Date().toISOString() });
+          state.bookmarks.push({
+            page: pageNum,
+            title: title || t('notes.bookmarkPageTitle', { page: pageNum }),
+            createdAt: new Date().toISOString(),
+          });
         } else if (!shouldAdd && idx !== -1) {
           state.bookmarks.splice(idx, 1);
         }
@@ -7160,7 +7890,7 @@
           if (localRes.ok) {
             setStatus(
               state.mode === 'demo'
-                ? `已保存第 ${pageNum} 页笔记`
+                ? t('notes.saved', { page: pageNum })
                 : `已本地保存第 ${pageNum} 页笔记（服务器不支持同步）`,
               2400
             );
@@ -7230,21 +7960,21 @@
 
       function buildNotesMarkdown() {
         const lines = [
-          `# 《${state.fileName}》阅读书签与笔记`,
+          t('md.title', { fileName: state.fileName }),
           '',
-          `- 导出工具：页间 PDF (Yejian Reader)`,
-          `- 总页数：${state.totalPages} 页`,
-          `- 导出时间：${new Date().toLocaleString()}`,
+          t('md.tool'),
+          t('md.totalPages', { totalPages: state.totalPages }),
+          t('md.exportedAt', { time: new Date().toLocaleString(state.lang) }),
           '',
-          '## 书签目录',
+          t('md.bookmarksHeading'),
         ];
         const bms = [...state.bookmarks].sort((a, b) => a.page - b.page);
-        if (!bms.length) lines.push('- （暂无书签）');
-        else bms.forEach((b) => lines.push(`- **第 ${b.page} 页** — ${b.title || ''}`));
-        lines.push('', '## 页面笔记');
+        if (!bms.length) lines.push(t('md.noBookmarks'));
+        else bms.forEach((b) => lines.push(t('md.bookmarkItem', { page: b.page, title: b.title || '' })));
+        lines.push('', t('md.notesHeading'));
         const ns = [...state.notes].sort((a, b) => a.page - b.page);
-        if (!ns.length) lines.push('- （暂无笔记）');
-        else ns.forEach((n) => lines.push(`### 第 ${n.page} 页`, '', n.content, ''));
+        if (!ns.length) lines.push(t('md.noNotes'));
+        else ns.forEach((n) => lines.push(t('md.notePageHeading', { page: n.page }), '', n.content, ''));
         return lines.join('\n');
       }
 
@@ -7306,7 +8036,7 @@
 
         if (!query) {
           setSearchLoading(false);
-          announceLiveStatus(counter, '输入关键词以检索全文');
+          announceLiveStatus(counter, t('search.idle'));
           out.innerHTML = '';
           renderSearchHighlightsForSlot('A', state.page);
           if (state.dualPage) renderSearchHighlightsForSlot('B', state.page + 1);
@@ -7316,15 +8046,15 @@
         if (state.searchRegex) {
           try {
             new RegExp(query);
-          } catch (e) {
+          } catch {
             setSearchLoading(false);
-            announceLiveStatus(counter, `正则表达式无效：${e.message}`, { assertive: true });
+            announceLiveStatus(counter, formatUserError(createCodedError('INVALID_REGEX')), { assertive: true });
             return;
           }
         }
 
         setSearchLoading(true);
-        announceLiveStatus(counter, '正在检索全文…');
+        announceLiveStatus(counter, t('search.searching'));
         out.innerHTML = '';
 
         try {
@@ -7355,9 +8085,9 @@
           const matches = Array.isArray(res && res.matches) ? res.matches : [];
           state.searchMatches = matches;
           if (!matches.length) {
-            announceLiveStatus(counter, '未找到匹配内容');
+            announceLiveStatus(counter, t('search.noMatch'));
             out._renderedMatches = null;
-            out.innerHTML = '<div class="empty-state" style="padding:14px;">无匹配结果，请尝试更换关键词</div>';
+            out.innerHTML = `<div class="empty-state" style="padding:14px;">${escapeHtml(t('search.noMatchDetail'))}</div>`;
             renderSearchHighlightsForSlot('A', state.page);
             if (state.dualPage) renderSearchHighlightsForSlot('B', state.page + 1);
             return;
@@ -7370,7 +8100,7 @@
           jumpToSearchMatch(0);
         } catch (err) {
           if (seq === searchSeq) {
-            announceLiveStatus(counter, err instanceof Error ? err.message : String(err), { assertive: true });
+            announceLiveStatus(counter, formatUserError(err), { assertive: true });
           }
         } finally {
           if (seq === searchSeq) {
@@ -7382,22 +8112,34 @@
       function renderSearchResultsList(totalHits) {
         const out = $('searchResults');
         const totalPagesHit = state.searchMatches.length;
-        announceLiveStatus($('searchCounter'), `第 ${state.searchActiveIdx + 1} / ${totalPagesHit} 页命中（共 ${totalHits} 处）`);
+        announceLiveStatus(
+          $('searchCounter'),
+          t('search.counter', {
+            active: state.searchActiveIdx + 1,
+            pages: totalPagesHit,
+            total: totalHits,
+          })
+        );
 
-        if (out._renderedMatches !== state.searchMatches || out.querySelectorAll('[data-hit-idx]').length !== totalPagesHit) {
+        if (
+          out._renderedMatches !== state.searchMatches ||
+          out._renderedLang !== state.lang ||
+          out.querySelectorAll('[data-hit-idx]').length !== totalPagesHit
+        ) {
           out.innerHTML = state.searchMatches
             .map((m, idx) => {
               const snippet = (Array.isArray(m.snippets) && m.snippets[0]) || '';
               return `<button class="search-hit" data-hit-idx="${idx}">
                 <div class="search-hit-head">
-                  <span>第 ${m.page} 页</span>
-                  <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${m.count || 1} 处</span>
+                  <span>${escapeHtml(t('search.pageHit', { page: m.page }))}</span>
+                  <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${escapeHtml(t('search.hitCount', { count: m.count || 1 }))}</span>
                 </div>
                 <div class="search-snippet">${highlightSnippet(snippet, state.searchQuery, state.searchRegex, state.searchCase)}</div>
               </button>`;
             })
             .join('');
           out._renderedMatches = state.searchMatches;
+          out._renderedLang = state.lang;
           out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
             btn.onclick = () => jumpToSearchMatch(Number(btn.dataset.hitIdx));
           });
@@ -7442,6 +8184,7 @@
             custom_ink_color: state.customInkColor,
             dim_percent: state.dimPercent,
             blur_px: state.blurPx,
+            language: state.lang,
           };
           const fullPayload = Object.assign({}, basePayload, {
             preserve_images: state.preserveImages,
@@ -7467,7 +8210,7 @@
         state.outlineError = null;
         state.annotationSync.failedOp = null;
         renderAnnotationSyncBanner();
-        setStatus('正在解析 PDF 文档…');
+        setStatus(t('status.parsingPdf'));
         try {
           const reqArgs = Object.assign({}, args);
           const requestedPage = typeof reqArgs.requestedPage === 'number' ? reqArgs.requestedPage : null;
@@ -7477,7 +8220,7 @@
 
           state.docId = info.docId || 'doc';
           state.docKey = info.docKey || `${info.fileName || 'doc.pdf'}::${info.fileSizeBytes || 0}`;
-          state.fileName = info.fileName || '未命名文档.pdf';
+          state.fileName = info.fileName || t('doc.untitled');
           state.fileSizeBytes = Number(info.fileSizeBytes) || 0;
           state.totalPages = Math.max(1, Number(info.pageCount) || 1);
           state.filePath = typeof reqArgs.file_path === 'string' ? reqArgs.file_path : null;
@@ -7528,9 +8271,13 @@
             // optional
           }
         } catch (err) {
-          const msg = formatErrorMessage(err);
+          const msg = formatUserError(err);
+          const code =
+            err && typeof err.errorCode === 'string'
+              ? err.errorCode
+              : inferLegacyErrorCode(err instanceof Error ? err.message : String(err || ''));
           setStatus(null);
-          if (/password|密码|encrypted|加密/i.test(msg)) {
+          if (code === 'PASSWORD_REQUIRED' || code === 'INVALID_PASSWORD') {
             $('passwordPromptHint').textContent = msg;
             $('passwordInput').value = '';
             $('passwordInput').dataset.pendingArgs = JSON.stringify(args);
@@ -7542,11 +8289,11 @@
 
       async function handleLocalPdfFile(file) {
         if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-          setStatus('请选择有效的 PDF 文件 (.pdf)', 3000);
+          setStatus(t('status.selectValidPdf'), 3000);
           return;
         }
         if (state.mode === 'demo') {
-          setStatus('独立演示模式下无法本地解码 PDF；请在「打开文档」中连接本地 yejian-pdf-mcp HTTP 服务，或在宿主中运行。', 5500);
+          setStatus(t('status.demoNoLocal'), 5500);
           return;
         }
         if (typeof file.size === 'number' && file.size === 0) {
@@ -7564,7 +8311,7 @@
           return;
         }
         hideStageError();
-        setStatus(`正在读取 ${file.name}…`);
+        setStatus(t('status.readingFile', { fileName: file.name }));
         const reader = new FileReader();
         reader.onload = () => {
           const dataUrl = String(reader.result || '');
@@ -8000,7 +8747,7 @@
           if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
             document.documentElement.requestFullscreen().catch(() => {});
           }
-          setStatus('已进入禅定全屏模式（移至顶部唤出工具栏，按 F 或 Esc 退出）', 2600);
+          setStatus(t('status.zenEntered'), 2600);
         } else {
           $('yejianRoot').classList.remove('zen-reveal');
           if (document.fullscreenElement && document.exitFullscreen) {
@@ -8123,7 +8870,7 @@
           }
           const btn = $('connectMcpBtn');
           btn.disabled = true;
-          btn.textContent = '连接中…';
+          btn.textContent = state.lang === 'en' ? 'Connecting…' : '连接中…';
           setMcpConnectError('');
           try {
             const verifiedConn = await verifyHttpMcpConnection(url, apiKey);
@@ -8153,7 +8900,7 @@
             syncOpenPopoverModeUi();
           } finally {
             btn.disabled = false;
-            btn.textContent = '连接';
+            btn.textContent = t('open.connect');
           }
         };
         $('mcpUrlInput').onkeydown = (e) => {
@@ -8216,9 +8963,9 @@
           const md = buildNotesMarkdown();
           try {
             await navigator.clipboard.writeText(md);
-            setStatus('已复制 Markdown 书签与笔记到剪贴板', 2200);
+            setStatus(t('notes.copiedMd'), 2200);
           } catch {
-            setStatus('剪贴板受限，请点击「导出 .md」保存文件', 2600);
+            setStatus(t('notes.clipboardBlocked'), 2600);
           }
         };
         $('downloadMdBtn').onclick = () => {
@@ -8230,7 +8977,7 @@
           a.download = `${state.fileName.replace(/\.pdf$/i, '')}-notes.md`;
           a.click();
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-          setStatus('已导出 Markdown 笔记文件', 2000);
+          setStatus(t('notes.exportedMd'), 2000);
         };
 
         // Dual page, reading ruler, fullscreen
@@ -8305,6 +9052,11 @@
         });
         bgGroupTabsCtrl.sync(state.bgGroup);
 
+        // Language selector
+        document.querySelectorAll('#langSelector [data-lang]').forEach((btn) => {
+          btn.onclick = () => setLanguage(btn.dataset.lang, { persist: true, explicit: true });
+        });
+
         // Custom background upload & URL
         $('uploadBgBtn').onclick = () => $('customBgFile').click();
         $('customBgFile').onchange = (e) => {
@@ -8317,7 +9069,7 @@
             state.customBgUrl = safe;
             state.customBgPolarity = await detectImagePolarity(safe);
             applyBackdropStyles();
-            setStatus('已应用本地自定义阅读背景', 2200);
+            setStatus(t('appearance.customBgApplied'), 2200);
           };
           reader.readAsDataURL(f);
           e.target.value = '';
@@ -8325,13 +9077,13 @@
         $('applyBgUrlBtn').onclick = async () => {
           const safe = safeImageUrl($('customBgUrlInput').value);
           if (!safe) {
-            setStatus('请输入有效的图片地址 (https:// / data:image/)', 2600);
+            setStatus(t('appearance.invalidImageUrl'), 2600);
             return;
           }
           state.customBgUrl = safe;
           state.customBgPolarity = 'dark';
           applyBackdropStyles();
-          setStatus('已应用自定义背景图片', 2000);
+          setStatus(t('appearance.customBgUrlApplied'), 2000);
         };
         $('clearCustomBgBtn').onclick = () => {
           state.customBgUrl = null;
@@ -8405,7 +9157,7 @@
           applyBackdropStyles();
           scheduleAppearanceReRender(60);
           scheduleSaveState();
-          setStatus('已恢复默认宣纸与原色清晰度设置', 2000);
+          setStatus(t('appearance.resetDone'), 2000);
         };
 
         // Bottom bar navigation & zoom
@@ -8465,12 +9217,21 @@
           }
           try {
             const prompt = excerpt
-              ? `我正在页间 PDF 中阅读《${state.fileName}》第 ${state.page}/${state.totalPages} 页，请帮我提炼这一页的核心要点。\n\n本页摘录：\n${excerpt}`
-              : `我正在页间 PDF 中阅读《${state.fileName}》第 ${state.page}/${state.totalPages} 页，请帮我提炼这一页的核心要点。`;
+              ? t('ai.promptWithExcerpt', {
+                  fileName: state.fileName,
+                  page: state.page,
+                  totalPages: state.totalPages,
+                  excerpt,
+                })
+              : t('ai.promptNoExcerpt', {
+                  fileName: state.fileName,
+                  page: state.page,
+                  totalPages: state.totalPages,
+                });
             await mcpBridge.sendMessage(prompt);
-            setStatus('已发送本页阅读请求至对话', 2000);
+            setStatus(t('ai.sent'), 2000);
           } catch {
-            setStatus('当前宿主环境不支持直接发送对话消息', 2600);
+            setStatus(t('ai.unsupported'), 2600);
           }
         };
 
@@ -8782,7 +9543,7 @@
         if (params && params.arguments && typeof params.arguments === 'object') {
           pendingOpenPayload = params.arguments;
         }
-        setStatus('正在接收文档参数…');
+        setStatus(t('status.receivingParams'));
       };
 
       mcpBridge.onToolResult = (result) => {
@@ -8821,6 +9582,12 @@
             }
             if (typeof p.sharpen === 'number') {
               state.sharpen = clamp(Math.round(p.sharpen <= 1 ? p.sharpen * 100 : p.sharpen), 0, 100);
+            }
+            if (typeof p.language === 'string' && p.language) {
+              const savedLang = normalizeLocale(p.language);
+              if (savedLang) {
+                setLanguage(savedLang, { persist: false, explicit: true });
+              }
             }
           }
           if (boot && Array.isArray(boot.recentDocs)) {
@@ -8877,6 +9644,7 @@
       async function init() {
         state.singleKeyShortcuts = loadSingleKeyShortcutsMode();
         wireEvents();
+        applyTranslations();
         syncShortcutControlsAndTooltips();
         applyBackdropStyles();
         syncSkeletonSlotSize();
@@ -8933,7 +9701,7 @@
       }
 
       init().catch((err) => {
-        setStatus(err instanceof Error ? err.message : String(err), 6000);
+        setStatus(formatUserError(err), 6000);
       });
     })();
   </script>
