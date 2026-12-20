@@ -1253,6 +1253,39 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
     assert!(is_private_or_reserved_ip_str("fc00::1"));
     assert!(is_private_or_reserved_ip_str("fe80::1%en0"));
     assert!(!is_private_or_reserved_ip_str("93.184.216.34"));
+    assert!(!is_private_or_reserved_ip_str(
+        "2606:2800:220:1:248:1893:25c8:1946"
+    ));
+    assert!(!is_private_or_reserved_ip_str("2001:4860:4860::8888"));
+
+    // Transition and reserved IPv6 ranges must be blocked
+    for blocked_ipv6 in [
+        "64:ff9b::7f00:1",  // NAT64 well-known 64:ff9b::/96
+        "64:ff9b:1::1",     // NAT64 local-use 64:ff9b:1::/48
+        "fec0::1",          // Site-local fec0::/10
+        "2002:7f00:0001::", // 6to4 2002::/16
+        "2001::1",          // Teredo 2001:0000::/32
+        "2001:db8::1",      // Documentation 2001:db8::/32
+        "2001:2::1",        // Benchmarking 2001:0002::/48
+        "100::1",           // Discard-only 100::/64
+    ] {
+        let parsed_ip: std::net::Ipv6Addr = blocked_ipv6.parse().unwrap();
+        assert!(
+            security::is_private_ipv6(parsed_ip),
+            "is_private_ipv6 must reject {blocked_ipv6}"
+        );
+        assert!(
+            is_private_or_reserved_ip_str(blocked_ipv6),
+            "is_private_or_reserved_ip_str must reject {blocked_ipv6}"
+        );
+        let url = format!("http://[{blocked_ipv6}]:1/canary.pdf");
+        let err = validate_remote_pdf_url(&url, false)
+            .expect_err(&format!("validate_remote_pdf_url must reject {url}"));
+        assert!(
+            matches!(err, YejianError::SsrfBlocked { ref reason, .. } if reason.contains("Blocked private/reserved IP")),
+            "expected SsrfBlocked with 'Blocked private/reserved IP' for {url}, got: {err:?}"
+        );
+    }
 
     // Remote URL SSRF rules
     assert!(validate_remote_pdf_url("file:///etc/passwd", false).is_err());
@@ -2259,4 +2292,100 @@ fn two_phase_search_exact_equivalence_with_search_page_text() {
             }
         }
     }
+}
+
+#[test]
+fn page_range_and_reading_stats_limits_enforced() {
+    // Valid ranges (ascending, reverse, boundary) remain accepted
+    assert_eq!(
+        parse_page_ranges("1-3,5,8-10", 10).unwrap(),
+        vec![1, 2, 3, 5, 8, 9, 10]
+    );
+    assert_eq!(parse_page_ranges("3-1", 5).unwrap(), vec![3, 2, 1]);
+    assert_eq!(
+        parse_page_ranges_with_limit("1-5,10-8", 10, 8).unwrap(),
+        vec![1, 2, 3, 4, 5, 10, 9, 8]
+    );
+
+    // Oversized single range is rejected
+    assert!(matches!(
+        parse_page_ranges("1-100000", 100_000),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Overflow-prone range (start = 1, end = u32::MAX) is rejected without panicking
+    assert!(matches!(
+        parse_page_ranges(&format!("1-{}", u32::MAX), u32::MAX),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges(&format!("{}-1", u32::MAX), u32::MAX),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Repeated ranges expanding past MAX_EXPANDED_PAGES are rejected
+    let repeated = std::iter::repeat_n("1-100", 1000)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(matches!(
+        parse_page_ranges(&repeated, 100),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Excessive comma-separated segments (> MAX_PAGE_RANGE_SEGMENTS) are rejected
+    let too_many_segments = std::iter::repeat_n("1", MAX_PAGE_RANGE_SEGMENTS + 1)
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(matches!(
+        parse_page_ranges(&too_many_segments, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // Custom limit rejects both range and single-page overflows
+    assert!(matches!(
+        parse_page_ranges_with_limit("1-11", 20, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges_with_limit("1-10,11", 20, 10),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+    assert!(matches!(
+        parse_page_ranges_with_limit("1", 10, 0),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // split_pdf rejects SplitMode::Ranges exceeding MAX_SPLIT_RANGES
+    let tmp = TempDir::new().unwrap();
+    let sample = sample_pdf_path();
+    let split_dir = tmp.path().join("split-too-many");
+    let too_many_ranges: Vec<String> = (0..=MAX_SPLIT_RANGES).map(|_| "1".to_string()).collect();
+    assert!(matches!(
+        split_pdf(&sample, &split_dir, SplitMode::Ranges(too_many_ranges)),
+        Err(YejianError::InvalidPageRange { .. })
+    ));
+
+    // ReadingStatsStore::record_session caps persisted pages_visited at MAX_TRACKED_VISITED_PAGES
+    let stats = ReadingStatsStore::new(tmp.path());
+    let doc_key = "huge-book.pdf::999999".to_string();
+    for batch in 0..12u32 {
+        let start = batch * 1000 + 1;
+        let end = start + 999;
+        stats
+            .record_session(NewReadingSession {
+                doc_key: doc_key.clone(),
+                file_name: "huge-book.pdf".into(),
+                file_path: None,
+                total_pages: 20_000,
+                started_at: now_iso8601(),
+                ended_at: now_iso8601(),
+                duration_secs: 60,
+                start_page: start,
+                end_page: end,
+                visited_pages: (start..=end).collect(),
+            })
+            .unwrap();
+    }
+    let book = stats.get_book_stats(&doc_key).unwrap();
+    assert_eq!(book.pages_visited.len(), MAX_TRACKED_VISITED_PAGES);
 }

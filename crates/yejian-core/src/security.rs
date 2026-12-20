@@ -231,8 +231,9 @@ pub fn is_private_ipv4(ip: Ipv4Addr) -> bool {
         || in_range([224, 0, 0, 0], [255, 255, 255, 255]) // multicast / reserved
 }
 
-/// Returns `true` if `ip` is private, loopback, unspecified, link-local, ULA, multicast, or
-/// IPv4-mapped private/reserved.
+/// Returns `true` if `ip` is private, loopback, unspecified, link-local, site-local, ULA,
+/// multicast, NAT64, 6to4, Teredo, documentation, benchmarking, discard-only, or
+/// IPv4-mapped/IPv4-compatible private/reserved.
 pub fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
         return true;
@@ -244,7 +245,8 @@ pub fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4() {
         return is_private_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    let seg0 = segs[0];
     // Unique local fc00::/7
     if (seg0 & 0xfe00) == 0xfc00 {
         return true;
@@ -253,8 +255,46 @@ pub fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if (seg0 & 0xffc0) == 0xfe80 {
         return true;
     }
+    // Site-local (deprecated) fec0::/10
+    if (seg0 & 0xffc0) == 0xfec0 {
+        return true;
+    }
     // Multicast ff00::/8
     if (seg0 & 0xff00) == 0xff00 {
+        return true;
+    }
+    // NAT64 well-known prefix 64:ff9b::/96
+    if segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0
+    {
+        return true;
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+        return true;
+    }
+    // 6to4 2002::/16
+    if seg0 == 0x2002 {
+        return true;
+    }
+    // Teredo 2001:0000::/32
+    if seg0 == 0x2001 && segs[1] == 0x0000 {
+        return true;
+    }
+    // Documentation 2001:db8::/32
+    if seg0 == 0x2001 && segs[1] == 0x0db8 {
+        return true;
+    }
+    // Benchmarking 2001:0002::/48
+    if seg0 == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000 {
+        return true;
+    }
+    // Discard-only 100::/64
+    if seg0 == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
         return true;
     }
     false
