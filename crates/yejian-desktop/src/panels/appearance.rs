@@ -17,7 +17,9 @@ use yejian_core::{
 use crate::glass_ui::{self, Seg};
 use crate::i18n::tr;
 use crate::icons::{IconKind, paint_icon};
-use crate::state::{AppearanceState, AppearanceTab, BgGroupFilter, SwatchTextureMap};
+use crate::state::{
+    AppearanceState, AppearanceTab, BgGroupFilter, InterfacePreferences, SwatchTextureMap,
+};
 use crate::style::{YEJIAN_SEAL_BG, YejianPalette, color32_to_hex, hex_to_color32};
 
 /// Actions emitted from the Appearance drawer when appearance or custom files change.
@@ -42,6 +44,7 @@ pub enum AppearanceAction {
 pub fn show_appearance_drawer(
     ui: &mut Ui,
     appearance: &mut AppearanceState,
+    interface: &mut InterfacePreferences,
     active_tab: &mut AppearanceTab,
     bg_filter: &mut BgGroupFilter,
     swatches: &SwatchTextureMap,
@@ -151,7 +154,7 @@ pub fn show_appearance_drawer(
                     );
                 }
                 AppearanceTab::Interface => {
-                    show_interface_tab(ui, appearance, palette, &mut actions);
+                    show_interface_tab(ui, interface, palette, &mut actions);
                 }
             }
             ui.add_space(12.0);
@@ -464,7 +467,7 @@ fn show_backgrounds_tab(
 
 fn show_interface_tab(
     ui: &mut Ui,
-    appearance: &mut AppearanceState,
+    interface: &mut InterfacePreferences,
     palette: &YejianPalette,
     actions: &mut Vec<AppearanceAction>,
 ) {
@@ -484,14 +487,14 @@ fn show_interface_tab(
         ];
         let current = tones
             .iter()
-            .position(|(t, _)| *t == appearance.ui_tone)
+            .position(|(t, _)| *t == interface.ui_tone)
             .unwrap_or(0);
         let segs: Vec<Seg<'_>> = tones.iter().map(|(_, l)| Seg::text(l)).collect();
         if let Some(i) =
             glass_ui::segmented(ui, "yejian_ui_tone", &segs, current, palette, 30.0, true)
-            && tones[i].0 != appearance.ui_tone
+            && tones[i].0 != interface.ui_tone
         {
-            appearance.ui_tone = tones[i].0;
+            interface.ui_tone = tones[i].0;
             actions.push(AppearanceAction::InterfaceChanged);
         }
     });
@@ -513,14 +516,14 @@ fn show_interface_tab(
         ];
         let current = langs
             .iter()
-            .position(|(l, _)| *l == appearance.language)
+            .position(|(l, _)| *l == interface.language)
             .unwrap_or(0);
         let segs: Vec<Seg<'_>> = langs.iter().map(|(_, l)| Seg::text(l)).collect();
         if let Some(i) =
             glass_ui::segmented(ui, "yejian_ui_lang", &segs, current, palette, 30.0, true)
-            && langs[i].0 != appearance.language
+            && langs[i].0 != interface.language
         {
-            appearance.language = langs[i].0;
+            interface.language = langs[i].0;
             actions.push(AppearanceAction::InterfaceChanged);
         }
     });
@@ -531,7 +534,7 @@ fn show_interface_tab(
     crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
         if glass_ui::switch_row(
             ui,
-            &mut appearance.script_subtitle,
+            &mut interface.script_subtitle,
             RichText::new(crate::i18n::tr("品牌花体英文", "Script subtitle in brand"))
                 .size(12.5)
                 .color(palette.text_primary),

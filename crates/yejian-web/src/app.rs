@@ -302,6 +302,9 @@ pub struct WebReaderApp {
     last_offset: Vec2,
     current_page: u32,
     jump_to: Option<u32>,
+    page_jump_editing: bool,
+    page_jump_buf: String,
+    page_jump_focus_requested: bool,
     toast: Option<(String, f64, bool)>,
     password_modal: Option<WebPasswordModal>,
     loading: bool,
@@ -369,6 +372,9 @@ impl WebReaderApp {
             last_offset: Vec2::ZERO,
             current_page: 1,
             jump_to: None,
+            page_jump_editing: false,
+            page_jump_buf: String::new(),
+            page_jump_focus_requested: false,
             toast: None,
             password_modal: None,
             loading: false,
@@ -472,6 +478,9 @@ impl WebReaderApp {
                 self.current_page = start;
                 self.visible_pages = (start, start);
                 self.jump_to = Some(start);
+                self.page_jump_editing = false;
+                self.page_jump_buf.clear();
+                self.page_jump_focus_requested = false;
                 self.doc = Some(OpenDoc { doc, sizes });
                 if start > 1 && self.dev.page.is_none() {
                     let msg = crate::trf!("从第 {} 页继续阅读", "Resuming at page {}", start);
@@ -508,6 +517,25 @@ impl WebReaderApp {
                 self.toast_error(ctx, msg);
             }
         }
+    }
+
+    fn close_document(&mut self) {
+        if let Some(doc) = self.doc.take() {
+            let key = doc.doc.doc_key().to_string();
+            self.settings.last_pages.insert(key, self.current_page);
+        }
+        self.pages.clear();
+        self.current_page = 1;
+        self.jump_to = None;
+        self.page_jump_editing = false;
+        self.page_jump_buf.clear();
+        self.page_jump_focus_requested = false;
+        self.zoom = 1.0;
+        self.zoom_anchor = None;
+        self.last_offset = Vec2::ZERO;
+        self.pan = Vec2::ZERO;
+        self.ink.mode = InkMode::Off;
+        self.ink.live = None;
     }
 
     fn handle_incoming(&mut self, ctx: &egui::Context) {
@@ -958,7 +986,8 @@ impl WebReaderApp {
                 }
                 A11yAction::SelectInk(id) => {
                     self.settings.ink = id;
-                    self.pages.retain(|_, t| t.ink == self.settings.ink);
+                    self.pages
+                        .retain(|_, t| matches!(t, PageRenderState::Ready(p) if p.ink == self.settings.ink));
                 }
                 A11yAction::SelectLang(lang) => {
                     self.settings.lang = lang.id().into();
@@ -1025,7 +1054,7 @@ impl WebReaderApp {
         } else {
             Vec::new()
         };
-        let status_announcement = if let Some((msg, _)) = &self.toast {
+        let status_announcement = if let Some((msg, _, _)) = &self.toast {
             msg.clone()
         } else if self.loading {
             self.loading_status
@@ -1184,6 +1213,19 @@ impl WebReaderApp {
                         self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                         platform::pick_pdf(&self.inbox, ui.ctx());
                     }
+                    if self.doc.is_some()
+                        && glass_ui::icon_button(
+                            ui,
+                            IconKind::Close,
+                            tr("关闭文档", "Close document"),
+                            false,
+                            palette,
+                            30.0,
+                        )
+                        .clicked()
+                    {
+                        self.close_document();
+                    }
                 });
             });
         });
@@ -1212,16 +1254,63 @@ impl WebReaderApp {
                         if b(ui, IconKind::ChevronLeft, tr("上一页", "Previous page"))
                             && self.current_page > 1
                         {
+                            self.page_jump_editing = false;
                             self.jump_to = Some(self.current_page - 1);
                         }
+                        let page_font_size = if small { 13.0 } else { 15.0 };
+                        if self.page_jump_editing {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.page_jump_buf)
+                                    .desired_width(if small { 28.0 } else { 36.0 })
+                                    .font(egui::TextStyle::Monospace),
+                            );
+                            if self.page_jump_focus_requested {
+                                resp.request_focus();
+                                self.page_jump_focus_requested = false;
+                            }
+                            let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                            if esc {
+                                self.page_jump_editing = false;
+                            } else if enter || resp.lost_focus() {
+                                if let Ok(p) = self.page_jump_buf.trim().parse::<u32>() {
+                                    let target = p.clamp(1, total.max(1));
+                                    self.current_page = target;
+                                    self.jump_to = Some(target);
+                                }
+                                self.page_jump_editing = false;
+                            }
+                        } else {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!("{}", self.current_page))
+                                            .font(kai(page_font_size))
+                                            .strong()
+                                            .color(palette.text_primary),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(tr(
+                                    "点击输入页码快速跳转",
+                                    "Click to type a page number",
+                                ))
+                                .clicked()
+                            {
+                                self.page_jump_buf = self.current_page.to_string();
+                                self.page_jump_editing = true;
+                                self.page_jump_focus_requested = true;
+                            }
+                        }
                         ui.label(
-                            RichText::new(format!("{} / {}", self.current_page, total))
-                                .font(kai(15.0))
-                                .color(palette.text_primary),
+                            RichText::new(format!("/ {}", total))
+                                .font(kai(if small { 12.5 } else { 14.0 }))
+                                .color(palette.text_muted),
                         );
                         if b(ui, IconKind::ChevronRight, tr("下一页", "Next page"))
                             && self.current_page < total
                         {
+                            self.page_jump_editing = false;
                             self.jump_to = Some(self.current_page + 1);
                         }
                         glass_ui::vdivider(ui, palette, 18.0);
@@ -1945,6 +2034,8 @@ impl eframe::App for WebReaderApp {
         if k_esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
+            } else if self.page_jump_editing {
+                self.page_jump_editing = false;
             } else if self.focus_flight.open {
                 self.focus_flight.open = false;
             } else if self.drawer_open {
@@ -2458,6 +2549,172 @@ mod tests {
             toast_top >= chrome.top_bar_bottom + 8.0 - 1e-3,
             "toast top ({toast_top}) clipped top bar ({})",
             chrome.top_bar_bottom
+        );
+    }
+
+    const TEST_PDF: &[u8] = include_bytes!("../../../mcp/assets/sample-yejian.pdf");
+
+    fn make_test_web_app() -> WebReaderApp {
+        WebReaderApp {
+            settings: Settings::default(),
+            engine: PdfEngine::hayro_only(),
+            doc: None,
+            pages: HashMap::new(),
+            page_texts: HashMap::new(),
+            visible_pages: (1, 1),
+            inbox: Inbox::default(),
+            a11y: A11yBridge::noop(),
+            backdrop: None,
+            drawer_open: false,
+            drawer_tab: DrawerTab::Backdrop,
+            focus_flight: FocusFlightController::from_log(FlightLogState::default()),
+            sound: Default::default(),
+            zoom: 1.0,
+            zoom_changed_at: -10.0,
+            zoom_anchor: None,
+            last_offset: Vec2::ZERO,
+            current_page: 1,
+            jump_to: None,
+            page_jump_editing: false,
+            page_jump_buf: String::new(),
+            page_jump_focus_requested: false,
+            toast: None,
+            password_modal: None,
+            loading: false,
+            loading_status: None,
+            dev: DevArgs::default(),
+            shot_requested: false,
+            frames: 0,
+            ink: InkState::default(),
+            pan: Vec2::ZERO,
+        }
+    }
+
+    #[test]
+    fn close_document_preserves_progress_and_strokes_and_resets_state() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        let doc_key = app.doc.as_ref().unwrap().doc.doc_key().to_string();
+
+        app.current_page = 2;
+        app.zoom = 1.75;
+        app.page_jump_editing = true;
+        app.page_jump_buf = "3".into();
+        app.ink.mode = InkMode::Draw;
+        app.settings.strokes.insert(
+            doc_key.clone(),
+            vec![InkStroke {
+                id: "stroke-1".into(),
+                page: 2,
+                tool: yejian_core::InkTool::Pen,
+                color: "#111111".into(),
+                width: 0.004,
+                points: vec![[0.1, 0.1, 0.5], [0.2, 0.2, 0.5]],
+                created_at: "2026-01-01T00:00:00Z".into(),
+            }],
+        );
+
+        app.close_document();
+
+        assert!(app.doc.is_none());
+        assert!(app.pages.is_empty());
+        assert_eq!(app.current_page, 1);
+        assert_eq!(app.jump_to, None);
+        assert!(!app.page_jump_editing);
+        assert!(app.page_jump_buf.is_empty());
+        assert_eq!(app.zoom, 1.0);
+        assert_eq!(app.ink.mode, InkMode::Off);
+        assert_eq!(app.settings.last_pages.get(&doc_key), Some(&2));
+        assert_eq!(app.settings.strokes.get(&doc_key).map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn bottom_pill_inline_page_jump_clamps_on_enter_and_cancels_on_escape() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        let total = app.doc.as_ref().unwrap().doc.page_count();
+        assert!(total >= 1);
+        let palette = app.palette();
+
+        // Enter with out-of-range high page clamps to total.
+        app.page_jump_editing = true;
+        app.page_jump_buf = "9999".into();
+        app.jump_to = None;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0))),
+            ..Default::default()
+        };
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.show_bottom_pill(ui.ctx(), &palette);
+        });
+        out.textures_delta.clear();
+        assert!(!app.page_jump_editing);
+        assert_eq!(app.jump_to, Some(total));
+        assert_eq!(app.current_page, total);
+
+        // Escape cancels editing without changing current_page or jump_to.
+        app.page_jump_editing = true;
+        app.page_jump_buf = "1".into();
+        app.jump_to = None;
+        let mut raw_esc = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0))),
+            ..Default::default()
+        };
+        raw_esc.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out_esc = ctx.run_ui(raw_esc, |ui| {
+            app.show_bottom_pill(ui.ctx(), &palette);
+        });
+        out_esc.textures_delta.clear();
+        assert!(!app.page_jump_editing);
+        assert_eq!(app.jump_to, None);
+        assert_eq!(app.current_page, total);
+    }
+
+    #[test]
+    fn narrow_mobile_viewport_top_bar_and_bottom_pill_fit_without_overflow() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        let palette = app.palette();
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut top_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let area = egui::Area::new(egui::Id::unique("test-top"))
+                .fixed_pos(pos2(12.0, 10.0))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(screen.width() - 24.0);
+                    ui.set_height(TOP_BAR_H - 16.0);
+                    app.show_top_bar(ui, &palette);
+                });
+            top_rect = area.response.rect;
+            app.show_bottom_pill(ui.ctx(), &palette);
+        });
+        out.textures_delta.clear();
+        assert!(
+            top_rect.width() <= screen.width(),
+            "top bar width {} exceeded viewport {}",
+            top_rect.width(),
+            screen.width()
         );
     }
 }

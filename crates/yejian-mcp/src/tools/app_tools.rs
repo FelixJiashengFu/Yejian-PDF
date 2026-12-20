@@ -445,6 +445,7 @@ pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) 
                 file_path: get_opt_str(args, "file_path"),
                 rotation,
                 preserve_images,
+                smart_diagram_adaptive: None,
                 contrast,
                 gamma,
                 sharpen,

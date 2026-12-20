@@ -171,7 +171,7 @@ pub struct TextSelection {
     pub dragging: bool,
 }
 
-/// Reading appearance & clarity configuration (shared & persisted).
+/// Per-tab reading appearance & clarity configuration (also used as app-level defaults for new tabs).
 #[derive(Debug, Clone)]
 pub struct AppearanceState {
     pub background_id: Option<String>,
@@ -181,7 +181,6 @@ pub struct AppearanceState {
     pub custom_bg_rev: u64,
     pub dim_percent: f32,
     pub blur_px: f32,
-    pub ui_tone: UiTone,
     pub paper_ink: ResolvedPaperInk,
     pub custom_paper_hex: String,
     pub custom_ink_hex: String,
@@ -190,12 +189,6 @@ pub struct AppearanceState {
     pub contrast: f32,
     pub gamma: f32,
     pub sharpen: f32,
-    /// Interface language.
-    pub language: crate::i18n::Lang,
-    /// Show the script English subtitle under 页间 in the brand capsule.
-    pub script_subtitle: bool,
-    /// Brand capsule folded down to the seal (click the seal to unfold).
-    pub brand_collapsed: bool,
 }
 
 impl Default for AppearanceState {
@@ -210,7 +203,6 @@ impl Default for AppearanceState {
             custom_bg_rev: 0,
             dim_percent: 0.0,
             blur_px: 0.0,
-            ui_tone: UiTone::Auto,
             paper_ink,
             custom_paper_hex: "#FAF3E0".to_string(),
             custom_ink_hex: "#2B2118".to_string(),
@@ -219,6 +211,26 @@ impl Default for AppearanceState {
             contrast: 1.0,
             gamma: 1.0,
             sharpen: 0.0,
+        }
+    }
+}
+
+/// App-global interface preferences shared across all tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfacePreferences {
+    pub ui_tone: UiTone,
+    /// Interface language.
+    pub language: crate::i18n::Lang,
+    /// Show the script English subtitle under 页间 in the brand capsule.
+    pub script_subtitle: bool,
+    /// Brand capsule folded down to the seal (click the seal to unfold).
+    pub brand_collapsed: bool,
+}
+
+impl Default for InterfacePreferences {
+    fn default() -> Self {
+        Self {
+            ui_tone: UiTone::Auto,
             language: crate::i18n::Lang::Zh,
             script_subtitle: true,
             brand_collapsed: false,
@@ -263,15 +275,9 @@ impl AppearanceState {
         }
     }
 
-    /// Reset the reading look. The interface language and the brand subtitle are interface
-    /// preferences rather than part of the look, so they survive a reset.
+    /// Reset the reading look to default values.
     pub fn reset_to_defaults(&mut self) {
-        let (language, script_subtitle, brand_collapsed) =
-            (self.language, self.script_subtitle, self.brand_collapsed);
         *self = Self::default();
-        self.language = language;
-        self.script_subtitle = script_subtitle;
-        self.brand_collapsed = brand_collapsed;
     }
 }
 
@@ -338,6 +344,8 @@ pub struct DocumentTab {
     pub page_sizes_pt: Vec<PageSizePt>,
     pub outline: Vec<OutlineNode>,
     pub annotations: DocumentAnnotations,
+    /// Per-tab reading look (backdrop, paper ink, and clarity settings).
+    pub appearance: AppearanceState,
     /// Handwriting tool state for this tab.
     pub ink: crate::ink::InkState,
 
@@ -409,6 +417,7 @@ impl DocumentTab {
         page_sizes_pt: Vec<PageSizePt>,
         outline: Vec<OutlineNode>,
         annotations: DocumentAnnotations,
+        appearance: AppearanceState,
     ) -> Self {
         let mut visited = BTreeSet::new();
         visited.insert(1);
@@ -420,6 +429,7 @@ impl DocumentTab {
             page_sizes_pt,
             outline,
             annotations,
+            appearance,
             ink: crate::ink::InkState::default(),
             current_page: 1,
             scroll_ratio: 0.0,
