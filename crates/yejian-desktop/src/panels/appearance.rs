@@ -17,7 +17,9 @@ use yejian_core::{
 use crate::glass_ui::{self, Seg};
 use crate::i18n::tr;
 use crate::icons::{IconKind, paint_icon};
-use crate::state::{AppearanceState, AppearanceTab, BgGroupFilter, SwatchTextureMap};
+use crate::state::{
+    AppearanceState, AppearanceTab, BgGroupFilter, InterfacePreferences, SwatchTextureMap,
+};
 use crate::style::{YEJIAN_SEAL_BG, YejianPalette, color32_to_hex, hex_to_color32};
 
 /// Actions emitted from the Appearance drawer when appearance or custom files change.
@@ -42,6 +44,7 @@ pub enum AppearanceAction {
 pub fn show_appearance_drawer(
     ui: &mut Ui,
     appearance: &mut AppearanceState,
+    interface: &mut InterfacePreferences,
     active_tab: &mut AppearanceTab,
     bg_filter: &mut BgGroupFilter,
     swatches: &SwatchTextureMap,
@@ -75,7 +78,7 @@ pub fn show_appearance_drawer(
     });
     ui.add_space(4.0);
 
-    // Glass segmented tabs: 背景 24 | 纸墨 15 | 清晰
+    // Glass segmented tabs: 背景 24 | 纸墨 15 | 清晰 | 界面
     let tabs = [
         (
             AppearanceTab::Backgrounds,
@@ -89,6 +92,10 @@ pub fn show_appearance_drawer(
             AppearanceTab::Clarity,
             Seg::text(crate::i18n::tr("清晰", "Clarity")),
         ),
+        (
+            AppearanceTab::Interface,
+            Seg::text(crate::i18n::tr("界面", "Interface")),
+        ),
     ];
     let current = tabs
         .iter()
@@ -101,7 +108,7 @@ pub fn show_appearance_drawer(
         &segs,
         current,
         palette,
-        34.0,
+        32.0,
         true,
     ) {
         *active_tab = tabs[i].0;
@@ -145,6 +152,9 @@ pub fn show_appearance_drawer(
                         page_phys_px,
                         &mut actions,
                     );
+                }
+                AppearanceTab::Interface => {
+                    show_interface_tab(ui, interface, palette, &mut actions);
                 }
             }
             ui.add_space(12.0);
@@ -452,15 +462,24 @@ fn show_backgrounds_tab(
         if glass_ui::slider(ui, &mut appearance.blur_px, 0.0..=16.0, palette).changed() {
             actions.push(AppearanceAction::BackgroundChanged);
         }
+    });
+}
 
-        ui.add_space(6.0);
-        // UI tone override (Auto / Dark / Light)
+fn show_interface_tab(
+    ui: &mut Ui,
+    interface: &mut InterfacePreferences,
+    palette: &YejianPalette,
+    actions: &mut Vec<AppearanceAction>,
+) {
+    // 1. Interface tone (Auto / Light / Dark)
+    crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
         ui.label(
             RichText::new(crate::i18n::tr("界面色调", "Interface tone"))
-                .size(12.0)
-                .color(palette.text_secondary),
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
         );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let tones = [
             (UiTone::Auto, crate::i18n::tr("自动", "Auto")),
             (UiTone::Light, crate::i18n::tr("浅色", "Light")),
@@ -468,46 +487,57 @@ fn show_backgrounds_tab(
         ];
         let current = tones
             .iter()
-            .position(|(t, _)| *t == appearance.ui_tone)
+            .position(|(t, _)| *t == interface.ui_tone)
             .unwrap_or(0);
         let segs: Vec<Seg<'_>> = tones.iter().map(|(_, l)| Seg::text(l)).collect();
         if let Some(i) =
             glass_ui::segmented(ui, "yejian_ui_tone", &segs, current, palette, 30.0, true)
+            && tones[i].0 != interface.ui_tone
         {
-            appearance.ui_tone = tones[i].0;
+            interface.ui_tone = tones[i].0;
+            actions.push(AppearanceAction::InterfaceChanged);
         }
+    });
 
-        ui.add_space(8.0);
+    ui.add_space(10.0);
+
+    // 2. Language (简体中文 / English)
+    crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
         ui.label(
             RichText::new(crate::i18n::tr("界面语言", "Language"))
-                .size(12.0)
-                .color(palette.text_secondary),
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
         );
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let langs = [
             (crate::i18n::Lang::Zh, "简体中文"),
             (crate::i18n::Lang::En, "English"),
         ];
         let current = langs
             .iter()
-            .position(|(l, _)| *l == appearance.language)
+            .position(|(l, _)| *l == interface.language)
             .unwrap_or(0);
         let segs: Vec<Seg<'_>> = langs.iter().map(|(_, l)| Seg::text(l)).collect();
         if let Some(i) =
             glass_ui::segmented(ui, "yejian_ui_lang", &segs, current, palette, 30.0, true)
-            && langs[i].0 != appearance.language
+            && langs[i].0 != interface.language
         {
-            appearance.language = langs[i].0;
+            interface.language = langs[i].0;
             actions.push(AppearanceAction::InterfaceChanged);
         }
+    });
 
-        ui.add_space(6.0);
+    ui.add_space(10.0);
+
+    // 3. Script subtitle in brand
+    crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
         if glass_ui::switch_row(
             ui,
-            &mut appearance.script_subtitle,
+            &mut interface.script_subtitle,
             RichText::new(crate::i18n::tr("品牌花体英文", "Script subtitle in brand"))
-                .size(12.0)
-                .color(palette.text_secondary),
+                .size(12.5)
+                .color(palette.text_primary),
             palette,
         )
         .on_hover_text(crate::i18n::tr(

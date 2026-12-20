@@ -1606,6 +1606,7 @@ mod tests {
             bundle.page_sizes_pt,
             bundle.outline,
             bundle.annotations,
+            crate::state::AppearanceState::default(),
         );
         assert_eq!(tab.page_sizes_pt.len(), tab.page_count() as usize);
     }

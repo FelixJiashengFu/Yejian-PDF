@@ -754,3 +754,144 @@ pub fn paint_resting_glass(ui: &Ui, glass: Glass, rect: Rect) {
         .with_clip_rect(wide)
         .add(glass.shape(ui.ctx(), rect));
 }
+
+/// Centered frosted-glass recovery card shown inside a page slot when rendering fails after
+/// exhausting automatic retries. Returns `true` if the user clicked the Retry button.
+pub fn page_render_error_card(
+    ui: &mut Ui,
+    page_rect: Rect,
+    page: u32,
+    attempts: u8,
+    error: &str,
+    palette: &YejianPalette,
+) -> bool {
+    let mut retry_clicked = false;
+
+    // Subtle page number watermark at the bottom-right corner of the page slot.
+    ui.painter().text(
+        pos2(page_rect.right() - 18.0, page_rect.bottom() - 16.0),
+        egui::Align2::RIGHT_BOTTOM,
+        format!("{page}"),
+        FontId::proportional(11.5),
+        palette.text_muted.gamma_multiply(0.7),
+    );
+
+    let card_w = (page_rect.width() - 32.0).clamp(180.0, 340.0);
+    let card_h = (page_rect.height() - 24.0).clamp(160.0, 240.0);
+    let card_bounds = Rect::from_center_size(page_rect.center(), vec2(card_w, card_h));
+
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(card_bounds)
+            .id_salt(("yejian_page_render_error_card", page)),
+        |ui| {
+            ui.centered_and_justified(|ui| {
+                card(
+                    ui,
+                    palette
+                        .glass(Surface::Panel)
+                        .radius(18.0)
+                        .frost(false)
+                        .cover(0.92),
+                    Margin::same(22),
+                    |ui| {
+                        ui.set_width((card_w - 44.0).max(136.0));
+                        ui.vertical_centered(|ui| {
+                            // Amber warning badge
+                            let (badge_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                            let warm = palette.accent_warm;
+                            ui.painter().circle_filled(
+                                badge_rect.center(),
+                                22.0,
+                                warm.gamma_multiply(0.14),
+                            );
+                            ui.painter().circle_stroke(
+                                badge_rect.center(),
+                                22.0,
+                                egui::Stroke::new(1.0, warm.gamma_multiply(0.28)),
+                            );
+                            paint_icon(ui.painter(), badge_rect.shrink(11.0), IconKind::Warning, warm);
+
+                            ui.add_space(12.0);
+                            ui.label(
+                                egui::RichText::new(crate::trf!(
+                                    "无法渲染第 {} 页",
+                                    "Could not render page {}",
+                                    page
+                                ))
+                                .font(crate::style::kai(18.0))
+                                .color(palette.text_primary),
+                            );
+                            ui.add_space(4.0);
+                            let sub = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(crate::trf!(
+                                        "尝试 {} 次后仍无法绘制此页。",
+                                        "This page could not be drawn after {} attempts.",
+                                        attempts
+                                    ))
+                                    .size(13.0)
+                                    .color(palette.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                            if !error.is_empty() {
+                                sub.on_hover_text(error);
+                            }
+                            ui.add_space(16.0);
+
+                            // Vermilion primary Retry button matching Yejian's seal accent.
+                            let label = crate::i18n::tr("重试", "Retry");
+                            let font = FontId::proportional(13.5);
+                            let fg = crate::style::YEJIAN_SEAL_INK;
+                            let galley =
+                                ui.painter().layout_no_wrap(label.to_string(), font, fg);
+                            let icon_sz = 14.0;
+                            let gap = 7.0;
+                            let pad_x = 18.0;
+                            let btn_h = 34.0;
+                            let btn_w = pad_x * 2.0 + icon_sz + gap + galley.size().x;
+                            let (btn_rect, resp) =
+                                ui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+                            if ui.is_rect_visible(btn_rect) {
+                                let (sx, sy, _) = wobble(ui, &resp, true);
+                                let (light, at) = press_light(ui.ctx(), &resp);
+                                let body = scaled(btn_rect, sx, sy);
+                                let glass = palette
+                                    .glass(Surface::Lens)
+                                    .radius(10.0)
+                                    .tint(crate::style::YEJIAN_SEAL_BG)
+                                    .elevation(0.85)
+                                    .hover(if resp.hovered() { 1.0 } else { 0.0 })
+                                    .lit(light, at);
+                                ui.painter().add(glass.shape(ui.ctx(), body));
+                                let total_w = icon_sz + gap + galley.size().x;
+                                let x0 = body.center().x - total_w * 0.5;
+                                let ir = Rect::from_center_size(
+                                    pos2(x0 + icon_sz * 0.5, body.center().y),
+                                    Vec2::splat(icon_sz),
+                                );
+                                paint_icon(ui.painter(), ir, IconKind::RotateCw, fg);
+                                ui.painter().galley(
+                                    pos2(
+                                        x0 + icon_sz + gap,
+                                        body.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    fg,
+                                );
+                            }
+                            label_button(ui, &resp, label, true, palette);
+                            if resp.clicked() {
+                                retry_clicked = true;
+                            }
+                        });
+                    },
+                );
+            });
+        },
+    );
+
+    retry_clicked
+}

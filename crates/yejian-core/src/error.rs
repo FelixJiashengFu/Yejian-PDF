@@ -17,6 +17,9 @@ pub enum YejianError {
     #[error("Invalid PDF data: {0}")]
     InvalidPdf(String),
 
+    #[error("PDF exceeds maximum allowed size ({actual_bytes} > {max_bytes} bytes)")]
+    FileTooLarge { actual_bytes: u64, max_bytes: u64 },
+
     #[error("Page {page} out of range (1..={total_pages}) / 页码超出范围")]
     PageOutOfRange { page: u32, total_pages: u32 },
 

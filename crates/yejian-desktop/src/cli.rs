@@ -10,6 +10,7 @@ pub enum InitialPanel {
     #[default]
     None,
     Appearance,
+    Interface,
     Thumbnails,
     Toc,
     Bookmarks,
@@ -28,6 +29,7 @@ impl InitialPanel {
         match raw.trim().to_ascii_lowercase().as_str() {
             "none" | "" => Ok(Self::None),
             "appearance" | "theme" | "style" => Ok(Self::Appearance),
+            "interface" => Ok(Self::Interface),
             "thumbnails" | "thumbs" | "thumb" => Ok(Self::Thumbnails),
             "toc" | "outline" => Ok(Self::Toc),
             "bookmarks" | "notes" | "annotations" => Ok(Self::Bookmarks),
