@@ -16,7 +16,9 @@
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #f2efe6; overscroll-behavior: none; }
     body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-    #yejian_canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: pinch-zoom; }
+    #yejian_canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: pinch-zoom; }
+    #yejian_canvas:focus:not(:focus-visible) { outline: none; }
+    #yejian_canvas:focus-visible { outline: 3px solid #0e6661; outline-offset: -3px; }
     #yejian_loading {
       position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 14px; font: 15px/1.5 "Kaiti SC", "STKaiti", "KaiTi", serif; color: #274f4e; background: #f2efe6;
@@ -32,6 +34,7 @@
     @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
     @media (prefers-color-scheme: dark) {
       html, body, #yejian_loading { background: #15252c; color: #e2f1ed; }
+      #yejian_canvas:focus-visible { outline-color: #6edac7; }
       .bar { background: #34464c; }
       .bar::after { background: #6edac7; }
     }
@@ -42,7 +45,7 @@
 </head>
 <body>
   <main>
-    <canvas id="yejian_canvas"></canvas>
+    <canvas id="yejian_canvas" tabindex="0"></canvas>
     <div id="yejian_loading" role="status" aria-live="polite">
       <img src="icons/icon-192.png" alt="">
       <div>正在载入页间 PDF · Loading</div>
@@ -58,6 +61,20 @@
     const markPointer = (e) => { window.__yejianPen = e.pointerType === "pen"; };
     addEventListener("pointerdown", markPointer, { capture: true, passive: true });
     addEventListener("pointermove", (e) => { if (e.buttons) markPointer(e); }, { capture: true, passive: true });
+    // Keep Ctrl/Cmd+O and Ctrl/Cmd +/-/0 inside the canvas instead of triggering the browser's
+    // native open-file dialog or page zoom.
+    const canvasEl = document.getElementById("yejian_canvas");
+    addEventListener("keydown", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.target && e.target !== canvasEl && e.target !== document.body && e.target !== document.documentElement) return;
+      const key = e.key.toLowerCase();
+      const isOpen = !e.shiftKey && (key === "o" || e.code === "KeyO");
+      const isZoom =
+        key === "+" || key === "=" || key === "-" || key === "_" || key === "0" ||
+        e.code === "Equal" || e.code === "Minus" || e.code === "Digit0" ||
+        e.code === "NumpadAdd" || e.code === "NumpadSubtract" || e.code === "Numpad0";
+      if (isOpen || isZoom) e.preventDefault();
+    });
     import init from "./yejian-web.js";
     init().catch((e) => {
       const el = document.getElementById("yejian_loading");

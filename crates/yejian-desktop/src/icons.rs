@@ -145,6 +145,7 @@ pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: 
             palette.text_muted,
         );
     }
+    crate::glass_ui::focus_ring(ui, &resp, rect, 8.0, palette);
     resp
 }
 
