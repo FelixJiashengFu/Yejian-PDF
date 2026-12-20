@@ -34,8 +34,8 @@ use crate::panels::{
         show_flight_mini_hud, show_focus_flight_modal,
     },
     hud::{
-        ChromeAction, paint_bottom_progress_bar, show_bottom_floating_pill, show_focus_timer_hud,
-        show_top_bar,
+        ChromeAction, TopBarAnchors, paint_bottom_progress_bar, show_bottom_floating_pill,
+        show_focus_popover, show_focus_timer_hud, show_more_tools_popover, show_top_bar,
     },
     modals::{PasswordModalAction, show_password_modal, show_toast_overlay},
     search::{SearchAction, show_floating_search_bar},
@@ -44,7 +44,7 @@ use crate::panels::{
     welcome::{WelcomeAction, show_welcome_shelf},
 };
 use crate::state::{
-    AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusTimerState,
+    AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusModeChoice, FocusTimerState,
     OutlineExpandedSet, PasswordModalState, PersistenceDebouncer, PointerTool, SidebarTab,
     SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
 };
@@ -103,6 +103,10 @@ pub struct YejianDesktopApp {
     focus_ruler_y: f32,
     focus_timer: FocusTimerState,
     focus_flight: FocusFlightController,
+    focus_popover_open: bool,
+    focus_popover_mode: FocusModeChoice,
+    more_tools_popover_open: bool,
+    top_bar_anchors: TopBarAnchors,
     sound: crate::sound::Soundscape,
     fullscreen: bool,
 
@@ -335,6 +339,14 @@ impl YejianDesktopApp {
                 ..Default::default()
             },
             focus_flight,
+            focus_popover_open: false,
+            focus_popover_mode: if cli.focus_flight {
+                FocusModeChoice::Flight
+            } else {
+                FocusModeChoice::Pomodoro
+            },
+            more_tools_popover_open: false,
+            top_bar_anchors: TopBarAnchors::default(),
             sound: Default::default(),
             fullscreen: false,
             page_jump_editing: false,
@@ -405,6 +417,10 @@ impl YejianDesktopApp {
             InitialPanel::Appearance => {
                 app.appearance_open = true;
                 app.appearance_tab = AppearanceTab::PaperInks;
+            }
+            InitialPanel::Interface => {
+                app.appearance_open = true;
+                app.appearance_tab = AppearanceTab::Interface;
             }
             InitialPanel::Thumbnails => {
                 app.sidebar_open = true;
@@ -1464,6 +1480,9 @@ impl YejianDesktopApp {
         if esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
+            } else if self.focus_popover_open || self.more_tools_popover_open {
+                self.focus_popover_open = false;
+                self.more_tools_popover_open = false;
             } else if self.focus_flight.open {
                 self.focus_flight.open = false;
             } else if self.toolkit_modal.open {
@@ -1723,13 +1742,59 @@ impl YejianDesktopApp {
                 ChromeAction::ToggleFocusRuler => {
                     self.focus_ruler_enabled = !self.focus_ruler_enabled;
                 }
-                ChromeAction::ToggleFocusTimer => {
-                    self.focus_timer.visible = !self.focus_timer.visible;
-                    self.focus_timer.last_tick =
-                        (self.focus_timer.visible && self.focus_timer.running).then(Instant::now);
+                ChromeAction::ToggleFocusPopover => {
+                    self.focus_popover_open = !self.focus_popover_open;
+                    if self.focus_popover_open {
+                        self.more_tools_popover_open = false;
+                        if self.focus_flight.is_flying() && !self.focus_timer.is_active() {
+                            self.focus_popover_mode = FocusModeChoice::Flight;
+                        } else if self.focus_timer.is_active() {
+                            self.focus_popover_mode = FocusModeChoice::Pomodoro;
+                        }
+                    }
                 }
-                ChromeAction::ToggleFocusFlight => {
-                    self.focus_flight.open = !self.focus_flight.open;
+                ChromeAction::ToggleMoreToolsPopover => {
+                    self.more_tools_popover_open = !self.more_tools_popover_open;
+                    if self.more_tools_popover_open {
+                        self.focus_popover_open = false;
+                    }
+                }
+                ChromeAction::StartFocusPomodoro => {
+                    if self.focus_flight.pause_active_flight() {
+                        self.push_toast(
+                            crate::i18n::tr(
+                                "已暂停专注飞行，番茄钟已开始",
+                                "Focus Flight paused for Pomodoro",
+                            ),
+                            false,
+                        );
+                    }
+                    self.focus_timer.start();
+                }
+                ChromeAction::PauseFocusPomodoro => {
+                    self.focus_timer.pause();
+                }
+                ChromeAction::HideFocusPomodoro => {
+                    self.focus_timer.visible = false;
+                    self.focus_timer.pause();
+                }
+                ChromeAction::OpenFocusFlight => {
+                    self.focus_flight.open_boarding();
+                }
+                ChromeAction::ToggleFlightPause => {
+                    if self.focus_flight.is_running() {
+                        self.focus_flight.pause_active_flight();
+                    } else if self.focus_flight.resume_active_flight()
+                        && self.focus_timer.pause()
+                    {
+                        self.push_toast(
+                            crate::i18n::tr(
+                                "已暂停番茄钟，继续专注飞行",
+                                "Pomodoro paused for Focus Flight",
+                            ),
+                            false,
+                        );
+                    }
                 }
                 ChromeAction::ToggleToolkit => {
                     self.toolkit_modal.open = !self.toolkit_modal.open;
@@ -2421,8 +2486,8 @@ impl eframe::App for YejianDesktopApp {
             let resp = egui::Panel::right("yejian_appearance_drawer")
                 .frame(right_frame)
                 .show_separator_line(false)
-                .default_size(336.0)
-                .min_size(304.0)
+                .default_size(348.0)
+                .min_size(320.0)
                 .max_size(392.0)
                 .show(ui, |ui| {
                     paint_panel_glass(ui, &palette);
@@ -2492,6 +2557,7 @@ impl eframe::App for YejianDesktopApp {
                 .get(self.active_tab)
                 .is_some_and(|t| t.search.open);
             let mut chrome_actions = Vec::new();
+            let mut anchors = TopBarAnchors::default();
             egui::Area::new(egui::Id::unique("yejian_top_bar_overlay"))
                 .fixed_pos(screen.min)
                 .order(egui::Order::Middle)
@@ -2506,7 +2572,7 @@ impl eframe::App for YejianDesktopApp {
                         .show(ui, |ui| {
                             ui.set_width(screen.width() - 24.0);
                             ui.set_height(TOP_BAR_HEIGHT - 14.0);
-                            chrome_actions = show_top_bar(
+                            let (acts, bar_anchors) = show_top_bar(
                                 ui,
                                 &self.tabs,
                                 self.active_tab,
@@ -2515,18 +2581,56 @@ impl eframe::App for YejianDesktopApp {
                                 search_open,
                                 self.focus_ruler_enabled,
                                 self.focus_timer.visible,
+                                self.focus_timer.is_active(),
                                 self.focus_flight.open,
                                 self.focus_flight.is_flying(),
+                                self.focus_popover_open,
+                                self.more_tools_popover_open,
                                 self.toolkit_modal.open,
                                 self.fullscreen,
                                 self.appearance.script_subtitle,
                                 self.appearance.brand_collapsed,
                                 &palette,
                             );
+                            chrome_actions = acts;
+                            anchors = bar_anchors;
                         });
                 });
+            self.top_bar_anchors = anchors;
             self.apply_chrome_actions(&ctx, chrome_actions);
         }
+
+        let has_doc = !self.tabs.is_empty();
+        let is_dual_spread = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.layout == LayoutMode::DualSpread);
+        let focus_pop_actions = show_focus_popover(
+            &ctx,
+            &mut self.focus_popover_open,
+            &mut self.focus_popover_mode,
+            self.top_bar_anchors.focus_btn,
+            has_doc,
+            &self.focus_timer,
+            &self.focus_flight,
+            &palette,
+        );
+        self.apply_chrome_actions(&ctx, focus_pop_actions);
+
+        let more_tools_actions = show_more_tools_popover(
+            &ctx,
+            &mut self.more_tools_popover_open,
+            self.top_bar_anchors.more_tools_btn,
+            has_doc,
+            self.toolkit_modal.open,
+            self.focus_ruler_enabled,
+            is_dual_spread,
+            &palette,
+        );
+        self.apply_chrome_actions(&ctx, more_tools_actions);
+
+        let prev_timer_active = self.focus_timer.is_active();
+        let prev_flight_running = self.focus_flight.is_running();
 
         self.apply_viewport_actions(&ctx, vp_actions);
         for wa in welcome_actions {
@@ -2587,6 +2691,32 @@ impl eframe::App for YejianDesktopApp {
         let flight_actions =
             show_focus_flight_modal(&ctx, &mut self.focus_flight, &flight_doc_ctx, &palette);
         self.apply_flight_actions(flight_actions);
+        match reconcile_focus_timers(
+            &mut self.focus_timer,
+            &mut self.focus_flight,
+            prev_timer_active,
+            prev_flight_running,
+        ) {
+            FocusHandoff::None => {}
+            FocusHandoff::PausedTimerForFlight => {
+                self.push_toast(
+                    crate::i18n::tr(
+                        "已暂停番茄钟，专注飞行已开始",
+                        "Pomodoro paused for Focus Flight",
+                    ),
+                    false,
+                );
+            }
+            FocusHandoff::PausedFlightForTimer => {
+                self.push_toast(
+                    crate::i18n::tr(
+                        "已暂停专注飞行，番茄钟已开始",
+                        "Focus Flight paused for Pomodoro",
+                    ),
+                    false,
+                );
+            }
+        }
         self.focus_flight.sync_sound(&mut self.sound);
         let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2792,4 +2922,112 @@ fn paint_scroll_edge_fades(
         false,
     );
     painter.add(egui::Shape::mesh(mesh));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusHandoff {
+    None,
+    PausedTimerForFlight,
+    PausedFlightForTimer,
+}
+
+/// Ensure Pomodoro (`FocusTimerState`) and Focus Flight (`FocusFlightController`) never run
+/// simultaneously. When one transitions from inactive/paused to running while the other is
+/// already running, pause the previously running session cleanly.
+fn reconcile_focus_timers(
+    timer: &mut FocusTimerState,
+    flight: &mut FocusFlightController,
+    prev_timer_active: bool,
+    prev_flight_running: bool,
+) -> FocusHandoff {
+    if !(timer.is_active() && flight.is_running()) {
+        return FocusHandoff::None;
+    }
+    if !prev_flight_running && prev_timer_active {
+        timer.pause();
+        FocusHandoff::PausedTimerForFlight
+    } else if !prev_timer_active && prev_flight_running {
+        flight.pause_active_flight();
+        FocusHandoff::PausedFlightForTimer
+    } else {
+        // Fallback if both became active in the same frame: prefer the newly boarded flight.
+        timer.pause();
+        FocusHandoff::PausedTimerForFlight
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_flight_pauses_running_pomodoro() {
+        let mut timer = FocusTimerState::default();
+        timer.start();
+        let mut flight = FocusFlightController::default();
+
+        let prev_timer = timer.is_active();
+        let prev_flight = flight.is_running();
+        assert!(prev_timer);
+        assert!(!prev_flight);
+
+        assert!(flight.start_flight(&FlightDocContext::default()));
+        let handoff = reconcile_focus_timers(&mut timer, &mut flight, prev_timer, prev_flight);
+
+        assert_eq!(handoff, FocusHandoff::PausedTimerForFlight);
+        assert!(!timer.is_active());
+        assert!(flight.is_running());
+    }
+
+    #[test]
+    fn starting_pomodoro_pauses_running_flight() {
+        let mut timer = FocusTimerState::default();
+        let mut flight = FocusFlightController::default();
+        assert!(flight.start_flight(&FlightDocContext::default()));
+
+        let prev_timer = timer.is_active();
+        let prev_flight = flight.is_running();
+        assert!(!prev_timer);
+        assert!(prev_flight);
+
+        timer.start();
+        let handoff = reconcile_focus_timers(&mut timer, &mut flight, prev_timer, prev_flight);
+
+        assert_eq!(handoff, FocusHandoff::PausedFlightForTimer);
+        assert!(timer.is_active());
+        assert!(!flight.is_running());
+        assert!(flight.is_flying());
+    }
+
+    #[test]
+    fn appearance_reset_preserves_interface_preferences() {
+        let mut appearance = AppearanceState {
+            language: crate::i18n::Lang::En,
+            script_subtitle: false,
+            brand_collapsed: true,
+            ui_tone: yejian_core::UiTone::Dark,
+            dim_percent: 30.0,
+            ..Default::default()
+        };
+
+        appearance.reset_to_defaults();
+
+        assert_eq!(appearance.language, crate::i18n::Lang::En);
+        assert!(!appearance.script_subtitle);
+        assert!(appearance.brand_collapsed);
+        assert_eq!(appearance.ui_tone, yejian_core::UiTone::Auto);
+        assert_eq!(appearance.dim_percent, 0.0);
+    }
+
+    #[test]
+    fn appearance_tab_includes_interface() {
+        let tabs = [
+            AppearanceTab::Backgrounds,
+            AppearanceTab::PaperInks,
+            AppearanceTab::Clarity,
+            AppearanceTab::Interface,
+        ];
+        assert_eq!(tabs.len(), 4);
+        assert_eq!(AppearanceTab::default(), AppearanceTab::PaperInks);
+    }
 }

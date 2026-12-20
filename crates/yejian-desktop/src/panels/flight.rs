@@ -273,6 +273,30 @@ impl FocusFlightController {
         self.active.as_ref().is_some_and(|f| !f.paused)
     }
 
+    /// Pause an airborne Focus Flight if it is currently running.
+    pub fn pause_active_flight(&mut self) -> bool {
+        if let Some(flight) = &mut self.active
+            && !flight.paused
+        {
+            flight.paused = true;
+            flight.last_tick_unix = None;
+            return true;
+        }
+        false
+    }
+
+    /// Resume a paused airborne Focus Flight.
+    pub fn resume_active_flight(&mut self) -> bool {
+        if let Some(flight) = &mut self.active
+            && flight.paused
+        {
+            flight.paused = false;
+            flight.last_tick_unix = Some(current_unix_secs_f64());
+            return true;
+        }
+        false
+    }
+
     #[allow(clippy::wrong_self_convention)]
     pub fn from_airport(&self) -> &'static Airport {
         find_airport(&self.from_iata).unwrap_or_else(default_departure_airport)
