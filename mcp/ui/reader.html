@@ -7792,11 +7792,11 @@
         if (state.annotationSync.pending) return;
         const idx = state.bookmarks.findIndex((b) => b.page === pageNum);
         const shouldAdd = forceAdd !== null ? forceAdd : idx === -1;
-        const title = `第 ${pageNum} 页`;
+        const title = t('notes.bookmarkPageTitle', { page: pageNum });
         if (shouldAdd && idx === -1) {
           state.bookmarks.push({
             page: pageNum,
-            title: title || t('notes.bookmarkPageTitle', { page: pageNum }),
+            title,
             createdAt: new Date().toISOString(),
           });
         } else if (!shouldAdd && idx !== -1) {

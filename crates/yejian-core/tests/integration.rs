@@ -1243,8 +1243,10 @@ fn json_stores_fallback_version_normalization_formatting_and_noop_skip() {
     assert!(!noop_flight.storage_path().exists());
 
     // Locked save_state writes pretty JSON with trailing newline and sidecar .lock file
-    let mut state = FlightLogState::default();
-    state.last_seat = "2A".to_string();
+    let state = FlightLogState {
+        last_seat: "2A".to_string(),
+        ..Default::default()
+    };
     flight.save_state(&state).unwrap();
     let raw = fs::read_to_string(flight.storage_path()).unwrap();
     assert!(raw.ends_with('\n'));

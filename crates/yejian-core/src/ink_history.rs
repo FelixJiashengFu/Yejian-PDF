@@ -418,7 +418,7 @@ mod tests {
         }
 
         // Erase s4a.
-        let erased = remove_strokes_by_ids(&mut strokes, &[s4a.id.clone()]);
+        let erased = remove_strokes_by_ids(&mut strokes, std::slice::from_ref(&s4a.id));
         history.record_erase(4, erased);
         assert_eq!(strokes.len(), 2);
 
