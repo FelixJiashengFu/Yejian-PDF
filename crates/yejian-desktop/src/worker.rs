@@ -2519,16 +2519,17 @@ mod tests {
         );
         let _ = wait_for_page(&mut pool, warm, Duration::from_secs(15));
 
-        // Occupy the batch lane with heavy 1920x1080 Gaussian blur background jobs
-        for i in 0..2u16 {
+        // Occupy the batch lane with enough 2560x1440 Gaussian blur background jobs to outlast
+        // the interactive page render even under release-mode Rayon + LUT optimizations.
+        for i in 0..16u16 {
             pool.submit_background(
-                bg_key(240 + i, 1920, 1080),
+                bg_key(240 + i, 2560, 1440),
                 BackgroundRenderSpec::Preset(&BACKGROUNDS[0]),
                 20.0,
                 24.0,
             );
         }
-        thread::sleep(Duration::from_millis(15));
+        thread::sleep(Duration::from_millis(5));
 
         // Submit an interactive FullPage render while batch thread is busy
         let interactive_key = page_key(1, 1, 900);
