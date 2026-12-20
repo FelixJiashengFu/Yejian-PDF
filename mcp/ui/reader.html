@@ -51,6 +51,9 @@
       --ui-pill-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
       --ui-drawer-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
       --page-shadow: 0 22px 56px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.18);
+      --page-slot-bg: #1b1d22;
+      --page-skeleton-sheen: rgba(255, 255, 255, 0.08);
+      --page-skeleton-line: rgba(255, 255, 255, 0.07);
 
       /* Consistent spacing & radii */
       --radius-sm: 6px;
@@ -328,6 +331,11 @@
       max-width: 280px;
     }
 
+    .doc-title.doc-title-loading {
+      color: var(--ui-fg-muted);
+      font-weight: 400;
+    }
+
     .doc-pages {
       font-size: 11.5px;
       color: var(--ui-fg-muted);
@@ -452,6 +460,27 @@
       height: 26px;
       padding: 0 8px;
       font-size: 11.5px;
+    }
+
+    .btn-spinner {
+      display: none;
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: 1.75px solid color-mix(in srgb, currentColor 28%, transparent);
+      border-top-color: currentColor;
+      flex-shrink: 0;
+      animation: btn-spin 0.72s linear infinite;
+    }
+
+    .btn.is-loading .btn-spinner {
+      display: inline-block;
+    }
+
+    @keyframes btn-spin {
+      to {
+        transform: rotate(360deg);
+      }
     }
 
     .input-field,
@@ -1407,8 +1436,129 @@
       flex-shrink: 0;
       border-radius: 4px;
       box-shadow: var(--page-shadow);
-      background: #ffffff;
+      background: var(--page-slot-bg, #1b1d22);
       line-height: 0;
+      transition: background-color 0.16s ease;
+    }
+
+    .page-slot.is-skeleton {
+      width: var(--skeleton-w, min(680px, calc(100vw - 64px)));
+      height: var(--skeleton-h, 880px);
+      overflow: hidden;
+    }
+
+    .page-slot.is-skeleton .page-canvas {
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .page-skeleton-overlay {
+      display: none;
+      position: absolute;
+      inset: 0;
+      border-radius: 4px;
+      overflow: hidden;
+      pointer-events: none;
+      padding: 9% 10%;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .page-slot.is-skeleton .page-skeleton-overlay {
+      display: flex;
+    }
+
+    .page-skeleton-overlay::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        105deg,
+        transparent 24%,
+        var(--page-skeleton-sheen, rgba(255, 255, 255, 0.08)) 48%,
+        transparent 72%
+      );
+      transform: translateX(-100%);
+      animation: page-skeleton-shimmer 1.55s ease-in-out infinite;
+    }
+
+    .page-skeleton-bar {
+      height: 11px;
+      border-radius: 4px;
+      background: var(--page-skeleton-line, rgba(255, 255, 255, 0.07));
+      width: 100%;
+    }
+
+    .page-skeleton-bar.title {
+      height: 18px;
+      width: 48%;
+      margin-bottom: 10px;
+    }
+
+    .page-skeleton-bar.short {
+      width: 72%;
+    }
+
+    .page-skeleton-bar.medium {
+      width: 88%;
+    }
+
+    .page-skeleton-bar.spacer {
+      height: 10px;
+      background: transparent;
+    }
+
+    @keyframes page-skeleton-shimmer {
+      0% {
+        transform: translateX(-100%);
+      }
+      100% {
+        transform: translateX(100%);
+      }
+    }
+
+    /* Non-blocking top progress bar over the reading stage during server re-renders */
+    .stage-render-progress {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+      z-index: 22;
+      pointer-events: none;
+      overflow: hidden;
+      opacity: 0;
+      background: rgba(62, 184, 169, 0.18);
+      transition: opacity 0.16s ease;
+    }
+
+    .stage-render-progress.active {
+      opacity: 1;
+    }
+
+    .stage-render-progress-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      height: 100%;
+      width: 40%;
+      background: linear-gradient(90deg, transparent, var(--accent), #4cd4c2, transparent);
+      transform: translateX(-100%);
+    }
+
+    .stage-render-progress.active .stage-render-progress-bar {
+      animation: stage-render-indeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    @keyframes stage-render-indeterminate {
+      0% {
+        transform: translateX(-100%);
+      }
+      100% {
+        transform: translateX(360%);
+      }
     }
 
     /* CRITICAL CLARITY FIX: NEVER apply max-width: 100%!
@@ -1417,6 +1567,7 @@
       display: block;
       border-radius: 4px;
       image-rendering: auto;
+      transition: filter 0.08s ease;
     }
 
     .page-canvas.crisp-1to1 {
@@ -2489,6 +2640,31 @@
         animation: none;
         display: none;
       }
+
+      .page-canvas,
+      .page-slot,
+      .stage-render-progress {
+        transition: none !important;
+      }
+
+      .page-skeleton-overlay::after {
+        animation: none !important;
+        display: none;
+      }
+
+      .stage-render-progress.active .stage-render-progress-bar {
+        animation: none !important;
+        width: 100%;
+        transform: none;
+        background: var(--accent);
+        opacity: 0.78;
+      }
+
+      .btn-spinner {
+        animation: none !important;
+        border-color: currentColor;
+        opacity: 0.75;
+      }
     }
   </style>
 </head>
@@ -2529,8 +2705,8 @@
         </div>
         <span class="v-divider" aria-hidden="true"></span>
         <div class="doc-meta">
-          <span class="doc-title" id="docTitle" title="安静的力量 · 页间示例">安静的力量 · 示例</span>
-          <span class="doc-pages" id="docPagesBadge">· 4 页</span>
+          <span class="doc-title doc-title-loading" id="docTitle" title="正在加载文档…">正在加载文档…</span>
+          <span class="doc-pages" id="docPagesBadge">· —</span>
         </div>
         <span class="clarity-badge" id="clarityBadge" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
       </div>
@@ -2648,7 +2824,10 @@
           <button class="search-flag-btn" id="searchCaseBtn" title="区分大小写" aria-pressed="false">Aa</button>
           <button class="search-flag-btn" id="searchRegexBtn" title="正则表达式搜索" aria-pressed="false">.*</button>
         </div>
-        <button class="btn btn-accent btn-sm" id="searchGoBtn">查找</button>
+        <button class="btn btn-accent btn-sm" id="searchGoBtn" aria-busy="false">
+          <span class="btn-spinner" aria-hidden="true"></span>
+          <span class="btn-label-text">查找</span>
+        </button>
         <button class="btn icon-only btn-sm" id="closeSearchBtn" aria-label="关闭搜索">
           <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
@@ -2672,6 +2851,9 @@
 
     <!-- Main Workspace -->
     <div class="workspace-area">
+      <div class="stage-render-progress" id="stageRenderProgress" role="progressbar" aria-label="正在渲染页面" aria-hidden="true">
+        <div class="stage-render-progress-bar"></div>
+      </div>
       <!-- Left Drawer: Thumbnails | TOC Outline | Bookmarks & Notes (T) -->
       <aside class="side-drawer" id="leftDrawer" aria-label="缩略图、目录与笔记">
         <div class="drawer-top">
@@ -2731,14 +2913,36 @@
       <!-- Reading Stage -->
       <main class="stage-scroll" id="stageScroll" tabindex="0" aria-label="PDF 页面阅读区">
         <div class="page-spread" id="pageSpread">
-          <div class="page-slot" id="pageSlotA">
+          <div class="page-slot is-skeleton" id="pageSlotA">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
+            <div class="page-skeleton-overlay" aria-hidden="true">
+              <div class="page-skeleton-bar title"></div>
+              <div class="page-skeleton-bar"></div>
+              <div class="page-skeleton-bar medium"></div>
+              <div class="page-skeleton-bar"></div>
+              <div class="page-skeleton-bar short"></div>
+              <div class="page-skeleton-bar spacer"></div>
+              <div class="page-skeleton-bar"></div>
+              <div class="page-skeleton-bar medium"></div>
+              <div class="page-skeleton-bar short"></div>
+            </div>
             <canvas id="pageCanvasA" class="page-canvas crisp-1to1"></canvas>
             <div class="highlight-layer" id="highlightLayerA"></div>
             <div class="page-slot-label hidden" id="pageLabelA"></div>
           </div>
-          <div class="page-slot hidden" id="pageSlotB">
+          <div class="page-slot is-skeleton hidden" id="pageSlotB">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
+            <div class="page-skeleton-overlay" aria-hidden="true">
+              <div class="page-skeleton-bar title"></div>
+              <div class="page-skeleton-bar"></div>
+              <div class="page-skeleton-bar medium"></div>
+              <div class="page-skeleton-bar"></div>
+              <div class="page-skeleton-bar short"></div>
+              <div class="page-skeleton-bar spacer"></div>
+              <div class="page-skeleton-bar"></div>
+              <div class="page-skeleton-bar medium"></div>
+              <div class="page-skeleton-bar short"></div>
+            </div>
             <canvas id="pageCanvasB" class="page-canvas crisp-1to1"></canvas>
             <div class="highlight-layer" id="highlightLayerB"></div>
             <div class="page-slot-label hidden" id="pageLabelB"></div>
@@ -2902,7 +3106,7 @@
         <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
       </button>
       <input type="number" id="pageInput" class="page-input" min="1" value="1" aria-label="当前页码" />
-      <span class="page-total" id="totalPagesLabel">/ 4</span>
+      <span class="page-total" id="totalPagesLabel">/ —</span>
       <button class="btn icon-only btn-sm" id="nextBtn" title="下一页 (→ / PageDown)" aria-label="下一页">
         <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
       </button>
@@ -3187,12 +3391,12 @@
         hostCapabilities: {},
 
         docId: null,
-        docKey: 'yejian-demo.pdf::204800',
+        docKey: '',
         filePath: null,
         useSample: true,
-        fileName: '安静的力量 · 页间示例.pdf',
-        fileSizeBytes: 204800,
-        totalPages: 4,
+        fileName: '',
+        fileSizeBytes: 0,
+        totalPages: 0,
         page: 1,
         password: null,
 
@@ -3253,6 +3457,7 @@
       };
 
       let renderSeq = 0;
+      let searchSeq = 0;
       let zoomRenderTimer = null;
       let appearanceRenderTimer = null;
       let saveStateTimer = null;
@@ -4153,6 +4358,12 @@
           ctx.putImageData(imgData, 0, 0);
         }
 
+        // Clear any temporary CSS preview filter and skeleton state before painting exact bitmap
+        canvas.style.filter = '';
+        canvas.classList.remove('preview-filter-active');
+        const slotEl = $(slotKey === 'A' ? 'pageSlotA' : 'pageSlotB');
+        if (slotEl) slotEl.classList.remove('is-skeleton');
+
         // Apply exact logical display size aligned to integer device pixels
         applySlotDisplaySize(slotKey);
       }
@@ -4253,11 +4464,178 @@
         }, delayMs);
       }
 
+      function getPaperInkMeta(paperInkId, customPaper, customInk) {
+        const preset = PAPER_INKS.find((p) => p.id === paperInkId);
+        const paperColor =
+          paperInkId === 'custom'
+            ? normalizeHex(customPaper, '#FAF3E0')
+            : preset
+              ? preset.paperColor
+              : '#FFFFFF';
+        const inkColor =
+          paperInkId === 'custom'
+            ? normalizeHex(customInk, '#2B2118')
+            : preset
+              ? preset.inkColor
+              : '#111111';
+        const [r, g, b] = hexToRgb(paperColor);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        const [h, s, l] = rgbToHsl(r, g, b);
+        return {
+          id: paperInkId || 'original',
+          paperColor,
+          inkColor,
+          r,
+          g,
+          b,
+          lum,
+          h: h * 360,
+          s,
+          l,
+          isDark: lum < 0.5,
+        };
+      }
+
+      function syncPageSlotTheme() {
+        const meta = getPaperInkMeta(state.paperInk, state.customPaperColor, state.customInkColor);
+        const root = document.documentElement;
+        root.style.setProperty('--page-slot-bg', meta.paperColor);
+        if (meta.isDark) {
+          root.style.setProperty('--page-skeleton-sheen', 'rgba(255, 255, 255, 0.085)');
+          root.style.setProperty('--page-skeleton-line', 'rgba(255, 255, 255, 0.075)');
+        } else {
+          root.style.setProperty('--page-skeleton-sheen', 'rgba(255, 255, 255, 0.45)');
+          root.style.setProperty('--page-skeleton-line', 'rgba(26, 44, 46, 0.08)');
+        }
+      }
+
+      function syncSkeletonSlotSize() {
+        const w = computeTargetLogicalWidth();
+        const swapped = state.rotation === 90 || state.rotation === 270;
+        const aspect = swapped ? 1 / state.pageAspect : state.pageAspect;
+        const h = Math.max(200, Math.round(w / Math.max(0.25, aspect)));
+        const root = document.documentElement;
+        root.style.setProperty('--skeleton-w', `${w}px`);
+        root.style.setProperty('--skeleton-h', `${h}px`);
+      }
+
+      function setStageRenderProgress(active) {
+        const el = $('stageRenderProgress');
+        if (!el) return;
+        const on = Boolean(active);
+        el.classList.toggle('active', on);
+        el.setAttribute('aria-hidden', String(!on));
+      }
+
+      function computePreviewCssFilter(entry) {
+        const fromMeta = getPaperInkMeta(
+          entry.appliedPaperInk || 'original',
+          entry.appliedPaperColor || '#FAF3E0',
+          entry.appliedInkColor || '#2B2118'
+        );
+        const toMeta = getPaperInkMeta(state.paperInk, state.customPaperColor, state.customInkColor);
+        const appliedContrast = typeof entry.appliedContrast === 'number' ? entry.appliedContrast : 100;
+        const appliedSharpen = typeof entry.appliedSharpen === 'number' ? entry.appliedSharpen : 0;
+
+        const samePaperInk =
+          fromMeta.id === toMeta.id &&
+          (toMeta.id !== 'custom' ||
+            (fromMeta.paperColor === toMeta.paperColor && fromMeta.inkColor === toMeta.inkColor));
+        const sameContrast = state.contrast === appliedContrast;
+        const sameSharpen = state.sharpen === appliedSharpen;
+
+        if (samePaperInk && sameContrast && sameSharpen) {
+          return '';
+        }
+
+        const filters = [];
+
+        if (!samePaperInk) {
+          if (fromMeta.isDark !== toMeta.isDark) {
+            const invertAmt = toMeta.id === 'pure_black' ? 0.96 : 0.92;
+            filters.push(`invert(${invertAmt})`, 'hue-rotate(180deg)');
+          }
+
+          if (toMeta.id === 'grayscale') {
+            filters.push('grayscale(1)');
+          } else {
+            // Subtle luminance adjustment within same polarity or after polarity flip
+            const effectiveFromLum = fromMeta.isDark !== toMeta.isDark ? 1 - fromMeta.lum : fromMeta.lum;
+            const lumDelta = toMeta.lum - effectiveFromLum;
+            if (Math.abs(lumDelta) > 0.03) {
+              const bright = clamp(1 + lumDelta * 0.55, 0.72, 1.32);
+              filters.push(`brightness(${bright.toFixed(3)})`);
+            }
+
+            // Gentle tint preview for warm/cool tinted paper presets & custom paper
+            if (toMeta.s > 0.08 && toMeta.id !== 'original' && toMeta.id !== 'night_color') {
+              const sepiaAmt = clamp(toMeta.s * 0.48, 0.12, 0.42);
+              // Sepia sits around ~38deg hue; rotate toward target paper hue
+              let hueShift = toMeta.h - 38;
+              while (hueShift > 180) hueShift -= 360;
+              while (hueShift < -180) hueShift += 360;
+              filters.push(`sepia(${sepiaAmt.toFixed(2)})`);
+              if (Math.abs(hueShift) > 10) {
+                filters.push(`hue-rotate(${Math.round(hueShift)}deg)`);
+              }
+              const sat = clamp(1 + toMeta.s * 0.35, 0.85, 1.35);
+              filters.push(`saturate(${sat.toFixed(2)})`);
+            } else if (toMeta.id === 'original' && fromMeta.s > 0.08) {
+              filters.push('saturate(1.04)');
+            }
+          }
+        }
+
+        // Relative contrast + subtle crispness preview for sharpen slider
+        const baseContrastRatio = state.contrast / Math.max(1, appliedContrast);
+        const sharpenDelta = (state.sharpen - appliedSharpen) * 0.0018;
+        const totalContrast = clamp(baseContrastRatio + sharpenDelta, 0.5, 2.0);
+        if (Math.abs(totalContrast - 1) > 0.004) {
+          filters.push(`contrast(${totalContrast.toFixed(3)})`);
+        }
+
+        // Guarantee visible feedback if user switched between closely related presets
+        if (!filters.length && !samePaperInk) {
+          filters.push('brightness(0.97)');
+        }
+
+        return filters.join(' ');
+      }
+
+      function applyCanvasPreviewFilter(slotKey) {
+        const entry = renderCache[slotKey];
+        const canvas = $(slotKey === 'A' ? 'pageCanvasA' : 'pageCanvasB');
+        if (!entry || !canvas) return;
+        const filterStr = computePreviewCssFilter(entry);
+        canvas.style.filter = filterStr;
+        canvas.classList.toggle('preview-filter-active', Boolean(filterStr));
+      }
+
+      function clearCanvasPreviewFilters() {
+        for (const id of ['pageCanvasA', 'pageCanvasB']) {
+          const canvas = $(id);
+          if (canvas) {
+            canvas.style.filter = '';
+            canvas.classList.remove('preview-filter-active');
+          }
+        }
+      }
+
       function scheduleAppearanceReRender(delayMs = 160) {
-        // Instant visual feedback via CSS/client-side pass if cached image allows
-        if (renderCache.A && !renderCache.A.themeApplied) paintSlotCanvas('A');
-        if (state.dualPage && renderCache.B && !renderCache.B.themeApplied) paintSlotCanvas('B');
+        syncPageSlotTheme();
+        // Instant visual feedback: client-side pass when unthemed, or lightweight CSS preview filter when server-themed
+        if (renderCache.A) {
+          if (!renderCache.A.themeApplied) paintSlotCanvas('A');
+          else applyCanvasPreviewFilter('A');
+        }
+        if (state.dualPage && renderCache.B) {
+          if (!renderCache.B.themeApplied) paintSlotCanvas('B');
+          else applyCanvasPreviewFilter('B');
+        }
         if (appearanceRenderTimer !== null) window.clearTimeout(appearanceRenderTimer);
+        if (!state.serverLegacyRender && (state.docId || state.mode === 'demo')) {
+          setStageRenderProgress(true);
+        }
         appearanceRenderTimer = window.setTimeout(() => {
           appearanceRenderTimer = null;
           if (!state.serverLegacyRender) {
@@ -4286,18 +4664,24 @@
           format: 'png',
         };
 
+        const reqPaperInk = state.paperInk;
+        const reqCustomPaper = state.customPaperColor;
+        const reqCustomInk = state.customInkColor;
+        const reqContrast = state.contrast;
+        const reqSharpen = state.sharpen;
+
         const fullArgs = Object.assign({}, baseArgs, {
           zoom: state.zoom,
           dpr,
           scale_factor: dpr,
           target_width: targetPhysW,
           target_height: targetPhysH,
-          paper_ink: state.paperInk,
-          custom_paper_color: state.paperInk === 'custom' ? state.customPaperColor : undefined,
-          custom_ink_color: state.paperInk === 'custom' ? state.customInkColor : undefined,
+          paper_ink: reqPaperInk,
+          custom_paper_color: reqPaperInk === 'custom' ? reqCustomPaper : undefined,
+          custom_ink_color: reqPaperInk === 'custom' ? reqCustomInk : undefined,
           preserve_images: state.preserveImages,
-          contrast: Number((state.contrast / 100).toFixed(2)),
-          sharpen: Number((state.sharpen / 100).toFixed(2)),
+          contrast: Number((reqContrast / 100).toFixed(2)),
+          sharpen: Number((reqSharpen / 100).toFixed(2)),
           rotation: state.rotation,
         });
 
@@ -4356,6 +4740,11 @@
           rotationApplied: Boolean(res.rotationApplied),
           imageBoxes: Array.isArray(res.imageBoxes) ? res.imageBoxes : [],
           requestedZoom: state.zoom,
+          appliedPaperInk: reqPaperInk,
+          appliedPaperColor: reqCustomPaper,
+          appliedInkColor: reqCustomInk,
+          appliedContrast: reqContrast,
+          appliedSharpen: reqSharpen,
         };
       }
 
@@ -4368,6 +4757,7 @@
         const pageB = hasPageB ? pageA + 1 : null;
 
         updateNavigationUi();
+        setStageRenderProgress(true);
         if (!silent) {
           setStatus(hasPageB ? `正在高清渲染第 ${pageA}–${pageB} / ${state.totalPages} 页…` : `正在高清渲染第 ${pageA} / ${state.totalPages} 页…`);
         }
@@ -4397,15 +4787,24 @@
             renderSearchHighlightsForSlot('B', pageB);
           } else {
             renderCache.B = null;
+            $('pageSlotB').classList.add('is-skeleton');
             $('highlightLayerB').innerHTML = '';
           }
 
+          if (appearanceRenderTimer === null) {
+            clearCanvasPreviewFilters();
+            setStageRenderProgress(false);
+          }
           updateZoomControls();
           updateBookmarkIndicators();
           setStatus(null);
           scheduleSaveState();
         } catch (err) {
           if (seq === renderSeq) {
+            if (appearanceRenderTimer === null) {
+              clearCanvasPreviewFilters();
+              setStageRenderProgress(false);
+            }
             setStatus(err instanceof Error ? err.message : String(err), 5000);
           }
         }
@@ -4487,6 +4886,7 @@
 
         updateAppearanceSummary();
         renderAppearanceGrids();
+        syncPageSlotTheme();
       }
 
       function updateAppearanceSummary() {
@@ -4622,13 +5022,25 @@
       }
 
       function updateNavigationUi() {
-        $('docTitle').textContent = state.fileName;
-        $('docTitle').title = state.fileName;
-        $('docPagesBadge').textContent = `· ${state.totalPages} 页`;
+        if (state.fileName) {
+          $('docTitle').textContent = state.fileName;
+          $('docTitle').title = state.fileName;
+          $('docTitle').classList.remove('doc-title-loading');
+        } else {
+          $('docTitle').textContent = '正在加载文档…';
+          $('docTitle').title = '正在加载文档…';
+          $('docTitle').classList.add('doc-title-loading');
+        }
+        if (state.totalPages > 0) {
+          $('docPagesBadge').textContent = `· ${state.totalPages} 页`;
+          $('totalPagesLabel').textContent = `/ ${state.totalPages}`;
+        } else {
+          $('docPagesBadge').textContent = '· —';
+          $('totalPagesLabel').textContent = '/ —';
+        }
         updateZoomControls();
         $('pageInput').value = String(state.page);
-        $('pageInput').max = String(state.totalPages);
-        $('totalPagesLabel').textContent = `/ ${state.totalPages}`;
+        $('pageInput').max = String(Math.max(1, state.totalPages));
         $('prevBtn').disabled = state.page <= 1;
         $('nextBtn').disabled = state.dualPage
           ? state.page + 1 >= state.totalPages
@@ -5085,7 +5497,38 @@
         }
       }
 
+      function setSearchLoading(loading) {
+        const btn = $('searchGoBtn');
+        if (!btn) return;
+        const active = Boolean(loading);
+        btn.classList.toggle('is-loading', active);
+        btn.setAttribute('aria-busy', String(active));
+      }
+
+      function cancelActiveSearch() {
+        searchSeq += 1;
+        setSearchLoading(false);
+        const counter = $('searchCounter');
+        if (counter && counter.textContent === '正在检索全文…') {
+          counter.textContent = '输入关键词以检索全文';
+        }
+      }
+
+      function clearSearchState() {
+        cancelActiveSearch();
+        state.searchQuery = '';
+        state.searchMatches = [];
+        state.searchActiveIdx = -1;
+        $('searchPrevBtn').disabled = true;
+        $('searchNextBtn').disabled = true;
+        $('searchCounter').textContent = '输入关键词以检索全文';
+        $('searchResults').innerHTML = '';
+        renderSearchHighlightsForSlot('A', state.page);
+        if (state.dualPage) renderSearchHighlightsForSlot('B', state.page + 1);
+      }
+
       async function executeSearch() {
+        const seq = ++searchSeq;
         const query = $('searchInput').value.trim();
         const out = $('searchResults');
         const counter = $('searchCounter');
@@ -5096,9 +5539,11 @@
         $('searchNextBtn').disabled = true;
 
         if (!query) {
+          setSearchLoading(false);
           counter.textContent = '输入关键词以检索全文';
           out.innerHTML = '';
           renderSearchHighlightsForSlot('A', state.page);
+          if (state.dualPage) renderSearchHighlightsForSlot('B', state.page + 1);
           return;
         }
 
@@ -5106,11 +5551,13 @@
           try {
             new RegExp(query);
           } catch (e) {
+            setSearchLoading(false);
             counter.textContent = `正则表达式无效：${e.message}`;
             return;
           }
         }
 
+        setSearchLoading(true);
         counter.textContent = '正在检索全文…';
         out.innerHTML = '';
 
@@ -5127,6 +5574,7 @@
               regex: state.searchRegex,
             });
           } catch {
+            if (seq !== searchSeq) return;
             res = await invokeRawTool('yejian_app_search', {
               doc_id: state.docId || undefined,
               file_path: state.filePath || undefined,
@@ -5136,12 +5584,15 @@
             });
           }
 
-          const matches = Array.isArray(res.matches) ? res.matches : [];
+          if (seq !== searchSeq) return;
+
+          const matches = Array.isArray(res && res.matches) ? res.matches : [];
           state.searchMatches = matches;
           if (!matches.length) {
             counter.textContent = '未找到匹配内容';
             out.innerHTML = '<div class="empty-state" style="padding:14px;">无匹配结果，请尝试更换关键词</div>';
             renderSearchHighlightsForSlot('A', state.page);
+            if (state.dualPage) renderSearchHighlightsForSlot('B', state.page + 1);
             return;
           }
 
@@ -5151,7 +5602,13 @@
           renderSearchResultsList(res.totalMatches || matches.reduce((s, m) => s + (m.count || 1), 0));
           jumpToSearchMatch(0);
         } catch (err) {
-          counter.textContent = err instanceof Error ? err.message : String(err);
+          if (seq === searchSeq) {
+            counter.textContent = err instanceof Error ? err.message : String(err);
+          }
+        } finally {
+          if (seq === searchSeq) {
+            setSearchLoading(false);
+          }
         }
       }
 
@@ -5231,6 +5688,7 @@
       }
 
       async function openPdfSource(args) {
+        cancelActiveSearch();
         setStatus('正在解析 PDF 文档…');
         try {
           const reqArgs = Object.assign({}, args);
@@ -5368,6 +5826,7 @@
         if (id === 'searchBar') {
           $('toggleSearchBtn').classList.remove('active');
           $('toggleSearchBtn').setAttribute('aria-expanded', 'false');
+          cancelActiveSearch();
         }
         if (id === 'leftDrawer') {
           $('toggleDrawerBtn').classList.remove('active');
@@ -5442,6 +5901,8 @@
             $('searchInput').focus();
             $('searchInput').select();
           }, 15);
+        } else {
+          cancelActiveSearch();
         }
       }
 
@@ -5539,6 +6000,11 @@
         $('toggleSearchBtn').onclick = () => toggleSearchBar();
         $('closeSearchBtn').onclick = () => closeOverlay('searchBar');
         $('searchGoBtn').onclick = () => void executeSearch();
+        $('searchInput').oninput = () => {
+          if (!$('searchInput').value.trim()) {
+            clearSearchState();
+          }
+        };
         $('searchInput').onkeydown = (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
@@ -6065,6 +6531,7 @@
       async function init() {
         wireEvents();
         applyBackdropStyles();
+        syncSkeletonSlotSize();
 
         // Check URL parameters for optional local HTTP MCP server (standalone mode only)
         const params = new URLSearchParams(window.location.search);
