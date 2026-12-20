@@ -474,6 +474,13 @@
       background: rgba(128, 128, 128, 0.16);
     }
 
+    .input-field:disabled,
+    .select-field:disabled,
+    .textarea-field:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
     .select-field option {
       background: var(--ui-surface-solid);
       color: var(--ui-fg);
@@ -519,6 +526,97 @@
       gap: 6px;
     }
 
+    .connection-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      background: rgba(62, 156, 111, 0.12);
+      border: 1px solid rgba(62, 156, 111, 0.28);
+      font-size: 11.5px;
+    }
+
+    .connection-strip-main {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .connection-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4edea3;
+      box-shadow: 0 0 6px rgba(78, 222, 163, 0.55);
+      flex-shrink: 0;
+    }
+
+    .connection-label {
+      color: #6ffbbe;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+
+    :root[data-glass-tone="light"] .connection-label {
+      color: #166534;
+    }
+
+    .connection-switch-btn {
+      border: none;
+      background: transparent;
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 2px 4px;
+      border-radius: 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .connection-switch-btn:hover {
+      text-decoration: underline;
+    }
+
+    .demo-mode-note {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--ui-fg-muted);
+      background: rgba(128, 128, 128, 0.09);
+      border: 1px solid var(--ui-border);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+    }
+
+    .standalone-server-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--ui-border);
+    }
+
+    .mcp-inline-error {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #ffb4ab;
+      background: rgba(217, 83, 79, 0.14);
+      border: 1px solid rgba(217, 83, 79, 0.36);
+      border-radius: var(--radius-sm);
+      padding: 7px 9px;
+      word-break: break-word;
+    }
+
+    :root[data-glass-tone="light"] .mcp-inline-error {
+      color: #991b1b;
+      background: rgba(217, 83, 79, 0.10);
+      border-color: rgba(217, 83, 79, 0.30);
+    }
+
     .recent-list {
       display: flex;
       flex-direction: column;
@@ -541,11 +639,29 @@
       gap: 8px;
       text-align: left;
       font-size: 12px;
+      transition: border-color 0.14s ease, background 0.14s ease;
     }
 
-    .recent-item:hover {
+    .recent-item:hover:not(:disabled) {
       border-color: var(--accent);
       background: var(--ui-hover);
+    }
+
+    .recent-item.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .recent-item:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .recent-item-body {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
     }
 
     .recent-name {
@@ -555,11 +671,34 @@
       font-weight: 500;
     }
 
+    .recent-sub {
+      font-size: 10.5px;
+      color: var(--ui-fg-subtle);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .recent-meta {
       font-family: var(--font-mono);
       font-size: 11px;
       color: var(--ui-fg-muted);
       flex-shrink: 0;
+    }
+
+    .recent-item.active .recent-meta {
+      color: var(--accent);
+    }
+
+    .recent-action-icon {
+      width: 15px;
+      height: 15px;
+      color: var(--ui-fg-subtle);
+      flex-shrink: 0;
+    }
+
+    .recent-item:hover:not(:disabled) .recent-action-icon {
+      color: var(--ui-fg);
     }
 
     /* Search Bar */
@@ -2611,6 +2750,13 @@
           <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
+      <div class="connection-strip hidden" id="httpConnectedStrip">
+        <div class="connection-strip-main">
+          <span class="connection-dot" aria-hidden="true"></span>
+          <span class="connection-label" id="httpConnectedLabel">已连接本地服务 · 同源 /mcp</span>
+        </div>
+        <button class="connection-switch-btn" id="toggleServerFormBtn" type="button">切换</button>
+      </div>
       <div class="row-flex">
         <button class="btn btn-accent" id="openFileBtn" style="flex:1;">选择本地 PDF</button>
         <button class="btn outlined" id="openSampleBtn">内置示例</button>
@@ -2619,13 +2765,17 @@
         <input type="text" id="pathInput" class="input-field" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
         <button class="btn outlined" id="openPathBtn">载入</button>
       </div>
-      <div id="standaloneServerBox" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:4px;border-top:1px solid var(--ui-border);">
-        <div class="section-hint">本地 MCP HTTP 连接（可选）</div>
+      <div class="demo-mode-note hidden" id="demoModeNote">
+        当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。
+      </div>
+      <div id="standaloneServerBox" class="standalone-server-box hidden">
+        <div class="section-hint">本地 MCP HTTP 连接</div>
         <div class="row-flex">
           <input type="url" id="mcpUrlInput" class="input-field" placeholder="http://127.0.0.1:3333/mcp" style="flex:1;" />
-          <button class="btn outlined btn-sm" id="connectMcpBtn">连接</button>
+          <button class="btn outlined btn-sm" id="connectMcpBtn" type="button">连接</button>
         </div>
         <input type="password" id="mcpApiKeyInput" class="input-field" placeholder="API key（可选）" aria-label="MCP API key" autocomplete="off" />
+        <div class="mcp-inline-error hidden" id="mcpConnectError" role="alert"></div>
       </div>
       <div>
         <div class="section-head" style="margin-bottom:6px;">
@@ -3438,16 +3588,26 @@
         }
         const payload = { jsonrpc: '2.0', method, params };
         if (!notification) payload.id = connection.nextId++;
-        const resp = await fetch(connection.url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-        });
+        let resp;
+        try {
+          resp = await fetch(connection.url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+          });
+        } catch (cause) {
+          const netErr = new Error(cause instanceof Error ? cause.message : String(cause));
+          netErr.kind = 'network';
+          throw netErr;
+        }
         if (!resp.ok) {
           if (resp.status === 404 && state.httpConnection === connection) {
             state.httpConnection = null;
           }
-          throw new Error(`HTTP ${resp.status} calling ${method}`);
+          const httpErr = new Error(`HTTP ${resp.status} calling ${method}`);
+          httpErr.kind = 'http';
+          httpErr.status = resp.status;
+          throw httpErr;
         }
         const sid = resp.headers.get('Mcp-Session-Id');
         if (sid) connection.sessionId = sid;
@@ -3466,33 +3626,96 @@
           json = await resp.json();
         }
         if (json.error) {
-          throw new Error(json.error.message || `MCP error ${json.error.code}`);
+          const rpcErr = new Error(json.error.message || `MCP error ${json.error.code}`);
+          rpcErr.kind = 'rpc';
+          rpcErr.code = json.error.code;
+          throw rpcErr;
         }
         return json.result;
       }
 
+      function formatMcpConnectError(err) {
+        if (!err) return '连接失败，请检查服务地址和网络状态。';
+        if (err.kind === 'invalid-url') {
+          return '请输入以 http:// 或 https:// 开头的有效 MCP 服务地址。';
+        }
+        if (err.status === 401) {
+          return '认证失败 (HTTP 401)：服务需要有效的 API key，请填写或核对密钥后重试。';
+        }
+        if (err.status === 403) {
+          return '来源被拒绝 (HTTP 403)：当前页面来源不在服务允许列表中。请直接访问服务提供的 /reader 页面，或配置 YEJIAN_MCP_ALLOWED_ORIGINS。';
+        }
+        if (err.kind === 'network') {
+          if (window.location.protocol === 'file:') {
+            return '无法连接到本地服务（网络错误或跨域被拦截）：请确认 yejian-pdf-mcp --http 已启动，并直接在浏览器打开服务端提供的 /reader 地址。';
+          }
+          return '无法连接到服务器（网络错误或地址不可达）：请确认 yejian-pdf-mcp --http 正在运行且地址与端口正确。';
+        }
+        if (err.kind === 'http') {
+          return `连接失败 (HTTP ${err.status})：请确认地址指向正确的 /mcp 端点。`;
+        }
+        return `连接失败：${err.message || String(err)}`;
+      }
+
+      function setMcpConnectError(msg) {
+        const el = $('mcpConnectError');
+        if (!el) return;
+        if (msg) {
+          el.textContent = msg;
+          el.classList.remove('hidden');
+        } else {
+          el.textContent = '';
+          el.classList.add('hidden');
+        }
+      }
+
+      async function verifyHttpMcpConnection(url, apiKey) {
+        let parsedUrl;
+        try {
+          parsedUrl = new URL(url);
+        } catch {
+          const e = new Error('Invalid URL');
+          e.kind = 'invalid-url';
+          throw e;
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          const e = new Error('Unsupported protocol');
+          e.kind = 'invalid-url';
+          throw e;
+        }
+        const connection = {
+          url: parsedUrl.toString(),
+          apiKey: apiKey || '',
+          sessionId: null,
+          protocolVersion: null,
+          nextId: 1,
+          ready: null,
+        };
+        const result = await postMcp(connection, 'initialize', {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'Yejian PDF Reader', version: '2.1.0' },
+        });
+        connection.protocolVersion = (result && result.protocolVersion) || '2025-11-25';
+        await postMcp(connection, 'notifications/initialized', {}, true);
+        connection.ready = Promise.resolve();
+        return connection;
+      }
+
       async function callHttpMcpTool(name, args) {
         if (!state.httpConnection) {
-          const connection = {
-            url: state.httpMcpUrl,
-            apiKey: state.httpMcpApiKey,
-            sessionId: null,
-            protocolVersion: null,
-            nextId: 1,
-          };
-          state.httpConnection = connection;
-          connection.ready = (async () => {
-            const result = await postMcp(connection, 'initialize', {
-              protocolVersion: '2025-11-25',
-              capabilities: {},
-              clientInfo: { name: 'Yejian PDF Reader', version: '2.1.0' },
-            });
-            connection.protocolVersion = result.protocolVersion;
-            await postMcp(connection, 'notifications/initialized', {}, true);
-          })().catch(error => {
-            if (state.httpConnection === connection) state.httpConnection = null;
+          const pending = verifyHttpMcpConnection(state.httpMcpUrl, state.httpMcpApiKey);
+          const placeholder = { ready: pending };
+          state.httpConnection = placeholder;
+          try {
+            const verified = await pending;
+            if (state.httpConnection === placeholder) {
+              state.httpConnection = verified;
+            }
+          } catch (error) {
+            if (state.httpConnection === placeholder) state.httpConnection = null;
             throw error;
-          });
+          }
         }
         const connection = state.httpConnection;
         await connection.ready;
@@ -4673,35 +4896,105 @@
         $('toggleBookmarkBtn').textContent = isCurrentBm ? '取消本页书签' : '收藏当前页';
       }
 
+      function isSampleRecentDoc(doc) {
+        if (!doc) return false;
+        if (doc.docKey === 'yejian-demo.pdf::204800') return true;
+        return /sample|demo|页间示例/i.test(String(doc.fileName || ''));
+      }
+
+      function formatConnectedEndpointLabel(url) {
+        if (!url) return '已连接本地服务';
+        try {
+          const parsed = new URL(url, window.location.href);
+          if (
+            (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+            parsed.origin === window.location.origin
+          ) {
+            return `已连接本地服务 · 同源 ${parsed.pathname || '/mcp'}`;
+          }
+          return `已连接本地服务 · ${parsed.host}${parsed.pathname}`;
+        } catch {
+          return `已连接本地服务 · ${url}`;
+        }
+      }
+
+      let serverFormExpanded = false;
+
+      function syncOpenPopoverModeUi() {
+        const isDemo = state.mode === 'demo';
+        const isHttp = state.mode === 'http-mcp';
+        const isHost = state.mode === 'mcp-host';
+
+        $('openFileBtn').disabled = isDemo;
+        $('pathInput').disabled = isDemo;
+        $('openPathBtn').disabled = isDemo;
+        $('demoModeNote').classList.toggle('hidden', !isDemo);
+
+        $('httpConnectedStrip').classList.toggle('hidden', !isHttp);
+        if (isHttp) {
+          $('httpConnectedLabel').textContent = formatConnectedEndpointLabel(state.httpMcpUrl);
+          $('toggleServerFormBtn').textContent = serverFormExpanded ? '收起' : '切换';
+        }
+
+        const hasError = !$('mcpConnectError').classList.contains('hidden');
+        const showServerBox = !isHost && (isDemo || serverFormExpanded || hasError);
+        $('standaloneServerBox').classList.toggle('hidden', !showServerBox);
+        $('modeIndicator').textContent = isHost ? 'MCP APP' : isHttp ? 'HTTP MCP' : 'DEMO';
+      }
+
       function renderRecentList() {
         const container = $('recentList');
-        $('modeIndicator').textContent =
-          state.mode === 'mcp-host' ? 'MCP APP' : state.mode === 'http-mcp' ? 'HTTP MCP' : 'DEMO';
+        syncOpenPopoverModeUi();
         if (!state.recentDocs.length) {
           container.innerHTML = '<div class="empty-state">暂无最近阅读记录</div>';
           return;
         }
+        const isDemo = state.mode === 'demo';
+        const folderIconSvg =
+          '<svg class="recent-action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>';
         container.innerHTML = state.recentDocs
           .slice(0, 10)
-          .map(
-            (doc, idx) => `
-            <button class="recent-item" data-recent-idx="${idx}">
-              <span class="recent-name" title="${escapeHtml(doc.fileName)}">${escapeHtml(doc.fileName)}</span>
-              <span class="recent-meta">P.${doc.lastPage || 1}/${doc.totalPages || '?'}</span>
-            </button>`
-          )
+          .map((doc, idx) => {
+            const isSample = isSampleRecentDoc(doc);
+            const hasPath = Boolean(doc.filePath);
+            const needsReselect = !hasPath && !isSample;
+            const disabled = isDemo && !isSample;
+            const isActive = Boolean(state.docKey && doc.docKey && doc.docKey === state.docKey);
+            const classes = ['recent-item'];
+            if (isActive) classes.push('active');
+            if (needsReselect) {
+              const subText = isDemo ? '需连接本地服务后重新选择' : '需重新选择本地文件';
+              return `
+                <button class="${classes.join(' ')}" type="button" data-recent-idx="${idx}" ${disabled ? 'disabled aria-disabled="true"' : ''}>
+                  <span class="recent-item-body">
+                    <span class="recent-name" title="${escapeHtml(doc.fileName)}">${escapeHtml(doc.fileName)}</span>
+                    <span class="recent-sub">${subText}</span>
+                  </span>
+                  ${folderIconSvg}
+                </button>`;
+            }
+            return `
+              <button class="${classes.join(' ')}" type="button" data-recent-idx="${idx}" ${disabled ? 'disabled aria-disabled="true"' : ''}>
+                <span class="recent-name" title="${escapeHtml(doc.fileName)}">${escapeHtml(doc.fileName)}</span>
+                <span class="recent-meta">P.${doc.lastPage || 1}/${doc.totalPages || '?'}</span>
+              </button>`;
+          })
           .join('');
         container.querySelectorAll('[data-recent-idx]').forEach((btn) => {
           btn.onclick = () => {
+            if (btn.disabled) return;
             const doc = state.recentDocs[Number(btn.dataset.recentIdx)];
             if (!doc) return;
-            closeOverlay('openPopover');
             if (doc.filePath) {
+              if (state.mode === 'demo') return;
+              closeOverlay('openPopover');
               void openPdfSource({ file_path: doc.filePath });
-            } else if (/sample|demo/i.test(doc.fileName)) {
+            } else if (isSampleRecentDoc(doc)) {
+              closeOverlay('openPopover');
               void openPdfSource({ use_sample: true });
             } else {
-              setStatus(`已定位阅读记忆《${doc.fileName}》（P.${doc.lastPage}），请选择本地文件或输入路径打开`, 4000);
+              if (state.mode === 'demo') return;
+              $('fileInput').click();
             }
           };
         });
@@ -5494,12 +5787,26 @@
           closeOverlay('searchBar');
           pop.classList.toggle('open', next);
           $('openMenuBtn').setAttribute('aria-expanded', String(next));
-          $('standaloneServerBox').classList.toggle('hidden', state.mode === 'mcp-host');
-          renderRecentList();
+          if (next) {
+            renderRecentList();
+          }
         };
         $('closeOpenPopoverBtn').onclick = () => closeOverlay('openPopover');
+        $('toggleServerFormBtn').onclick = () => {
+          serverFormExpanded = !serverFormExpanded;
+          if (!serverFormExpanded) {
+            setMcpConnectError('');
+          }
+          syncOpenPopoverModeUi();
+          if (serverFormExpanded) {
+            window.setTimeout(() => $('mcpUrlInput').focus(), 15);
+          }
+        };
 
-        $('openFileBtn').onclick = () => $('fileInput').click();
+        $('openFileBtn').onclick = () => {
+          if (state.mode === 'demo') return;
+          $('fileInput').click();
+        };
         $('fileInput').onchange = (e) => {
           const f = e.target.files && e.target.files[0];
           if (f) {
@@ -5513,6 +5820,7 @@
           void openPdfSource({ use_sample: true });
         };
         $('openPathBtn').onclick = () => {
+          if (state.mode === 'demo') return;
           const val = $('pathInput').value.trim();
           if (val) {
             closeOverlay('openPopover');
@@ -5525,15 +5833,50 @@
 
         $('connectMcpBtn').onclick = async () => {
           const url = $('mcpUrlInput').value.trim();
-          if (!url) return;
-          state.httpMcpUrl = url;
-          state.httpMcpApiKey = $('mcpApiKeyInput').value.trim();
-          $('mcpApiKeyInput').value = '';
-          state.mode = 'http-mcp';
-          state.httpConnection = null;
-          closeOverlay('openPopover');
-          setStatus(`正在连接 ${url}…`);
-          await openPdfSource({ use_sample: true });
+          const apiKey = $('mcpApiKeyInput').value.trim();
+          if (!url) {
+            setMcpConnectError('请输入有效的 MCP HTTP 服务地址。');
+            syncOpenPopoverModeUi();
+            return;
+          }
+          const btn = $('connectMcpBtn');
+          btn.disabled = true;
+          btn.textContent = '连接中…';
+          setMcpConnectError('');
+          try {
+            const verifiedConn = await verifyHttpMcpConnection(url, apiKey);
+            state.httpMcpUrl = verifiedConn.url;
+            state.httpMcpApiKey = apiKey;
+            state.httpConnection = verifiedConn;
+            state.mode = 'http-mcp';
+            state.resolvedToolNames.clear();
+            $('mcpUrlInput').value = verifiedConn.url;
+            $('mcpApiKeyInput').value = '';
+            serverFormExpanded = false;
+            setMcpConnectError('');
+            syncOpenPopoverModeUi();
+            closeOverlay('openPopover');
+            setStatus(`已连接 ${verifiedConn.url}`, 2600);
+            await bootstrapPreferences();
+            applyBackdropStyles();
+            renderRecentList();
+            await openPdfSource({ use_sample: true });
+          } catch (err) {
+            setMcpConnectError(formatMcpConnectError(err));
+            if (state.mode === 'http-mcp') {
+              serverFormExpanded = true;
+            }
+            syncOpenPopoverModeUi();
+          } finally {
+            btn.disabled = false;
+            btn.textContent = '连接';
+          }
+        };
+        $('mcpUrlInput').onkeydown = (e) => {
+          if (e.key === 'Enter') $('connectMcpBtn').click();
+        };
+        $('mcpApiKeyInput').onkeydown = (e) => {
+          if (e.key === 'Enter') $('connectMcpBtn').click();
         };
 
         $('toggleSearchBtn').onclick = () => toggleSearchBar();
@@ -6062,6 +6405,49 @@
         }
       }
 
+      async function tryAutoConnectSameOriginMcp(apiKeyParam) {
+        if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
+          return false;
+        }
+        try {
+          const healthResp = await fetch(`${window.location.origin}/health`, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+          });
+          if (!healthResp.ok) return false;
+          const health = await healthResp.json();
+          const isCompatible =
+            health &&
+            (health.name === 'yejian-pdf-mcp' ||
+              (health.endpoints && typeof health.endpoints.mcp === 'string'));
+          if (!isCompatible) return false;
+
+          const mcpPath = (health.endpoints && health.endpoints.mcp) || '/mcp';
+          const mcpUrl = new URL(mcpPath, window.location.origin).toString();
+          $('mcpUrlInput').value = mcpUrl;
+
+          if (health.authRequired && !apiKeyParam) {
+            setMcpConnectError('本地服务需要 API key，请输入密钥后点击连接。');
+            return false;
+          }
+
+          try {
+            const verifiedConn = await verifyHttpMcpConnection(mcpUrl, apiKeyParam || '');
+            state.mode = 'http-mcp';
+            state.httpMcpUrl = verifiedConn.url;
+            state.httpMcpApiKey = apiKeyParam || '';
+            state.httpConnection = verifiedConn;
+            setMcpConnectError('');
+            return true;
+          } catch (err) {
+            setMcpConnectError(formatMcpConnectError(err));
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+
       async function init() {
         wireEvents();
         applyBackdropStyles();
@@ -6084,14 +6470,27 @@
             state.mode = 'demo';
           }
         } else if (mcpParam) {
-          state.mode = 'http-mcp';
-          state.httpMcpUrl = mcpParam;
-          state.httpMcpApiKey = apiKeyParam || '';
           $('mcpUrlInput').value = mcpParam;
+          try {
+            const verifiedConn = await verifyHttpMcpConnection(mcpParam, apiKeyParam || '');
+            state.mode = 'http-mcp';
+            state.httpMcpUrl = verifiedConn.url;
+            state.httpMcpApiKey = apiKeyParam || '';
+            state.httpConnection = verifiedConn;
+            setMcpConnectError('');
+          } catch (err) {
+            state.mode = 'demo';
+            if (apiKeyParam) $('mcpApiKeyInput').value = apiKeyParam;
+            setMcpConnectError(formatMcpConnectError(err));
+          }
         } else {
-          state.mode = 'demo';
+          const connected = await tryAutoConnectSameOriginMcp(apiKeyParam || '');
+          if (!connected) {
+            state.mode = 'demo';
+          }
         }
 
+        syncOpenPopoverModeUi();
         await bootstrapPreferences();
         bootstrapped = true;
         applyBackdropStyles();

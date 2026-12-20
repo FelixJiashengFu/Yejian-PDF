@@ -33,6 +33,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 use yejian_core::{YEJIAN_RUST_VERSION, timing_safe_equal_strings};
 
+use crate::assets::load_reader_html;
 use crate::config::HttpSessionMode;
 use crate::protocol::{
     McpServer, SUPPORTED_PROTOCOL_VERSIONS, contains_initialize_request, jsonrpc_error,
@@ -136,6 +137,7 @@ impl RunningHttpServer {
 /// Build the complete Axum router (reusable directly in unit/integration tests).
 pub fn build_router(state: Arc<HttpAppState>) -> Router {
     Router::new()
+        .route("/reader", get(handle_reader))
         .route("/health", get(handle_health))
         .route("/.well-known/mcp.json", get(handle_discovery))
         .route(
@@ -380,8 +382,18 @@ fn client_wants_sse_only(headers: &HeaderMap, json_response_only: bool) -> bool 
 }
 
 // =============================================================================
-// GET /health & GET /.well-known/mcp.json (Unauthenticated)
+// GET /reader, GET /health & GET /.well-known/mcp.json (Unauthenticated)
 // =============================================================================
+
+async fn handle_reader(State(state): State<Arc<HttpAppState>>) -> Response {
+    let (html, _source) = load_reader_html(state.mcp.config.app_html_path.as_deref());
+    let mut resp = (StatusCode::OK, html).into_response();
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    resp
+}
 
 async fn handle_health(State(state): State<Arc<HttpAppState>>) -> Response {
     let streamable_count = state.streamable_sessions.read().await.len();
@@ -396,6 +408,7 @@ async fn handle_health(State(state): State<Arc<HttpAppState>>) -> Response {
             "httpMode": state.mcp.config.http_mode.as_str(),
             "transports": ["streamable-http", "sse"],
             "endpoints": {
+                "reader": "/reader",
                 "mcp": "/mcp",
                 "sse": "/sse",
                 "messages": "/messages",
@@ -784,7 +797,7 @@ async fn handle_not_found() -> Response {
         StatusCode::NOT_FOUND,
         json!({
             "error": "Not Found",
-            "endpoints": ["/mcp", "/sse", "/messages", "/health", "/.well-known/mcp.json"]
+            "endpoints": ["/reader", "/mcp", "/sse", "/messages", "/health", "/.well-known/mcp.json"]
         }),
         None,
     )
