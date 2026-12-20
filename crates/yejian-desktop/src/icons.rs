@@ -27,6 +27,8 @@ pub enum IconKind {
     DualPage,
     RotateCw,
     FocusRuler,
+    Focus,
+    MoreHoriz,
     Timer,
     Airplane,
     Sound,
@@ -294,6 +296,25 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.line_segment([pt(2.0, 10.6), pt(14.0, 10.6)], stroke);
             let band = Rect::from_min_max(pt(2.0, 5.6), pt(14.0, 10.4));
             painter.rect_filled(band, CornerRadius::ZERO, color.linear_multiply(0.22));
+        }
+        IconKind::Focus => {
+            // Four corner viewfinder brackets + center focus dot (center_focus_strong).
+            let corners = [
+                (pt(2.4, 5.6), pt(2.4, 2.4), pt(5.6, 2.4)),
+                (pt(10.4, 2.4), pt(13.6, 2.4), pt(13.6, 5.6)),
+                (pt(13.6, 10.4), pt(13.6, 13.6), pt(10.4, 13.6)),
+                (pt(5.6, 13.6), pt(2.4, 13.6), pt(2.4, 10.4)),
+            ];
+            for (a, b, d) in corners {
+                painter.add(egui::Shape::line(vec![a, b, d], stroke));
+            }
+            painter.circle_stroke(pt(8.0, 8.0), 2.5 * u, thin);
+            painter.circle_filled(pt(8.0, 8.0), 1.0 * u, color);
+        }
+        IconKind::MoreHoriz => {
+            for x in [3.8, 8.0, 12.2] {
+                painter.circle_filled(pt(x, 8.0), 1.35 * u, color);
+            }
         }
         IconKind::Timer => {
             painter.circle_stroke(pt(8.0, 8.6), 5.0 * u, stroke);

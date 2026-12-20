@@ -7,10 +7,19 @@ use eframe::egui::{
 };
 
 use crate::cli::LayoutMode;
+use crate::glass::{self, Surface};
 use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
-use crate::state::{DocumentTab, FocusTimerState, PointerTool, ZoomMode};
+use crate::panels::flight::FocusFlightController;
+use crate::state::{DocumentTab, FocusModeChoice, FocusTimerState, PointerTool, ZoomMode};
 use crate::style::{YejianPalette, floating_glass, kai};
+
+/// Screen rectangles of top-bar buttons that anchor floating popovers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TopBarAnchors {
+    pub focus_btn: Option<Rect>,
+    pub more_tools_btn: Option<Rect>,
+}
 
 #[derive(Debug, Clone)]
 pub enum ChromeAction {
@@ -30,8 +39,13 @@ pub enum ChromeAction {
     SetLayout(LayoutMode),
     TogglePointerTool,
     ToggleFocusRuler,
-    ToggleFocusTimer,
-    ToggleFocusFlight,
+    ToggleFocusPopover,
+    ToggleMoreToolsPopover,
+    StartFocusPomodoro,
+    PauseFocusPomodoro,
+    HideFocusPomodoro,
+    OpenFocusFlight,
+    ToggleFlightPause,
     ToggleToolkit,
     ToggleAppearance,
     ToggleFullscreen,
@@ -57,15 +71,19 @@ pub fn show_top_bar(
     search_open: bool,
     focus_ruler_open: bool,
     focus_timer_open: bool,
+    focus_timer_running: bool,
     focus_flight_open: bool,
     focus_flight_active: bool,
+    focus_popover_open: bool,
+    more_tools_popover_open: bool,
     toolkit_open: bool,
     fullscreen: bool,
     script_subtitle: bool,
     brand_collapsed: bool,
     palette: &YejianPalette,
-) -> Vec<ChromeAction> {
+) -> (Vec<ChromeAction>, TopBarAnchors) {
     let mut actions = Vec::new();
+    let mut anchors = TopBarAnchors::default();
     let active_tab = tabs.get(active_tab_idx);
     let display_width = ui.available_width();
     let script_subtitle = script_subtitle && display_width > 965.0;
@@ -146,7 +164,7 @@ pub fn show_top_bar(
         if tabs.len() > 1 {
             egui::ScrollArea::horizontal()
                 .id_salt("yejian_tab_strip")
-                .max_width((ui.available_width() - 505.0).max(122.0))
+                .max_width((ui.available_width() - 400.0).max(122.0))
                 .show(ui, |ui| {
                     glass_ui::capsule(ui, palette, true, |ui| {
                         ui.set_height(32.0);
@@ -176,10 +194,14 @@ pub fn show_top_bar(
                 });
         }
 
-        // 3. Right-hand capsules (laid out right to left).
+        // 3. Right-hand 3 glass capsules (laid out right to left):
+        //    [Navigation: Open / Sidebar / Search / Bookmark]
+        //    [Focus & Tools: Focus / More Tools]
+        //    [Display: Look / Zen Fullscreen]
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
 
+            // Display capsule (rightmost): Look pill + Zen Fullscreen
             glass_ui::capsule(ui, palette, true, |ui| {
                 if icon_button(
                     ui,
@@ -196,104 +218,78 @@ pub fn show_top_bar(
                 {
                     actions.push(ChromeAction::ToggleFullscreen);
                 }
+
+                if pill_button(
+                    ui,
+                    IconKind::Appearance,
+                    crate::i18n::tr("外观", "Look"),
+                    appearance_open,
+                    palette,
+                )
+                .on_hover_text(crate::i18n::tr(
+                    "阅读外观：24 背景 / 15 纸墨 / 清晰 / 界面 (B)",
+                    "Appearance: 24 backdrops / 15 inks / clarity / interface (B)",
+                ))
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleAppearance);
+                }
             });
 
-            if pill_button(
-                ui,
-                IconKind::Appearance,
-                crate::i18n::tr("外观", "Look"),
-                appearance_open,
-                palette,
-            )
-            .on_hover_text(crate::i18n::tr(
-                "阅读外观：24 背景 / 15 纸墨 / 智能保图 (B)",
-                "Appearance: 24 backdrops / 15 inks / smart images (B)",
-            ))
-            .clicked()
-            {
-                actions.push(ChromeAction::ToggleAppearance);
-            }
-
+            // Focus & Tools capsule (middle): unified Focus button + More Tools overflow button
+            let is_dual = active_tab.is_some_and(|t| t.layout == LayoutMode::DualSpread);
+            let more_tools_active =
+                more_tools_popover_open || toolkit_open || focus_ruler_open || is_dual;
+            let focus_active =
+                focus_popover_open || focus_timer_open || focus_flight_open || focus_flight_active;
             glass_ui::capsule(ui, palette, true, |ui| {
-                if icon_button(
+                let more_resp = icon_button(
                     ui,
-                    IconKind::Toolkit,
+                    IconKind::MoreHoriz,
                     crate::i18n::tr(
-                        "PDF 工具箱：提取 / 拆分 / 合并 / 导出 / 体检 (⌘K)",
-                        "PDF toolbox: extract / split / merge / export / inspect (⌘K)",
+                        "更多工具：PDF 工具箱 / 阅读专注尺 / 双页对开",
+                        "More tools: PDF toolbox / Reading ruler / Two-page spread",
                     ),
-                    toolkit_open,
+                    more_tools_active,
                     palette,
-                )
-                .clicked()
-                {
-                    actions.push(ChromeAction::ToggleToolkit);
+                );
+                anchors.more_tools_btn = Some(more_resp.rect);
+                if more_resp.clicked() {
+                    actions.push(ChromeAction::ToggleMoreToolsPopover);
                 }
 
-                if icon_button(
+                let focus_tip = if focus_flight_active {
+                    crate::i18n::tr(
+                        "专注：专注飞行中（点击管理或切换番茄钟）",
+                        "Focus: Focus Flight active (click to manage or switch to Pomodoro)",
+                    )
+                } else if focus_timer_running {
+                    crate::i18n::tr(
+                        "专注：番茄钟计时中（点击管理或切换专注飞行）",
+                        "Focus: Pomodoro running (click to manage or switch to Focus Flight)",
+                    )
+                } else {
+                    crate::i18n::tr(
+                        "专注：番茄钟 / 专注飞行 (G)",
+                        "Focus: Pomodoro / Focus Flight (G)",
+                    )
+                };
+                let focus_resp = icon_button(
                     ui,
-                    IconKind::Airplane,
-                    if focus_flight_active {
-                        crate::i18n::tr(
-                            "专注飞行中：查看实时航图与登机牌 (G)",
-                            "Focus Flight airborne: view route map & boarding pass (G)",
-                        )
-                    } else {
-                        crate::i18n::tr(
-                            "专注飞行：登机牌 / 航线地图 / 飞行护照 (G)",
-                            "Focus Flight: boarding pass / route map / passport (G)",
-                        )
-                    },
-                    focus_flight_open || focus_flight_active,
+                    IconKind::Focus,
+                    focus_tip,
+                    focus_active,
                     palette,
-                )
-                .clicked()
-                {
-                    actions.push(ChromeAction::ToggleFocusFlight);
-                }
-
-                if active_tab.is_some() {
-                    if icon_button(
-                        ui,
-                        IconKind::Timer,
-                        crate::i18n::tr("专注番茄钟与阅读统计", "Focus timer & reading stats"),
-                        focus_timer_open,
-                        palette,
-                    )
-                    .clicked()
-                    {
-                        actions.push(ChromeAction::ToggleFocusTimer);
-                    }
-
-                    if icon_button(
-                        ui,
-                        IconKind::FocusRuler,
-                        crate::i18n::tr("阅读专注尺 (R)", "Reading ruler (R)"),
-                        focus_ruler_open,
-                        palette,
-                    )
-                    .clicked()
-                    {
-                        actions.push(ChromeAction::ToggleFocusRuler);
-                    }
-
-                    let is_dual = active_tab.is_some_and(|t| t.layout == LayoutMode::DualSpread);
-                    if icon_button(
-                        ui,
-                        IconKind::DualPage,
-                        crate::i18n::tr("双页书本对开 (D)", "Two-page spread (D)"),
-                        is_dual,
-                        palette,
-                    )
-                    .clicked()
-                    {
-                        actions.push(ChromeAction::ToggleDualSpread);
-                    }
+                );
+                anchors.focus_btn = Some(focus_resp.rect);
+                if focus_resp.clicked() {
+                    actions.push(ChromeAction::ToggleFocusPopover);
                 }
             });
 
-            if active_tab.is_some() {
-                glass_ui::capsule(ui, palette, true, |ui| {
+            // Navigation capsule (leftmost of right group): Open PDF, Sidebar, Search, Bookmark
+            glass_ui::capsule(ui, palette, true, |ui| {
+                if active_tab.is_some() {
                     let is_bm = active_tab.is_some_and(|t| t.is_page_bookmarked(t.current_page));
                     if icon_button(
                         ui,
@@ -340,10 +336,8 @@ pub fn show_top_bar(
                     {
                         actions.push(ChromeAction::ToggleSidebar);
                     }
-                });
-            }
+                }
 
-            glass_ui::capsule(ui, palette, true, |ui| {
                 if icon_button(
                     ui,
                     IconKind::OpenFolder,
@@ -359,7 +353,458 @@ pub fn show_top_bar(
         });
     });
 
+    (actions, anchors)
+}
+
+/// Compact floating glass Focus chooser popover anchored below the unified Focus top-bar button.
+#[allow(clippy::too_many_arguments)]
+pub fn show_focus_popover(
+    ctx: &egui::Context,
+    open: &mut bool,
+    mode: &mut FocusModeChoice,
+    anchor: Option<Rect>,
+    has_doc: bool,
+    timer: &FocusTimerState,
+    flight: &FocusFlightController,
+    palette: &YejianPalette,
+) -> Vec<ChromeAction> {
+    let mut actions = Vec::new();
+    if !*open {
+        return actions;
+    }
+
+    let screen = ctx.content_rect();
+    let popover_w = 268.0f32;
+    let anchor_rect = anchor.unwrap_or_else(|| {
+        Rect::from_min_size(pos2(screen.right() - 220.0, screen.top() + 8.0), vec2(32.0, 32.0))
+    });
+    let pos = pos2(
+        (anchor_rect.right() - popover_w).clamp(screen.left() + 12.0, screen.right() - popover_w - 12.0),
+        (anchor_rect.bottom() + 10.0).min(screen.bottom() - 160.0),
+    );
+
+    let area = egui::Area::new(egui::Id::unique("yejian_focus_popover"))
+        .fixed_pos(pos)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            floating_glass(ui, palette, 18.0, Margin::same(12), |ui| {
+                ui.set_width(popover_w - 24.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+
+                // Segmented switcher: Pomodoro (MM:SS) | Focus Flight
+                let timer_secs = timer.display_secs();
+                let pomo_label = format!(
+                    "{} ({:02}:{:02})",
+                    crate::i18n::tr("番茄钟", "Pomodoro"),
+                    timer_secs / 60,
+                    timer_secs % 60
+                );
+                let flight_badge = flight.active.as_ref().map(|f| {
+                    let rem = f.remaining_secs();
+                    format!("{:02}:{:02}", rem / 60, rem % 60)
+                });
+                let mut flight_seg =
+                    glass_ui::Seg::text(crate::i18n::tr("专注飞行", "Focus Flight"));
+                if let Some(ref b) = flight_badge {
+                    flight_seg = flight_seg.badge(b);
+                }
+                let segs = [glass_ui::Seg::text(&pomo_label), flight_seg];
+                let current = match *mode {
+                    FocusModeChoice::Pomodoro => 0,
+                    FocusModeChoice::Flight => 1,
+                };
+                if let Some(i) = glass_ui::segmented(
+                    ui,
+                    "yejian_focus_popover_tabs",
+                    &segs,
+                    current,
+                    palette,
+                    32.0,
+                    true,
+                ) {
+                    *mode = if i == 0 {
+                        FocusModeChoice::Pomodoro
+                    } else {
+                        FocusModeChoice::Flight
+                    };
+                }
+
+                match *mode {
+                    FocusModeChoice::Pomodoro => {
+                        if !has_doc {
+                            ui.label(
+                                RichText::new(crate::i18n::tr(
+                                    "打开 PDF 文档后即可启用番茄钟计时。",
+                                    "Open a PDF document to start a Pomodoro timer.",
+                                ))
+                                .size(11.5)
+                                .color(palette.text_secondary),
+                            );
+                        } else {
+                            if flight.is_running() {
+                                ui.label(
+                                    RichText::new(crate::i18n::tr(
+                                        "专注飞行进行中 · 开始番茄钟将暂停航程",
+                                        "Focus Flight is running · Starting pauses the flight",
+                                    ))
+                                    .size(11.0)
+                                    .color(palette.accent_warm),
+                                );
+                            }
+                            if timer.is_active() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if glass_ui::chip(
+                                        ui,
+                                        None,
+                                        crate::i18n::tr("暂停番茄钟", "Pause Pomodoro"),
+                                        true,
+                                        palette,
+                                        32.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(ChromeAction::PauseFocusPomodoro);
+                                        *open = false;
+                                    }
+                                    if glass_ui::chip(
+                                        ui,
+                                        None,
+                                        crate::i18n::tr("隐藏", "Hide"),
+                                        false,
+                                        palette,
+                                        32.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(ChromeAction::HideFocusPomodoro);
+                                        *open = false;
+                                    }
+                                });
+                            } else {
+                                let cta = if timer.visible {
+                                    crate::i18n::tr("继续专注", "Resume Focus")
+                                } else {
+                                    crate::i18n::tr("开始专注", "Start Focus")
+                                };
+                                if full_width_primary_button(ui, cta, palette, 34.0).clicked() {
+                                    actions.push(ChromeAction::StartFocusPomodoro);
+                                    *open = false;
+                                }
+                            }
+                        }
+                    }
+                    FocusModeChoice::Flight => {
+                        if timer.is_active() {
+                            ui.label(
+                                RichText::new(crate::i18n::tr(
+                                    "番茄钟运行中 · 启动专注飞行将暂停番茄钟",
+                                    "Pomodoro is running · Starting pauses Pomodoro",
+                                ))
+                                .size(11.0)
+                                .color(palette.accent_warm),
+                            );
+                        }
+                        if let Some(active) = &flight.active {
+                            let rem = active.remaining_secs();
+                            let dest = if active.mystery {
+                                "???"
+                            } else {
+                                active.to_iata.as_str()
+                            };
+                            let status = if active.paused {
+                                crate::i18n::tr("已暂停", "Paused")
+                            } else {
+                                crate::i18n::tr("航行中", "In flight")
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} → {dest} · {:02}:{:02} · {status}",
+                                    active.from_iata,
+                                    rem / 60,
+                                    rem % 60
+                                ))
+                                .size(11.5)
+                                .monospace()
+                                .color(palette.text_secondary),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if glass_ui::chip(
+                                    ui,
+                                    Some(IconKind::Airplane),
+                                    crate::i18n::tr("查看航图 (G)", "View Flight (G)"),
+                                    true,
+                                    palette,
+                                    32.0,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(ChromeAction::OpenFocusFlight);
+                                    *open = false;
+                                }
+                                if glass_ui::chip(
+                                    ui,
+                                    None,
+                                    if active.paused {
+                                        crate::i18n::tr("继续", "Resume")
+                                    } else {
+                                        crate::i18n::tr("暂停", "Pause")
+                                    },
+                                    false,
+                                    palette,
+                                    32.0,
+                                )
+                                .clicked()
+                                {
+                                    actions.push(ChromeAction::ToggleFlightPause);
+                                    *open = false;
+                                }
+                            });
+                        } else if full_width_primary_button(
+                            ui,
+                            crate::i18n::tr("开启专注飞行 (G)", "Start Focus Flight (G)"),
+                            palette,
+                            34.0,
+                        )
+                        .clicked()
+                        {
+                            actions.push(ChromeAction::OpenFocusFlight);
+                            *open = false;
+                        }
+                    }
+                }
+            });
+        });
+
+    if ctx.input(|i| i.pointer.any_pressed())
+        && let Some(ptr) = ctx.pointer_interact_pos()
+        && !area.response.rect.contains(ptr)
+        && !anchor_rect.contains(ptr)
+    {
+        *open = false;
+    }
+
     actions
+}
+
+/// Compact floating glass More Tools overflow popover anchored below the More Tools button.
+#[allow(clippy::too_many_arguments)]
+pub fn show_more_tools_popover(
+    ctx: &egui::Context,
+    open: &mut bool,
+    anchor: Option<Rect>,
+    has_doc: bool,
+    toolkit_open: bool,
+    focus_ruler_open: bool,
+    is_dual_spread: bool,
+    palette: &YejianPalette,
+) -> Vec<ChromeAction> {
+    let mut actions = Vec::new();
+    if !*open {
+        return actions;
+    }
+
+    let screen = ctx.content_rect();
+    let popover_w = 240.0f32;
+    let anchor_rect = anchor.unwrap_or_else(|| {
+        Rect::from_min_size(pos2(screen.right() - 180.0, screen.top() + 8.0), vec2(32.0, 32.0))
+    });
+    let pos = pos2(
+        (anchor_rect.right() - popover_w).clamp(screen.left() + 12.0, screen.right() - popover_w - 12.0),
+        (anchor_rect.bottom() + 10.0).min(screen.bottom() - 150.0),
+    );
+
+    let toolkit_shortcut = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+
+    let area = egui::Area::new(egui::Id::unique("yejian_more_tools_popover"))
+        .fixed_pos(pos)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            floating_glass(ui, palette, 16.0, Margin::same(8), |ui| {
+                ui.set_width(popover_w - 16.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+
+                if more_tool_row(
+                    ui,
+                    IconKind::Toolkit,
+                    crate::i18n::tr("PDF 工具箱", "PDF Toolbox"),
+                    toolkit_shortcut,
+                    toolkit_open,
+                    true,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleToolkit);
+                    *open = false;
+                }
+
+                if more_tool_row(
+                    ui,
+                    IconKind::FocusRuler,
+                    crate::i18n::tr("阅读专注尺", "Reading Ruler"),
+                    "R",
+                    focus_ruler_open,
+                    has_doc,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleFocusRuler);
+                    *open = false;
+                }
+
+                if more_tool_row(
+                    ui,
+                    IconKind::DualPage,
+                    crate::i18n::tr("双页书本对开", "Two-page Spread"),
+                    "D",
+                    is_dual_spread,
+                    has_doc,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::ToggleDualSpread);
+                    *open = false;
+                }
+            });
+        });
+
+    if ctx.input(|i| i.pointer.any_pressed())
+        && let Some(ptr) = ctx.pointer_interact_pos()
+        && !area.response.rect.contains(ptr)
+        && !anchor_rect.contains(ptr)
+    {
+        *open = false;
+    }
+
+    actions
+}
+
+fn full_width_primary_button(
+    ui: &mut Ui,
+    label: &str,
+    palette: &YejianPalette,
+    height: f32,
+) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let glass = palette
+            .glass(Surface::Lens)
+            .radius(height * 0.5)
+            .tint(palette.accent)
+            .elevation(0.8)
+            .hover(if resp.hovered() { 1.0 } else { 0.0 });
+        ui.painter().add(glass.shape(ui.ctx(), rect));
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(13.0),
+            palette.accent_fg,
+        );
+        ui.painter().galley(
+            pos2(
+                rect.center().x - galley.size().x * 0.5,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            palette.accent_fg,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+    });
+    resp
+}
+
+fn more_tool_row(
+    ui: &mut Ui,
+    icon: IconKind,
+    label: &str,
+    shortcut: &str,
+    active: bool,
+    enabled: bool,
+    palette: &YejianPalette,
+) -> egui::Response {
+    let width = ui.available_width();
+    let height = 34.0;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), sense);
+    if ui.is_rect_visible(rect) {
+        if active || (enabled && resp.hovered()) {
+            let bg = palette
+                .glass(glass::Surface::Lens)
+                .radius(10.0)
+                .opacity(if active { 0.85 } else { 0.45 })
+                .elevation(if active { 0.5 } else { 0.0 });
+            ui.painter().add(bg.shape(ui.ctx(), rect));
+        }
+
+        let icon_color = if !enabled {
+            palette.text_muted.gamma_multiply(0.6)
+        } else if active {
+            palette.accent
+        } else {
+            palette.text_secondary
+        };
+        let text_color = if !enabled {
+            palette.text_muted.gamma_multiply(0.6)
+        } else if active {
+            palette.accent
+        } else {
+            palette.text_primary
+        };
+
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + 18.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        paint_icon(ui.painter(), icon_rect, icon, icon_color);
+
+        let label_galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(13.0),
+            text_color,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 34.0, rect.center().y - label_galley.size().y * 0.5),
+            label_galley,
+            text_color,
+        );
+
+        let key_galley = ui.painter().layout_no_wrap(
+            shortcut.to_string(),
+            egui::FontId::monospace(11.0),
+            palette.text_muted,
+        );
+        let key_x = rect.right() - 10.0 - key_galley.size().x;
+        ui.painter().galley(
+            pos2(key_x, rect.center().y - key_galley.size().y * 0.5),
+            key_galley,
+            palette.text_muted,
+        );
+
+        if active {
+            ui.painter()
+                .circle_filled(pos2(key_x - 10.0, rect.center().y), 3.0, palette.accent);
+        }
+    }
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label)
+    });
+    resp
 }
 
 /// Floating translucent bottom control pill (`< 01 / 10 > | - 100% + ↔` + compact mode controls).

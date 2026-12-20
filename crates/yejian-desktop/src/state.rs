@@ -47,6 +47,15 @@ pub enum AppearanceTab {
     #[default]
     PaperInks,
     Clarity,
+    Interface,
+}
+
+/// Selected mode inside the unified top-bar Focus chooser popover.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FocusModeChoice {
+    #[default]
+    Pomodoro,
+    Flight,
 }
 
 /// Active tab inside the PDF Toolbox modal (`Ctrl/Cmd+K`).
@@ -453,6 +462,23 @@ impl Default for FocusTimerState {
 }
 
 impl FocusTimerState {
+    pub fn is_active(&self) -> bool {
+        self.visible && self.running
+    }
+
+    pub fn start(&mut self) {
+        self.visible = true;
+        self.running = true;
+        self.last_tick = Some(Instant::now());
+    }
+
+    pub fn pause(&mut self) -> bool {
+        let was_active = self.is_active();
+        self.running = false;
+        self.last_tick = None;
+        was_active
+    }
+
     pub fn tick(&mut self) {
         if !self.running {
             self.last_tick = None;
