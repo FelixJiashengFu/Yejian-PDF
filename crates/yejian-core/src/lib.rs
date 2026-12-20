@@ -52,8 +52,9 @@ pub use search::{
 pub use security::{
     DEFAULT_MAX_PDF_BYTES, MAX_REMOTE_REDIRECTS, NormalizedColor, RgbColor, ValidatedRemoteUrl,
     atomic_write_file, constant_time_eq, is_private_or_reserved_ip, is_private_or_reserved_ip_str,
-    normalize_hex_color, parse_allowed_dirs, resolve_safe_local_path, timing_safe_equal_strings,
-    validate_pdf_magic_header, validate_redirect_hop, validate_remote_pdf_url,
+    normalize_hex_color, parse_allowed_dirs, resolve_safe_local_path, sanitize_pdf_link_uri,
+    timing_safe_equal_strings, validate_pdf_magic_header, validate_redirect_hop,
+    validate_remote_pdf_url,
 };
 pub use storage::{
     AnnotationStore, BookReadingStats, BookmarkEntry, DocumentAnnotations, DocumentMemory,

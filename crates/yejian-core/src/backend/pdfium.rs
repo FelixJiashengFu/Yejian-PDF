@@ -21,6 +21,7 @@ use crate::backend::{
     rotate_rgba_image,
 };
 use crate::error::{Result, YejianError};
+use crate::security::sanitize_pdf_link_uri;
 use crate::theme::PixelRect;
 
 /// Process-wide PDFium library handle guarded by a mutex so C calls remain strictly serialized
@@ -384,13 +385,11 @@ impl PdfBackendImpl for PdfiumDocument {
             let mut out = Vec::new();
 
             for link in p.links().iter() {
-                let target = if let Some(uri) = link
+                let target = if let Some(raw_uri) = link
                     .action()
                     .and_then(|a| a.as_uri_action().and_then(|u| u.uri().ok()))
-                    .map(|u| u.trim().to_string())
-                    .filter(|u| !u.is_empty())
                 {
-                    Some(LinkTarget::Uri(uri))
+                    sanitize_pdf_link_uri(&raw_uri).map(LinkTarget::Uri)
                 } else if let Some(dest_idx) = link.destination().and_then(|d| d.page_index().ok())
                 {
                     Some(LinkTarget::InternalPage((dest_idx as u32) + 1))
