@@ -1104,6 +1104,199 @@ async fn live_http_streamable_sse_and_auth_test() {
     running.shutdown().await;
 }
 
+#[tokio::test]
+async fn live_http_and_sse_session_limits_enforced() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.port = 0;
+    cfg.http_mode = HttpSessionMode::Auto;
+    cfg.max_sessions = 2;
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    let init_body = |id: i64| {
+        serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "limit-test", "version": "1.0" }
+            }
+        }))
+        .unwrap()
+    };
+
+    // 1. Streamable HTTP: first 2 initialize requests succeed, 3rd returns 503 JSON-RPC error
+    let mut sids = Vec::new();
+    for id in 1..=2 {
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(init_body(id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let sid = resp
+            .headers()
+            .get("mcp-session-id")
+            .expect("Mcp-Session-Id header")
+            .to_str()
+            .unwrap()
+            .to_string();
+        sids.push(sid);
+    }
+
+    let overflow_resp = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(init_body(3))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overflow_resp.status(), 503);
+    let overflow_json: Value =
+        serde_json::from_slice(&overflow_resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(overflow_json["jsonrpc"], json!("2.0"));
+    assert_eq!(overflow_json["id"], json!(3));
+    assert_eq!(overflow_json["error"]["code"], json!(-32000));
+
+    let health: Value = serde_json::from_slice(
+        &client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(health["activeSessions"]["streamable"], json!(2));
+
+    // Delete one session -> next initialize succeeds again
+    let del = client
+        .delete(format!("{base}/mcp"))
+        .header("Mcp-Session-Id", &sids[0])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del.status(), 200);
+
+    let recovered = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(init_body(4))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(recovered.status(), 200);
+
+    // 2. Legacy SSE: first 2 GET /sse connections succeed, 3rd returns 503
+    let sse1 = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse1.status(), 200);
+    let mut sse1_stream = sse1.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_secs(5), sse1_stream.next())
+        .await
+        .expect("sse1 endpoint event");
+
+    let sse2 = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse2.status(), 200);
+    let mut sse2_stream = sse2.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_secs(5), sse2_stream.next())
+        .await
+        .expect("sse2 endpoint event");
+
+    let sse_overflow = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse_overflow.status(), 503);
+
+    // Drop one SSE stream -> once server detects disconnect and cleans up, a new GET /sse succeeds
+    drop(sse1_stream);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let health: Value = serde_json::from_slice(
+                &client
+                    .get(format!("{base}/health"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .bytes()
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            if health["activeSessions"]["sse"].as_u64() == Some(1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("SSE session count should drop after client disconnect");
+
+    let sse3 = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse3.status(), 200);
+
+    drop(sse2_stream);
+    drop(sse3);
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn stateless_http_mode_unaffected_by_session_cap() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.port = 0;
+    cfg.http_mode = HttpSessionMode::Stateless;
+    cfg.max_sessions = 1;
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    for id in 1..=3 {
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(
+                serde_json::to_vec(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": { "name": "stateless-test", "version": "1.0" }
+                    }
+                }))
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(resp.headers().get("mcp-session-id").is_none());
+    }
+
+    running.shutdown().await;
+}
+
 // =============================================================================
 // 5. Security Guardrails (YEJIAN_ALLOWED_DIRS, SSRF, %PDF- magic header)
 // =============================================================================

@@ -4,6 +4,13 @@ use std::path::{Path, PathBuf};
 
 use yejian_core::{DEFAULT_MAX_PDF_BYTES, default_data_dir, parse_allowed_dirs};
 
+/// Default maximum number of active sessions per HTTP/SSE session table.
+pub const DEFAULT_MAX_SESSIONS: usize = 1024;
+/// Minimum allowed value for `ServerConfig.max_sessions`.
+pub const MIN_MAX_SESSIONS: usize = 1;
+/// Maximum allowed value for `ServerConfig.max_sessions`.
+pub const MAX_MAX_SESSIONS: usize = 65_536;
+
 /// Active MCP transport mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransportMode {
@@ -76,6 +83,7 @@ pub struct ServerConfig {
     pub allow_private_urls: bool,
     pub data_dir: PathBuf,
     pub max_pdf_bytes: usize,
+    pub max_sessions: usize,
     pub app_html_path: Option<PathBuf>,
     pub repo_root: Option<PathBuf>,
 }
@@ -141,6 +149,8 @@ impl ServerConfig {
             .map(|n| n.max(1024 * 1024))
             .unwrap_or(DEFAULT_MAX_PDF_BYTES);
 
+        let max_sessions = parse_max_sessions(std::env::var("YEJIAN_MCP_MAX_SESSIONS").ok().as_deref());
+
         let app_html_path = std::env::var("YEJIAN_APP_HTML")
             .ok()
             .map(|s| s.trim().to_string())
@@ -162,6 +172,7 @@ impl ServerConfig {
             allow_private_urls,
             data_dir,
             max_pdf_bytes,
+            max_sessions,
             app_html_path,
             repo_root,
         }
@@ -182,10 +193,17 @@ impl ServerConfig {
             allow_private_urls: false,
             data_dir,
             max_pdf_bytes: DEFAULT_MAX_PDF_BYTES,
+            max_sessions: DEFAULT_MAX_SESSIONS,
             app_html_path: None,
             repo_root: detect_repo_root(),
         }
     }
+}
+
+pub(crate) fn parse_max_sessions(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(MIN_MAX_SESSIONS, MAX_MAX_SESSIONS))
+        .unwrap_or(DEFAULT_MAX_SESSIONS)
 }
 
 fn parse_env_bool(key: &str, default: bool) -> bool {
@@ -224,4 +242,20 @@ pub fn detect_repo_root() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_max_sessions_defaults_and_clamps() {
+        assert_eq!(parse_max_sessions(None), DEFAULT_MAX_SESSIONS);
+        assert_eq!(parse_max_sessions(Some("")), DEFAULT_MAX_SESSIONS);
+        assert_eq!(parse_max_sessions(Some("not-a-number")), DEFAULT_MAX_SESSIONS);
+        assert_eq!(parse_max_sessions(Some("-5")), DEFAULT_MAX_SESSIONS);
+        assert_eq!(parse_max_sessions(Some("0")), MIN_MAX_SESSIONS);
+        assert_eq!(parse_max_sessions(Some(" 256 ")), 256);
+        assert_eq!(parse_max_sessions(Some("999999")), MAX_MAX_SESSIONS);
+    }
 }
