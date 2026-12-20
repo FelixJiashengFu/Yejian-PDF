@@ -27,26 +27,26 @@ pub async fn call_tool(
     let outcome: anyhow::Result<Value> = match name {
         // 9 Core v1.1.0 tools
         "yejian_list_themes" => core_tools::tool_list_themes(args),
-        "yejian_get_product_info" => core_tools::tool_get_product_info(server, args),
+        "yejian_get_product_info" => core_tools::tool_get_product_info(server, args).await,
         "yejian_pdf_info" => core_tools::tool_pdf_info(server, args).await,
         "yejian_read_pages" => core_tools::tool_read_pages(server, args).await,
         "yejian_search_pdf" => core_tools::tool_search_pdf(server, args).await,
         "yejian_render_page" => core_tools::tool_render_page(server, args).await,
         "yejian_render_thumbnails" => core_tools::tool_render_thumbnails(server, args).await,
-        "yejian_reading_memory" => core_tools::tool_reading_memory(server, args),
+        "yejian_reading_memory" => core_tools::tool_reading_memory(server, args).await,
         "yejian_export_reader_html" => core_tools::tool_export_reader_html(server, args).await,
 
         // 4 NEW Model-Visible Power tools
         "yejian_get_outline" => core_tools::tool_get_outline(server, args).await,
-        "yejian_bookmarks_notes" => core_tools::tool_bookmarks_notes(server, args),
+        "yejian_bookmarks_notes" => core_tools::tool_bookmarks_notes(server, args).await,
         "yejian_pdf_toolkit" => core_tools::tool_pdf_toolkit(server, args).await,
-        "yejian_reading_stats" => core_tools::tool_reading_stats(server, args),
+        "yejian_reading_stats" => core_tools::tool_reading_stats(server, args).await,
 
         // 1 Model-Visible MCP App Entrypoint tool
-        "yejian_open_reader" => app_tools::tool_open_reader(server, args),
+        "yejian_open_reader" => app_tools::tool_open_reader(server, args).await,
 
         // 9 App-Only tools (+ transparent wire-protocol aliases from reader.html)
-        "yejian_app_bootstrap" => app_tools::tool_app_bootstrap(server),
+        "yejian_app_bootstrap" => app_tools::tool_app_bootstrap(server).await,
         "yejian_app_open_pdf" | "yejian_app_open_document" => {
             app_tools::tool_app_open_pdf(server, args).await
         }
@@ -56,10 +56,10 @@ pub async fn call_tool(
         }
         "yejian_app_search" => app_tools::tool_app_search(server, args).await,
         "yejian_app_save_state" | "yejian_app_save_memory" => {
-            app_tools::tool_app_save_state(server, args)
+            app_tools::tool_app_save_state(server, args).await
         }
         "yejian_app_get_outline" => app_tools::tool_app_get_outline(server, args).await,
-        "yejian_app_bookmarks_notes" => app_tools::tool_app_bookmarks_notes(server, args),
+        "yejian_app_bookmarks_notes" => app_tools::tool_app_bookmarks_notes(server, args).await,
         "yejian_app_read_pages" => app_tools::tool_app_read_pages(server, args).await,
 
         other => {

@@ -448,6 +448,7 @@ pub(crate) trait PdfBackendImpl: Send + Sync {
     fn outline(&self) -> Result<Vec<OutlineNode>>;
     fn page_links(&self, page: u32) -> Result<Vec<PageLink>>;
     fn extract_page_text(&self, page: u32) -> Result<PageTextData>;
+    fn extract_plain_text(&self, page: u32) -> Result<String>;
     fn image_object_boxes(
         &self,
         page: u32,
@@ -628,7 +629,8 @@ impl YejianDocument {
     }
 
     pub fn extract_plain_text(&self, page: u32) -> Result<String> {
-        Ok(self.extract_page_text(page)?.text)
+        self.validate_page(page)?;
+        self.inner.extract_plain_text(page)
     }
 
     pub fn image_object_boxes(
@@ -684,6 +686,22 @@ impl YejianDocument {
             });
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_backend_for_test(
+        file_name: impl Into<String>,
+        file_size_bytes: u64,
+        inner: Arc<dyn PdfBackendImpl>,
+    ) -> Self {
+        let file_name = file_name.into();
+        let doc_key = make_doc_key(&file_name, file_size_bytes);
+        Self {
+            file_name,
+            file_size_bytes,
+            doc_key,
+            inner,
+        }
     }
 }
 

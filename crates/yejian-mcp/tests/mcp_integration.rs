@@ -13,18 +13,21 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use futures::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 
 use yejian_mcp::assets::EMBEDDED_SAMPLE_PDF;
 use yejian_mcp::config::{HttpSessionMode, ServerConfig};
 use yejian_mcp::doctor::run_doctor_checks;
+use yejian_mcp::pdf_loader::{CacheStats, OpenDocCache};
 use yejian_mcp::print_config::{ALL_PLATFORMS, build_config_snippet};
 use yejian_mcp::protocol::McpServer;
 use yejian_mcp::toolkit_cli::{ToolkitCommand, run_toolkit_command};
@@ -1104,6 +1107,199 @@ async fn live_http_streamable_sse_and_auth_test() {
     running.shutdown().await;
 }
 
+#[tokio::test]
+async fn live_http_and_sse_session_limits_enforced() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.port = 0;
+    cfg.http_mode = HttpSessionMode::Auto;
+    cfg.max_sessions = 2;
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    let init_body = |id: i64| {
+        serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "limit-test", "version": "1.0" }
+            }
+        }))
+        .unwrap()
+    };
+
+    // 1. Streamable HTTP: first 2 initialize requests succeed, 3rd returns 503 JSON-RPC error
+    let mut sids = Vec::new();
+    for id in 1..=2 {
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(init_body(id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let sid = resp
+            .headers()
+            .get("mcp-session-id")
+            .expect("Mcp-Session-Id header")
+            .to_str()
+            .unwrap()
+            .to_string();
+        sids.push(sid);
+    }
+
+    let overflow_resp = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(init_body(3))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overflow_resp.status(), 503);
+    let overflow_json: Value =
+        serde_json::from_slice(&overflow_resp.bytes().await.unwrap()).unwrap();
+    assert_eq!(overflow_json["jsonrpc"], json!("2.0"));
+    assert_eq!(overflow_json["id"], json!(3));
+    assert_eq!(overflow_json["error"]["code"], json!(-32000));
+
+    let health: Value = serde_json::from_slice(
+        &client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(health["activeSessions"]["streamable"], json!(2));
+
+    // Delete one session -> next initialize succeeds again
+    let del = client
+        .delete(format!("{base}/mcp"))
+        .header("Mcp-Session-Id", &sids[0])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del.status(), 200);
+
+    let recovered = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(init_body(4))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(recovered.status(), 200);
+
+    // 2. Legacy SSE: first 2 GET /sse connections succeed, 3rd returns 503
+    let sse1 = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse1.status(), 200);
+    let mut sse1_stream = sse1.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_secs(5), sse1_stream.next())
+        .await
+        .expect("sse1 endpoint event");
+
+    let sse2 = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse2.status(), 200);
+    let mut sse2_stream = sse2.bytes_stream();
+    let _ = tokio::time::timeout(Duration::from_secs(5), sse2_stream.next())
+        .await
+        .expect("sse2 endpoint event");
+
+    let sse_overflow = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse_overflow.status(), 503);
+
+    // Drop one SSE stream -> once server detects disconnect and cleans up, a new GET /sse succeeds
+    drop(sse1_stream);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let health: Value = serde_json::from_slice(
+                &client
+                    .get(format!("{base}/health"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .bytes()
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            if health["activeSessions"]["sse"].as_u64() == Some(1) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("SSE session count should drop after client disconnect");
+
+    let sse3 = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(sse3.status(), 200);
+
+    drop(sse2_stream);
+    drop(sse3);
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn stateless_http_mode_unaffected_by_session_cap() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.port = 0;
+    cfg.http_mode = HttpSessionMode::Stateless;
+    cfg.max_sessions = 1;
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    for id in 1..=3 {
+        let resp = client
+            .post(format!("{base}/mcp"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .body(
+                serde_json::to_vec(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": { "name": "stateless-test", "version": "1.0" }
+                    }
+                }))
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert!(resp.headers().get("mcp-session-id").is_none());
+    }
+
+    running.shutdown().await;
+}
+
 // =============================================================================
 // 5. Security Guardrails (YEJIAN_ALLOWED_DIRS, SSRF, %PDF- magic header)
 // =============================================================================
@@ -1151,11 +1347,17 @@ async fn security_guardrails_test() {
     .await;
     assert_eq!(invalid_hdr["result"]["isError"], json!(true));
 
-    // SSRF localhost & cloud metadata blocked
+    // SSRF localhost, cloud metadata, and transition/reserved IPv6 blocked
     for blocked_url in [
         "http://127.0.0.1:9999/secret.pdf",
         "http://169.254.169.254/latest/meta-data/",
         "file:///etc/passwd",
+        "http://[64:ff9b::7f00:1]:1/canary.pdf",
+        "http://[64:ff9b:1::1]:1/canary.pdf",
+        "http://[fec0::1]:1/canary.pdf",
+        "http://[2002:7f00:0001::]:1/canary.pdf",
+        "http://[2001::1]:1/canary.pdf",
+        "http://[2001:db8::1]:1/canary.pdf",
     ] {
         let ssrf = rpc_call(
             &server,
@@ -1172,7 +1374,90 @@ async fn security_guardrails_test() {
             json!(true),
             "URL {blocked_url} must be blocked"
         );
+        if blocked_url.contains('[') {
+            let text = ssrf["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                text.contains("Blocked private/reserved IP"),
+                "URL {blocked_url} expected 'Blocked private/reserved IP', got: {text}"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn ssrf_ignores_http_proxy_when_private_urls_disallowed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    let tmp = TempDir::new().unwrap();
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let proxy_hits_clone = Arc::clone(&proxy_hits);
+
+    let proxy_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = proxy_listener.accept().await {
+            proxy_hits_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n%PDF-1.7\n%%EOF\n")
+                .await;
+        }
+    });
+
+    let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+    let bin_path = env!("CARGO_BIN_EXE_yejian-pdf-mcp");
+    let mut child = Command::new(bin_path)
+        .args(["--stdio", "--data-dir"])
+        .arg(tmp.path())
+        .env("YEJIAN_ALLOW_REMOTE_URL", "true")
+        .env("YEJIAN_ALLOW_PRIVATE_URLS", "false")
+        .env("HTTP_PROXY", &proxy_url)
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn yejian-pdf-mcp binary");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout).lines();
+
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "yejian_pdf_info",
+            "arguments": { "pdf_url": "http://93.184.216.34:1/canary.pdf" }
+        }
+    });
+    stdin
+        .write_all(format!("{call_req}\n").as_bytes())
+        .await
+        .unwrap();
+    stdin.flush().await.unwrap();
+
+    // Wait briefly for either a direct-connect error response or timeout; if HTTP_PROXY
+    // were honored, the local proxy listener would be hit almost instantaneously.
+    if let Ok(Ok(Some(line))) =
+        tokio::time::timeout(Duration::from_secs(3), reader.next_line()).await
+    {
+        let resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(resp["result"]["isError"], json!(true));
+    }
+
+    let _ = child.kill().await;
+    proxy_task.abort();
+
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "Local HTTP_PROXY listener must NOT receive requests when allow_private_urls=false"
+    );
 }
 
 // =============================================================================
@@ -1242,6 +1527,1248 @@ fn cli_doctor_print_config_and_toolkit_test() {
     let render_json: Value = serde_json::from_str(&render_out).unwrap();
     assert!(Path::new(&rendered_png).is_file());
     assert!(render_json["width"].as_u64().unwrap() > 1100);
+}
+
+// =============================================================================
+// 7. Non-Loopback HTTP Hardening, Allowlist Enforcement & Dockerfile Defaults
+// =============================================================================
+#[tokio::test]
+async fn non_loopback_http_startup_refusal_subprocess_test() {
+    let tmp = TempDir::new().unwrap();
+    let bin_path = env!("CARGO_BIN_EXE_yejian-pdf-mcp");
+
+    // 1. Unauthenticated 0.0.0.0 without YEJIAN_MCP_API_KEY must exit non-zero before listening
+    let out_no_key = Command::new(bin_path)
+        .env_remove("YEJIAN_MCP_API_KEY")
+        .env_remove("YEJIAN_ALLOWED_DIRS")
+        .env_remove("YEJIAN_MCP_ALLOWED_ORIGINS")
+        .env_remove("YEJIAN_ALLOW_UNAUTHENTICATED_NON_LOOPBACK")
+        .env_remove("YEJIAN_ALLOW_UNRESTRICTED_NON_LOOPBACK_DIRS")
+        .args([
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--data-dir",
+        ])
+        .arg(tmp.path())
+        .output()
+        .await
+        .expect("run yejian-pdf-mcp without API key");
+
+    assert!(
+        !out_no_key.status.success(),
+        "Expected non-zero exit when starting HTTP on 0.0.0.0 without YEJIAN_MCP_API_KEY"
+    );
+    let stderr_no_key = String::from_utf8_lossy(&out_no_key.stderr);
+    assert!(
+        stderr_no_key.contains("YEJIAN_MCP_API_KEY"),
+        "Expected actionable error mentioning YEJIAN_MCP_API_KEY, got: {stderr_no_key}"
+    );
+
+    // 2. Authenticated 0.0.0.0 without YEJIAN_ALLOWED_DIRS must exit non-zero and not leak secret
+    let secret = "yejian-super-secret-do-not-print";
+    let out_no_dirs = Command::new(bin_path)
+        .env_remove("YEJIAN_MCP_API_KEY")
+        .env_remove("YEJIAN_ALLOWED_DIRS")
+        .env_remove("YEJIAN_MCP_ALLOWED_ORIGINS")
+        .env_remove("YEJIAN_ALLOW_UNAUTHENTICATED_NON_LOOPBACK")
+        .env_remove("YEJIAN_ALLOW_UNRESTRICTED_NON_LOOPBACK_DIRS")
+        .args([
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--api-key",
+            secret,
+            "--data-dir",
+        ])
+        .arg(tmp.path())
+        .output()
+        .await
+        .expect("run yejian-pdf-mcp without YEJIAN_ALLOWED_DIRS");
+
+    assert!(
+        !out_no_dirs.status.success(),
+        "Expected non-zero exit when starting HTTP on 0.0.0.0 without YEJIAN_ALLOWED_DIRS"
+    );
+    let stderr_no_dirs = String::from_utf8_lossy(&out_no_dirs.stderr);
+    assert!(
+        stderr_no_dirs.contains("YEJIAN_ALLOWED_DIRS"),
+        "Expected actionable error mentioning YEJIAN_ALLOWED_DIRS, got: {stderr_no_dirs}"
+    );
+    assert!(
+        !stderr_no_dirs.contains(secret),
+        "Startup error must never print secret values"
+    );
+}
+
+#[tokio::test]
+async fn non_loopback_http_auth_and_allowlist_enforcement_test() {
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    // Direct start_http_server must fail closed on 0.0.0.0 without key or allowed_dirs
+    let mut missing_key_cfg = ServerConfig::for_testing(tmp.path().join("data1"));
+    missing_key_cfg.host = "0.0.0.0".to_string();
+    let err = start_http_server(Arc::new(McpServer::new(missing_key_cfg)))
+        .await
+        .err()
+        .expect("start_http_server must reject unauthenticated 0.0.0.0");
+    assert!(err.to_string().contains("YEJIAN_MCP_API_KEY"));
+
+    let mut missing_dirs_cfg = ServerConfig::for_testing(tmp.path().join("data2"));
+    missing_dirs_cfg.host = "0.0.0.0".to_string();
+    missing_dirs_cfg.api_key = Some("valid-key".to_string());
+    let err = start_http_server(Arc::new(McpServer::new(missing_dirs_cfg)))
+        .await
+        .err()
+        .expect("start_http_server must reject 0.0.0.0 without allowed_dirs");
+    assert!(err.to_string().contains("YEJIAN_ALLOWED_DIRS"));
+
+    // Start properly hardened 0.0.0.0 server with both API key and allowed_dirs
+    let mut hardened_cfg = ServerConfig::for_testing(tmp.path().join("data3"));
+    hardened_cfg.host = "0.0.0.0".to_string();
+    hardened_cfg.port = 0;
+    hardened_cfg.api_key = Some("hardened-secret".to_string());
+    hardened_cfg.allowed_dirs = vec![allowed.clone()];
+
+    let running = start_http_server(Arc::new(McpServer::new(hardened_cfg)))
+        .await
+        .expect("hardened 0.0.0.0 server should start");
+    let base = running.url.clone();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    let canary_outside = outside.join("canary.md");
+    let canary_inside = allowed.join("allowed-export.md");
+
+    let export_outside_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "yejian_bookmarks_notes",
+            "arguments": {
+                "action": "export_markdown",
+                "doc_key": "security-canary",
+                "output_path": canary_outside.to_str().unwrap()
+            }
+        }
+    });
+
+    // 1. Unauthenticated POST /mcp is rejected with 401 and does not write canary
+    let unauth_mcp = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_vec(&export_outside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_mcp.status(), 401);
+    assert!(!canary_outside.exists());
+
+    // 2. Unauthenticated GET /sse is rejected with 401
+    let unauth_sse = client.get(format!("{base}/sse")).send().await.unwrap();
+    assert_eq!(unauth_sse.status(), 401);
+
+    // 3. Authenticated POST /mcp targeting outside allowed_dirs is denied and does not write canary
+    let auth_outside = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer hardened-secret")
+        .body(serde_json::to_vec(&export_outside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_outside.status(), 200);
+    let auth_outside_json: Value =
+        serde_json::from_slice(&auth_outside.bytes().await.unwrap()).unwrap();
+    assert_eq!(auth_outside_json["result"]["isError"], json!(true));
+    assert!(!canary_outside.exists());
+
+    // 4. Authenticated POST /mcp targeting inside allowed_dirs succeeds
+    let export_inside_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "yejian_bookmarks_notes",
+            "arguments": {
+                "action": "export_markdown",
+                "doc_key": "security-canary",
+                "output_path": canary_inside.to_str().unwrap()
+            }
+        }
+    });
+    let auth_inside = client
+        .post(format!("{base}/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer hardened-secret")
+        .body(serde_json::to_vec(&export_inside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_inside.status(), 200);
+    let auth_inside_json: Value =
+        serde_json::from_slice(&auth_inside.bytes().await.unwrap()).unwrap();
+    assert_ne!(auth_inside_json["result"]["isError"], json!(true));
+    assert!(canary_inside.is_file());
+
+    // 5. Authenticated GET /sse + POST /messages also enforces allowlist
+    let sse_resp = client
+        .get(format!("{base}/sse?api_key=hardened-secret"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), 200);
+
+    let mut stream = sse_resp.bytes_stream();
+    let mut sse_buf = String::new();
+    let endpoint_path = loop {
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE endpoint timeout")
+            .expect("SSE stream ended")
+            .expect("SSE chunk ok");
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+        if let Some(pos) = sse_buf.find("\n\n") {
+            let block = sse_buf[..pos].to_string();
+            sse_buf = sse_buf[pos + 2..].to_string();
+            let mut ev_name = "";
+            let mut ev_data = "";
+            for line in block.lines() {
+                if let Some(v) = line.strip_prefix("event:") {
+                    ev_name = v.trim();
+                } else if let Some(v) = line.strip_prefix("data:") {
+                    ev_data = v.trim();
+                }
+            }
+            if ev_name == "endpoint" && !ev_data.is_empty() {
+                break ev_data.to_string();
+            }
+        }
+    };
+
+    let post_msg = client
+        .post(format!("{base}{endpoint_path}"))
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_vec(&export_outside_body).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(post_msg.status(), 202);
+
+    let sse_reply = loop {
+        if let Some(pos) = sse_buf.find("\n\n") {
+            let block = sse_buf[..pos].to_string();
+            sse_buf = sse_buf[pos + 2..].to_string();
+            let mut ev_name = "";
+            let mut ev_data = "";
+            for line in block.lines() {
+                if let Some(v) = line.strip_prefix("event:") {
+                    ev_name = v.trim();
+                } else if let Some(v) = line.strip_prefix("data:") {
+                    ev_data = v.trim();
+                }
+            }
+            if ev_name == "message" && !ev_data.is_empty() {
+                break ev_data.to_string();
+            }
+        }
+        let chunk = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("SSE message timeout")
+            .expect("SSE stream ended before message")
+            .expect("SSE chunk ok");
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+    };
+    let sse_json: Value = serde_json::from_str(&sse_reply).unwrap();
+    assert_eq!(sse_json["result"]["isError"], json!(true));
+    assert!(!canary_outside.exists());
+
+    drop(stream);
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn loopback_http_startup_compatibility_test() {
+    let tmp = TempDir::new().unwrap();
+    for host in ["127.0.0.1", "localhost"] {
+        let mut cfg = ServerConfig::for_testing(tmp.path().join(host));
+        cfg.host = host.to_string();
+        cfg.port = 0;
+        // api_key is None and allowed_dirs is empty
+        let running = start_http_server(Arc::new(McpServer::new(cfg)))
+            .await
+            .unwrap_or_else(|e| panic!("Loopback host {host} should start cleanly: {e}"));
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("http client");
+        let health = client
+            .get(format!("{}/health", running.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), 200);
+        running.shutdown().await;
+    }
+}
+
+#[test]
+fn dockerfile_hardens_allowed_dirs_and_pdfium_lib_ownership() {
+    let dockerfile_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("mcp/Dockerfile");
+    let content = fs::read_to_string(&dockerfile_path)
+        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", dockerfile_path.display()));
+
+    assert!(
+        content.contains("YEJIAN_ALLOWED_DIRS=/data/pdfs"),
+        "mcp/Dockerfile must set YEJIAN_ALLOWED_DIRS=/data/pdfs by default"
+    );
+    assert!(
+        !content.contains("chown -R yejian:yejian /data /app /usr/local/lib/yejian"),
+        "mcp/Dockerfile must not chown /usr/local/lib/yejian to yejian:yejian"
+    );
+    assert!(
+        content.contains("chown root:root /usr/local/lib/yejian"),
+        "mcp/Dockerfile must keep /usr/local/lib/yejian owned by root:root"
+    );
+    assert!(
+        content.contains("chmod 0755 /usr/local/lib/yejian"),
+        "mcp/Dockerfile must set mode 0755 on /usr/local/lib/yejian"
+    );
+    assert!(
+        content.contains("chmod 0644 /usr/local/lib/yejian/libpdfium.so"),
+        "mcp/Dockerfile must set mode 0644 on libpdfium.so"
+    );
+}
+
+#[tokio::test]
+async fn mcp_enforces_page_range_and_split_limits() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    let server = McpServer::new(cfg);
+
+    // Oversized visited_pages in yejian_reading_stats must be rejected (not expanded or silently ignored)
+    let resp = rpc_call(
+        &server,
+        1,
+        "tools/call",
+        json!({
+            "name": "yejian_reading_stats",
+            "arguments": {
+                "action": "record_session",
+                "doc_key": "dos-check",
+                "total_pages": 100000,
+                "visited_pages": "1-100000"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(resp["result"]["isError"], json!(true));
+    let err_text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(
+        err_text.contains("visited_pages") || err_text.contains("maximum allowed"),
+        "Expected clear validation error for oversized visited_pages, got: {err_text}"
+    );
+    assert!(
+        server.stats_store.get_book_stats("dos-check").is_none(),
+        "Rejected record_session must not persist book stats"
+    );
+
+    // Valid visited_pages within the per-session limit still succeeds
+    let ok_res = call_tool_ok(
+        &server,
+        "yejian_reading_stats",
+        json!({
+            "action": "record_session",
+            "doc_key": "valid-book",
+            "total_pages": 20,
+            "start_page": 1,
+            "end_page": 5,
+            "visited_pages": "1-3,5,10-8"
+        }),
+    )
+    .await;
+    let ok_json: Value =
+        serde_json::from_str(ok_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ok_json["recorded"], json!(true));
+    assert_eq!(ok_json["session"]["pagesRead"], json!(7));
+
+    // Excessive semicolon-separated split ranges in yejian_pdf_toolkit must be rejected
+    let sample_path = tmp.path().join("sample.pdf");
+    fs::write(&sample_path, EMBEDDED_SAMPLE_PDF).unwrap();
+    let split_dir = tmp.path().join("split-out");
+    let too_many_ranges = std::iter::repeat_n("1", yejian_core::MAX_SPLIT_RANGES + 1)
+        .collect::<Vec<_>>()
+        .join(";");
+    let split_resp = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "split",
+                "file_path": sample_path.to_str().unwrap(),
+                "output_dir": split_dir.to_str().unwrap(),
+                "split_mode": "ranges",
+                "pages": too_many_ranges
+            }
+        }),
+    )
+    .await;
+    assert_eq!(split_resp["result"]["isError"], json!(true));
+    let split_err = split_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        split_err.contains("maximum allowed"),
+        "Expected clear validation error for excessive split ranges, got: {split_err}"
+    );
+}
+
+// =============================================================================
+// 8. Transparent Source-Keyed Caching Regression Suite
+// =============================================================================
+#[tokio::test]
+async fn core_tools_five_step_sequence_and_batch_cache_reuse() {
+    let tmp = TempDir::new().unwrap();
+    let pdf_path = tmp.path().join("workflow.pdf");
+    fs::write(&pdf_path, EMBEDDED_SAMPLE_PDF).unwrap();
+    let path_str = pdf_path.to_str().unwrap();
+
+    // 1) Sequential 5-tool workflow on the same local PDF -> 1 miss, 4 hits
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data-seq")));
+    call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    call_tool_ok(
+        &server,
+        "yejian_get_outline",
+        json!({ "file_path": path_str }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_search_pdf",
+        json!({ "file_path": path_str, "query": "Yejian" }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 2 }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_render_page",
+        json!({ "file_path": path_str, "page": 1, "dpr": 1.0 }),
+    )
+    .await;
+
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 4, misses: 1 },
+        "5-tool sequence on the same PDF must record 1 cache miss and 4 cache hits"
+    );
+
+    // 2) Remaining 2 core PDF tools (all 7 core PDF handlers wired) -> 2 more hits (1 miss, 6 hits total)
+    call_tool_ok(
+        &server,
+        "yejian_render_thumbnails",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 2, "dpr": 1.0 }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_export_reader_html",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 1, "dpr": 1.0 }),
+    )
+    .await;
+
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 6, misses: 1 },
+        "All 7 core PDF handlers must reuse OpenDocCache (1 miss, 6 hits)"
+    );
+    assert_eq!(server.open_doc_cache.len().await, 1);
+
+    // 3) 5-item JSON-RPC batch on the same PDF -> 1 miss, 4 hits
+    let batch_server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data-batch")));
+    let batch_payload = json!([
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "yejian_pdf_info", "arguments": { "file_path": path_str } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "yejian_get_outline", "arguments": { "file_path": path_str } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "yejian_search_pdf", "arguments": { "file_path": path_str, "query": "Yejian" } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "yejian_read_pages", "arguments": { "file_path": path_str, "start_page": 1, "end_page": 2 } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "yejian_render_page", "arguments": { "file_path": path_str, "page": 1, "dpr": 1.0 } }
+        }
+    ]);
+    let batch_resp = batch_server
+        .handle_jsonrpc_value(batch_payload)
+        .await
+        .expect("batch response");
+    let items = batch_resp.as_array().expect("batch array response");
+    assert_eq!(items.len(), 5);
+    for item in items {
+        assert!(item.get("error").is_none(), "batch item error: {item}");
+        assert_ne!(
+            item["result"].get("isError").and_then(Value::as_bool),
+            Some(true),
+            "batch item isError=true: {item}"
+        );
+    }
+    assert_eq!(
+        batch_server.open_doc_cache.stats(),
+        CacheStats { hits: 4, misses: 1 },
+        "5-item JSON-RPC batch on the same PDF must record 1 cache miss and 4 cache hits"
+    );
+
+    // 4) Embedded sample PDF also reuses cache across core tools
+    let sample_server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data-sample")));
+    call_tool_ok(
+        &sample_server,
+        "yejian_pdf_info",
+        json!({ "use_sample": true }),
+    )
+    .await;
+    call_tool_ok(
+        &sample_server,
+        "yejian_get_outline",
+        json!({ "use_sample": true }),
+    )
+    .await;
+    call_tool_ok(
+        &sample_server,
+        "yejian_read_pages",
+        json!({ "use_sample": true, "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    assert_eq!(
+        sample_server.open_doc_cache.stats(),
+        CacheStats { hits: 2, misses: 1 }
+    );
+}
+
+#[tokio::test]
+async fn local_file_modification_invalidates_source_cache() {
+    let tmp = TempDir::new().unwrap();
+    let pdf_path = tmp.path().join("mutable.pdf");
+    let single_page_path = tmp.path().join("one-page.pdf");
+    fs::write(&pdf_path, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data")));
+    let path_str = pdf_path.to_str().unwrap();
+
+    // First load -> 3 pages (miss)
+    let info1 = call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    let info1_json: Value =
+        serde_json::from_str(info1["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info1_json["pageCount"], json!(3));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 1 }
+    );
+
+    // Second load without modification -> cache hit
+    let info2 = call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    let info2_json: Value =
+        serde_json::from_str(info2["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info2_json["pageCount"], json!(3));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 1 }
+    );
+
+    // Modify mtime only (same size) -> must invalidate cache and miss
+    {
+        let f = fs::OpenOptions::new().write(true).open(&pdf_path).unwrap();
+        f.set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+    }
+    let _info_mtime =
+        call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 2 },
+        "Changing mtime must invalidate cached entry"
+    );
+
+    // Replace file on disk with a 1-page PDF extracted by yejian_pdf_toolkit -> must reload with 1 page
+    call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({
+            "action": "extract",
+            "file_path": path_str,
+            "output_path": single_page_path.to_str().unwrap(),
+            "pages": "1"
+        }),
+    )
+    .await;
+    let one_page_bytes = fs::read(&single_page_path).unwrap();
+    fs::write(&pdf_path, &one_page_bytes).unwrap();
+
+    let info3 = call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    let info3_json: Value =
+        serde_json::from_str(info3["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info3_json["pageCount"], json!(1));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 3 },
+        "Replacing file on disk must invalidate cached entry and reflect updated page count"
+    );
+}
+
+#[tokio::test]
+async fn encrypted_pdf_cache_key_isolates_passwords() {
+    let tmp = TempDir::new().unwrap();
+    let enc_path = tmp.path().join("encrypted.pdf");
+
+    let mut doc = lopdf::Document::load_mem(EMBEDDED_SAMPLE_PDF).unwrap();
+    if !doc.trailer.has(b"ID") {
+        let id_bytes = b"0123456789abcdef".to_vec();
+        doc.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::String(id_bytes.clone(), lopdf::StringFormat::Hexadecimal),
+                lopdf::Object::String(id_bytes, lopdf::StringFormat::Hexadecimal),
+            ]),
+        );
+    }
+    let state =
+        lopdf::encryption::EncryptionState::try_from(lopdf::encryption::EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner-password",
+            user_password: "yejian-user-pass",
+            key_length: 128,
+            permissions: lopdf::encryption::Permissions::PRINTABLE,
+        })
+        .unwrap();
+    doc.encrypt(&state).unwrap();
+    doc.save(&enc_path).unwrap();
+
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data")));
+    let path_str = enc_path.to_str().unwrap();
+
+    // 1. Open with valid password -> miss, populates cache
+    let ok1 = call_tool_ok(
+        &server,
+        "yejian_pdf_info",
+        json!({ "file_path": path_str, "password": "yejian-user-pass" }),
+    )
+    .await;
+    let ok1_json: Value =
+        serde_json::from_str(ok1["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ok1_json["pageCount"], json!(3));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 1 }
+    );
+
+    // 2. Omit password -> must miss cache and fail with password error
+    let no_pwd = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "file_path": path_str }
+        }),
+    )
+    .await;
+    assert_eq!(no_pwd["result"]["isError"], json!(true));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 2 }
+    );
+
+    // 3. Wrong password -> must miss cache and fail with password error
+    let wrong_pwd = rpc_call(
+        &server,
+        3,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "file_path": path_str, "password": "wrong-password" }
+        }),
+    )
+    .await;
+    assert_eq!(wrong_pwd["result"]["isError"], json!(true));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 3 }
+    );
+
+    // 4. Valid password again -> hits cache!
+    call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "file_path": path_str, "password": "yejian-user-pass", "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 3 }
+    );
+}
+
+#[tokio::test]
+async fn remote_url_cache_respects_ttl_and_allow_remote_url_guard() {
+    let tmp = TempDir::new().unwrap();
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let fetch_count_route = Arc::clone(&fetch_count);
+
+    let app = axum::Router::new().route(
+        "/doc.pdf",
+        axum::routing::get(move || {
+            let counter = Arc::clone(&fetch_count_route);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/pdf")],
+                    EMBEDDED_SAMPLE_PDF,
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let pdf_url = format!("http://{addr}/doc.pdf");
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("data"));
+    cfg.allow_remote_url = true;
+    cfg.allow_private_urls = true;
+    let mut server = McpServer::new(cfg);
+    server.open_doc_cache = OpenDocCache::with_remote_ttl(6, Duration::from_millis(1200));
+
+    // 1. First fetch -> miss, downloads once
+    call_tool_ok(&server, "yejian_pdf_info", json!({ "pdf_url": pdf_url })).await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 1 }
+    );
+
+    // 2. Second call within TTL -> cache hit, no HTTP request
+    call_tool_ok(&server, "yejian_get_outline", json!({ "pdf_url": pdf_url })).await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 1 }
+    );
+
+    // 3. Wait past TTL -> expires, misses cache, re-downloads
+    tokio::time::sleep(Duration::from_millis(1250)).await;
+    call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "pdf_url": pdf_url, "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 2 }
+    );
+
+    // 4. Disabling allow_remote_url rejects immediately even with warm cache entry
+    server.config.allow_remote_url = false;
+    let blocked = rpc_call(
+        &server,
+        4,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "pdf_url": pdf_url }
+        }),
+    )
+    .await;
+    assert_eq!(blocked["result"]["isError"], json!(true));
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+    // Must reject before consulting cache, so stats remain unchanged
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 2 }
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+#[ignore = "run explicitly with --ignored --nocapture for before/after latency benchmark"]
+async fn benchmark_multipage_five_tool_sequence_and_batch() {
+    let tmp = TempDir::new().unwrap();
+    let sample_path = tmp.path().join("sample-3p.pdf");
+    fs::write(&sample_path, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    // Build a 60-page PDF (20 x 3 pages) so disk read + PDF parsing is clearly measurable.
+    let multipage_path = tmp.path().join("multipage-60p.pdf");
+    let inputs: Vec<&Path> = (0..20).map(|_| sample_path.as_path()).collect();
+    yejian_core::merge_pdfs(&inputs, &multipage_path, true).expect("merge 60-page PDF");
+    let pdf_bytes_len = fs::metadata(&multipage_path).unwrap().len();
+    let path_str = multipage_path.to_str().unwrap();
+
+    let engine = Arc::new(yejian_core::PdfEngine::auto());
+    let data_dir = tmp.path().join("bench-data");
+
+    // Warm up engine / font caches once
+    {
+        let warm = McpServer::with_engine(
+            ServerConfig::for_testing(data_dir.clone()),
+            Arc::clone(&engine),
+        );
+        call_tool_ok(&warm, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    }
+
+    let make_batch = || {
+        json!([
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "yejian_pdf_info", "arguments": { "file_path": path_str } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "yejian_get_outline", "arguments": { "file_path": path_str } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "yejian_search_pdf", "arguments": { "file_path": path_str, "query": "Yejian", "start_page": 1, "end_page": 1 } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "yejian_read_pages", "arguments": { "file_path": path_str, "start_page": 1, "end_page": 1 } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "yejian_render_page", "arguments": { "file_path": path_str, "page": 1, "dpr": 1.0 } }
+            }
+        ])
+    };
+
+    // Before (uncached: fresh server per call -> 5 disk reads + 5 PDF parses)
+    let t0 = std::time::Instant::now();
+    for (tool, args) in [
+        ("yejian_pdf_info", json!({ "file_path": path_str })),
+        ("yejian_get_outline", json!({ "file_path": path_str })),
+        (
+            "yejian_search_pdf",
+            json!({ "file_path": path_str, "query": "Yejian", "start_page": 1, "end_page": 1 }),
+        ),
+        (
+            "yejian_read_pages",
+            json!({ "file_path": path_str, "start_page": 1, "end_page": 1 }),
+        ),
+        (
+            "yejian_render_page",
+            json!({ "file_path": path_str, "page": 1, "dpr": 1.0 }),
+        ),
+    ] {
+        let fresh = McpServer::with_engine(
+            ServerConfig::for_testing(data_dir.clone()),
+            Arc::clone(&engine),
+        );
+        call_tool_ok(&fresh, tool, args).await;
+    }
+    let before_seq = t0.elapsed();
+
+    // After (cached 5-tool sequence -> 1 miss, 4 hits)
+    let cached_seq_server = McpServer::with_engine(
+        ServerConfig::for_testing(data_dir.clone()),
+        Arc::clone(&engine),
+    );
+    let t1 = std::time::Instant::now();
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_pdf_info",
+        json!({ "file_path": path_str }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_get_outline",
+        json!({ "file_path": path_str }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_search_pdf",
+        json!({ "file_path": path_str, "query": "Yejian", "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_read_pages",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_render_page",
+        json!({ "file_path": path_str, "page": 1, "dpr": 1.0 }),
+    )
+    .await;
+    let after_seq = t1.elapsed();
+    let seq_stats = cached_seq_server.open_doc_cache.stats();
+    assert_eq!(seq_stats, CacheStats { hits: 4, misses: 1 });
+
+    // After (cached 5-item JSON-RPC batch -> 1 miss, 4 hits)
+    let cached_batch_server =
+        McpServer::with_engine(ServerConfig::for_testing(data_dir), Arc::clone(&engine));
+    let t2 = std::time::Instant::now();
+    let batch_resp = cached_batch_server
+        .handle_jsonrpc_value(make_batch())
+        .await
+        .expect("batch response");
+    let after_batch = t2.elapsed();
+    assert_eq!(batch_resp.as_array().unwrap().len(), 5);
+    let batch_stats = cached_batch_server.open_doc_cache.stats();
+    assert_eq!(batch_stats, CacheStats { hits: 4, misses: 1 });
+
+    println!(
+        "Benchmark (60-page PDF, {pdf_bytes_len} bytes, backend={}):\n  before (uncached 5-tool seq, 5 parses): {:?}\n  after  (cached   5-tool seq, 1 parse):  {:?} (stats={:?})\n  after  (cached   5-item batch, 1 parse): {:?} (stats={:?})",
+        engine.backend_name(),
+        before_seq,
+        after_seq,
+        seq_stats,
+        after_batch,
+        batch_stats
+    );
+    assert!(
+        after_seq < before_seq,
+        "Expected cached 5-tool sequence ({after_seq:?}) to be faster than uncached ({before_seq:?})"
+    );
+    assert!(
+        after_batch < before_seq,
+        "Expected cached 5-item batch ({after_batch:?}) to be faster than uncached ({before_seq:?})"
+    );
+}
+
+// =============================================================================
+// 9. Concurrency & Pooled HTTP Regression Tests
+// =============================================================================
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_pdf_loads_do_not_starve_ping_and_health() {
+    let tmp = TempDir::new().unwrap();
+
+    // Build a >12 MiB valid PDF so synchronous fs::read + open_bytes would noticeably
+    // stall a 2-worker Tokio runtime if spawn_blocking were ever reverted.
+    let mut large_pdf = EMBEDDED_SAMPLE_PDF.to_vec();
+    let pad_line =
+        b"\n% yejian-concurrency-padding-0123456789abcdef0123456789abcdef0123456789abcdef";
+    while large_pdf.len() < 12 * 1024 * 1024 {
+        large_pdf.extend_from_slice(pad_line);
+    }
+    let mut pdf_paths = Vec::with_capacity(8);
+    for i in 0..8 {
+        let pdf_path = tmp.path().join(format!("large-12mb-{i}.pdf"));
+        fs::write(&pdf_path, &large_pdf).unwrap();
+        pdf_paths.push(pdf_path);
+    }
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("data"));
+    cfg.port = 0;
+    cfg.http_mode = HttpSessionMode::Auto;
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let mcp_stats = Arc::clone(&mcp);
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let base = running.url.clone();
+
+    let health_client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("health http client");
+    let ping_client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("ping http client");
+    let worker_client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("worker http client");
+
+    let ping_body = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "ping",
+        "params": {}
+    }))
+    .unwrap();
+
+    // Warm up dedicated /health and /mcp TCP connections before timing begins
+    for _ in 0..3 {
+        let warm_health = health_client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(warm_health.status(), 200);
+        let _ = warm_health.bytes().await.unwrap();
+
+        let warm_ping = ping_client
+            .post(format!("{base}/mcp"))
+            .header("Content-Type", "application/json")
+            .body(ping_body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(warm_ping.status(), 200);
+        let _ = warm_ping.bytes().await.unwrap();
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let stop_health = Arc::clone(&stop);
+    let base_health = base.clone();
+    let health_poller = tokio::spawn(async move {
+        let mut samples_ms = Vec::new();
+        while !stop_health.load(Ordering::Relaxed) {
+            let t0 = Instant::now();
+            let resp = health_client
+                .get(format!("{base_health}/health"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            let _ = resp.bytes().await.unwrap();
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        samples_ms
+    });
+
+    let stop_ping = Arc::clone(&stop);
+    let base_ping = base.clone();
+    let ping_poller = tokio::spawn(async move {
+        let mut samples_ms = Vec::new();
+        while !stop_ping.load(Ordering::Relaxed) {
+            let t0 = Instant::now();
+            let resp = ping_client
+                .post(format!("{base_ping}/mcp"))
+                .header("Content-Type", "application/json")
+                .body(ping_body.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            let _ = resp.bytes().await.unwrap();
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        samples_ms
+    });
+
+    let mut workers = Vec::new();
+    for (i, pdf_path) in pdf_paths.into_iter().enumerate() {
+        let base_w = base.clone();
+        let client_w = worker_client.clone();
+        let path_str = pdf_path.to_str().unwrap().to_string();
+        workers.push(tokio::spawn(async move {
+            let req_body = if i % 2 == 0 {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 100 + i,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "yejian_pdf_info",
+                        "arguments": { "file_path": path_str }
+                    }
+                })
+            } else {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 100 + i,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "yejian_render_page",
+                        "arguments": { "file_path": path_str, "page": 1, "dpr": 1.5 }
+                    }
+                })
+            };
+            let resp = client_w
+                .post(format!("{base_w}/mcp"))
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(&req_body).unwrap())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            let val: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+            assert!(
+                val["result"]["isError"].as_bool() != Some(true),
+                "concurrent PDF tool call failed: {val}"
+            );
+        }));
+    }
+
+    for w in workers {
+        w.await.unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+
+    let mut health_ms = health_poller.await.unwrap();
+    let mut ping_ms = ping_poller.await.unwrap();
+    assert!(!health_ms.is_empty(), "expected /health latency samples");
+    assert!(!ping_ms.is_empty(), "expected ping latency samples");
+    health_ms.sort_by(|a, b| a.total_cmp(b));
+    ping_ms.sort_by(|a, b| a.total_cmp(b));
+
+    assert_eq!(
+        mcp_stats.open_doc_cache.stats().misses,
+        8,
+        "Expected all 8 concurrent PDF loads to exercise uncached spawn_blocking paths"
+    );
+
+    let percentile = |sorted: &[f64], p: f64| -> f64 {
+        let idx = ((sorted.len() as f64 - 1.0) * p).floor() as usize;
+        sorted[idx.min(sorted.len() - 1)]
+    };
+
+    let health_p95 = percentile(&health_ms, 0.95);
+    let health_p99 = percentile(&health_ms, 0.99);
+    let ping_p95 = percentile(&ping_ms, 0.95);
+    let ping_p99 = percentile(&ping_ms, 0.99);
+    let health_max = health_ms.last().copied().unwrap_or(0.0);
+    let ping_max = ping_ms.last().copied().unwrap_or(0.0);
+
+    assert!(
+        health_p95 < 80.0 && health_p99 < 120.0 && health_max < 160.0,
+        "/health starved during concurrent PDF loads: n={} p95={health_p95:.2}ms p99={health_p99:.2}ms max={health_max:.2}ms",
+        health_ms.len()
+    );
+    assert!(
+        ping_p95 < 80.0 && ping_p99 < 120.0 && ping_max < 160.0,
+        "ping starved during concurrent PDF loads: n={} p95={ping_p95:.2}ms p99={ping_p99:.2}ms max={ping_max:.2}ms",
+        ping_ms.len()
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_pdf_fetches_reuse_pooled_http_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote_addr = listener.local_addr().unwrap();
+    let accepted_conns = Arc::new(AtomicUsize::new(0));
+    let accepted_clone = Arc::clone(&accepted_conns);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop);
+
+    let server_task = tokio::spawn(async move {
+        let body = EMBEDDED_SAMPLE_PDF;
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+            body.len()
+        );
+        while !stop_clone.load(Ordering::Relaxed) {
+            let Ok(Ok((mut socket, _))) =
+                tokio::time::timeout(Duration::from_millis(100), listener.accept()).await
+            else {
+                continue;
+            };
+            let _ = socket.set_nodelay(true);
+            accepted_clone.fetch_add(1, Ordering::SeqCst);
+            let hdr = header.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                loop {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if socket.write_all(hdr.as_bytes()).await.is_err()
+                                || socket.write_all(body).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allow_remote_url = true;
+    cfg.allow_private_urls = true;
+    let server = McpServer::new(cfg);
+
+    for i in 0..10 {
+        let remote_url = format!("http://{remote_addr}/sample-{i}.pdf");
+        let info = call_tool_ok(&server, "yejian_pdf_info", json!({ "pdf_url": remote_url })).await;
+        let info_json: Value =
+            serde_json::from_str(info["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(info_json["pageCount"], json!(3));
+        assert_eq!(info_json["sourceKind"], json!("remote"));
+    }
+    assert_eq!(
+        server.open_doc_cache.stats().misses,
+        10,
+        "Expected 10 distinct remote URLs to bypass OpenDocCache and hit HTTP"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = server_task.await;
+
+    assert_eq!(
+        accepted_conns.load(Ordering::SeqCst),
+        1,
+        "Expected sequential remote PDF fetches to reuse 1 pooled TCP connection"
+    );
 }
 
 #[tokio::test]
