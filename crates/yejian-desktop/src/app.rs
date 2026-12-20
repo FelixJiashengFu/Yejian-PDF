@@ -74,7 +74,7 @@ struct QaScreenshotState {
 /// Top-level native Rust Desktop PDF Reader application.
 pub struct YejianDesktopApp {
     #[cfg(target_os = "macos")]
-    finder: crate::finder::Finder,
+    finder: Option<crate::finder::Finder>,
     engine: PdfEngine,
     memory_store: ReadingMemoryStore,
     annotation_store: AnnotationStore,
@@ -309,7 +309,7 @@ impl YejianDesktopApp {
 
         let mut app = Self {
             #[cfg(target_os = "macos")]
-            finder: finder.attach(&cc.egui_ctx),
+            finder: Some(finder.attach(&cc.egui_ctx)),
             engine,
             memory_store,
             annotation_store,
@@ -2080,13 +2080,13 @@ impl eframe::App for YejianDesktopApp {
         // Pause a multi-file request until the current password dialog is resolved.
         #[cfg(target_os = "macos")]
         if self.password_modal.is_none()
-            && let Some(path) = self.finder.next_path()
+            && let Some(path) = self.finder.as_ref().and_then(|f| f.next_path())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.open_pdf_path(&path, None, false);
             while self.password_modal.is_none()
-                && let Some(path) = self.finder.next_path()
+                && let Some(path) = self.finder.as_ref().and_then(|f| f.next_path())
             {
                 self.open_pdf_path(&path, None, false);
             }
@@ -2684,7 +2684,7 @@ mod tests {
 
         YejianDesktopApp {
             #[cfg(target_os = "macos")]
-            finder: crate::finder::Finder::new().attach(&ctx),
+            finder: None,
             engine: PdfEngine::hayro_only(),
             memory_store,
             annotation_store,
