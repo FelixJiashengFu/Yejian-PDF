@@ -99,6 +99,7 @@ pub struct TileSpec {
 /// Partition the visible slice `[vis_min_x..vis_max_x, vis_min_y..vis_max_y]` of a virtual
 /// `(full_w, full_h)` page into aligned `tile_size × tile_size` physical tiles plus an optional
 /// ring of prefetch tiles around the viewport.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_visible_tiles(
     full_w: u32,
     full_h: u32,

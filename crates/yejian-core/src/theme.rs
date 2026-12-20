@@ -288,13 +288,22 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
 // Feathered Image Mask Builder
 // ============================================================================
 
+const PARALLEL_PIXEL_THRESHOLD: usize = 262_144;
+
 /// Build a soft-feathered 1-byte/pixel image mask (`0..=255`) from PDFium image bounding boxes.
 fn build_feathered_image_mask(w: u32, h: u32, image_rects: &[PixelRect]) -> Vec<u8> {
-    let len = (w as usize) * (h as usize);
+    let w_u = w as usize;
+    let h_u = h as usize;
+    let len = w_u * h_u;
     let mut mask = vec![0u8; len];
     if image_rects.is_empty() || w == 0 || h == 0 {
         return mask;
     }
+
+    let mut min_x = w;
+    let mut max_x = 0u32;
+    let mut min_y = h;
+    let mut max_y = 0u32;
 
     for r in image_rects {
         let x0 = r.x0.min(w);
@@ -304,54 +313,476 @@ fn build_feathered_image_mask(w: u32, h: u32, image_rects: &[PixelRect]) -> Vec<
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
+        min_x = min_x.min(x0);
+        max_x = max_x.max(x1);
+        min_y = min_y.min(y0);
+        max_y = max_y.max(y1);
         for y in y0..y1 {
-            let row = (y as usize) * (w as usize);
+            let row = (y as usize) * w_u;
             mask[row + x0 as usize..row + x1 as usize].fill(255);
         }
     }
 
-    // Separable 2px feather pass (horizontal + vertical) for seamless edges around photos/figures
+    if max_x <= min_x || max_y <= min_y {
+        return mask;
+    }
+
+    // Separable 2px feather pass (horizontal + vertical) restricted to the expanded union bbox
     let radius = 2i32;
+    let denom = (2 * radius + 1) as u32;
     let w_i = w as i32;
     let h_i = h as i32;
-    let mut tmp = vec![0u8; len];
 
-    // Horizontal pass
-    for y in 0..h_i {
-        let row = (y as usize) * (w as usize);
+    let min_y_u = min_y as usize;
+    let max_y_u = max_y as usize;
+    let bx0 = min_x.saturating_sub(radius as u32) as usize;
+    let bx1 = (max_x + radius as u32).min(w) as usize;
+    let by0 = min_y.saturating_sub(radius as u32) as usize;
+    let by1 = (max_y + radius as u32).min(h) as usize;
+
+    let box_w = bx1 - bx0;
+    let box_h = by1 - by0;
+    let src_h = max_y_u - min_y_u;
+    let parallel = box_w * box_h >= PARALLEL_PIXEL_THRESHOLD;
+
+    // Horizontal pass over rows `min_y..max_y` and columns `bx0..bx1`
+    let mut tmp = vec![0u8; src_h * box_w];
+    let horiz_row = |(local_y, tmp_row): (usize, &mut [u8])| {
+        let row = (min_y_u + local_y) * w_u;
         let mut acc: u32 = 0;
-        let denom = (2 * radius + 1) as u32;
+        let bx0_i = bx0 as i32;
         for dx in -radius..=radius {
-            let sx = dx.clamp(0, w_i - 1) as usize;
+            let sx = (bx0_i + dx).clamp(0, w_i - 1) as usize;
             acc += u32::from(mask[row + sx]);
         }
-        for x in 0..w_i {
-            tmp[row + x as usize] = (acc / denom) as u8;
+        for (i, dst) in tmp_row.iter_mut().enumerate() {
+            *dst = (acc / denom) as u8;
+            let x = bx0_i + i as i32;
             let add_x = (x + radius + 1).clamp(0, w_i - 1) as usize;
             let rem_x = (x - radius).clamp(0, w_i - 1) as usize;
             acc = acc + u32::from(mask[row + add_x]) - u32::from(mask[row + rem_x]);
         }
+    };
+
+    if parallel {
+        tmp.par_chunks_mut(box_w).enumerate().for_each(horiz_row);
+    } else {
+        tmp.chunks_mut(box_w).enumerate().for_each(horiz_row);
     }
 
-    // Vertical pass
-    for x in 0..w_i {
-        let xu = x as usize;
-        let mut acc: u32 = 0;
-        let denom = (2 * radius + 1) as u32;
+    // Row-major vertical pass over rows `by0..by1` and columns `bx0..bx1`
+    let feather_vertical_strip = |strip_buf: &mut [u8], y_start: usize| {
+        let rows = strip_buf.len() / w_u;
+        let mut acc = vec![0u32; box_w];
         for dy in -radius..=radius {
-            let sy = dy.clamp(0, h_i - 1) as usize;
-            acc += u32::from(tmp[sy * (w as usize) + xu]);
+            let sy = (y_start as i32 + dy).clamp(0, h_i - 1) as usize;
+            if sy >= min_y_u && sy < max_y_u {
+                let src_row = &tmp[(sy - min_y_u) * box_w..(sy - min_y_u + 1) * box_w];
+                for (a, &v) in acc.iter_mut().zip(src_row) {
+                    *a += u32::from(v);
+                }
+            }
         }
-        for y in 0..h_i {
-            mask[(y as usize) * (w as usize) + xu] = (acc / denom) as u8;
-            let add_y = (y + radius + 1).clamp(0, h_i - 1) as usize;
-            let rem_y = (y - radius).clamp(0, h_i - 1) as usize;
-            acc = acc + u32::from(tmp[add_y * (w as usize) + xu])
-                - u32::from(tmp[rem_y * (w as usize) + xu]);
+        for local_y in 0..rows {
+            let y = y_start + local_y;
+            let dst_row = &mut strip_buf[local_y * w_u + bx0..local_y * w_u + bx1];
+            for (dst, &a) in dst_row.iter_mut().zip(&acc) {
+                *dst = (a / denom) as u8;
+            }
+            if local_y + 1 < rows {
+                let add_y = (y as i32 + radius + 1).clamp(0, h_i - 1) as usize;
+                let rem_y = (y as i32 - radius).clamp(0, h_i - 1) as usize;
+                if add_y != rem_y {
+                    if add_y >= min_y_u && add_y < max_y_u {
+                        let add_row =
+                            &tmp[(add_y - min_y_u) * box_w..(add_y - min_y_u + 1) * box_w];
+                        for (a, &v) in acc.iter_mut().zip(add_row) {
+                            *a += u32::from(v);
+                        }
+                    }
+                    if rem_y >= min_y_u && rem_y < max_y_u {
+                        let rem_row =
+                            &tmp[(rem_y - min_y_u) * box_w..(rem_y - min_y_u + 1) * box_w];
+                        for (a, &v) in acc.iter_mut().zip(rem_row) {
+                            *a -= u32::from(v);
+                        }
+                    }
+                }
+            }
         }
+    };
+
+    let mask_band = &mut mask[by0 * w_u..by1 * w_u];
+    if parallel {
+        let strip_rows = (box_h / (rayon::current_num_threads().max(1) * 2)).clamp(16, 128);
+        mask_band
+            .par_chunks_mut(strip_rows * w_u)
+            .enumerate()
+            .for_each(|(strip_idx, strip_buf)| {
+                feather_vertical_strip(strip_buf, by0 + strip_idx * strip_rows);
+            });
+    } else {
+        feather_vertical_strip(mask_band, by0);
     }
 
     mask
+}
+
+// ============================================================================
+// Precomputed Theme LUTs & Specialized Row Kernels
+// ============================================================================
+
+fn build_dark_duotone_lut(
+    paper_lin: [f32; 3],
+    ink_lin: [f32; 3],
+    luts: &ColorLuts,
+) -> [[u8; 3]; 256] {
+    let mut table = [[0u8; 3]; 256];
+    let dr = ink_lin[0] - paper_lin[0];
+    let dg = ink_lin[1] - paper_lin[1];
+    let db = ink_lin[2] - paper_lin[2];
+    for (inv_idx, slot) in table.iter_mut().enumerate() {
+        let t = luts.s2l[inv_idx];
+        let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
+        let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
+        let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
+        *slot = [
+            luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
+            luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
+            luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
+        ];
+    }
+    table
+}
+
+fn build_light_duotone_gray_lut(
+    paper_lin: [f32; 3],
+    ink_lin: [f32; 3],
+    luts: &ColorLuts,
+) -> [[u8; 3]; 256] {
+    let mut table = [[0u8; 3]; 256];
+    let dr = ink_lin[0] - paper_lin[0];
+    let dg = ink_lin[1] - paper_lin[1];
+    let db = ink_lin[2] - paper_lin[2];
+    for (v, slot) in table.iter_mut().enumerate() {
+        let s = luts.s2l[v];
+        let lum_lin = 0.2126 * s + 0.7152 * s + 0.0722 * s;
+        let t = (1.0 - lum_lin).clamp(0.0, 1.0);
+        let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
+        let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
+        let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
+        *slot = [
+            luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
+            luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
+            luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
+        ];
+    }
+    table
+}
+
+fn night_color_gray_lut() -> &'static [u8; 256] {
+    static LUT: OnceLock<[u8; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0u8; 256];
+        for (v, slot) in table.iter_mut().enumerate() {
+            let ll = v as f32 / 255.0;
+            let target_l = 0.085 + (1.0 - ll) * 0.82;
+            *slot = (target_l * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        table
+    })
+}
+
+#[inline(always)]
+fn preserve_chromatic_duotone<const IS_DARK: bool>(
+    r_u8: u8,
+    g_u8: u8,
+    b_u8: u8,
+    base: [u8; 3],
+) -> (u8, u8, u8) {
+    let max_c = r_u8.max(g_u8).max(b_u8);
+    let min_c = r_u8.min(g_u8).min(b_u8);
+    let chroma = max_c - min_c;
+    if chroma < 16 {
+        return (base[0], base[1], base[2]);
+    }
+    let rf = f32::from(r_u8) / 255.0;
+    let gf = f32::from(g_u8) / 255.0;
+    let bf = f32::from(b_u8) / 255.0;
+    let lum_srgb = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+    let sat_weight = ((f32::from(chroma) - 16.0) / 46.0).clamp(0.0, 1.0);
+    let target_lum = if IS_DARK {
+        (0.20 + (1.0 - lum_srgb) * 0.72).clamp(0.22, 0.92)
+    } else {
+        lum_srgb
+    };
+    let dl = target_lum - lum_srgb;
+    let cr = (rf + dl).clamp(0.0, 1.0) * 255.0;
+    let cg = (gf + dl).clamp(0.0, 1.0) * 255.0;
+    let cb = (bf + dl).clamp(0.0, 1.0) * 255.0;
+    (
+        (f32::from(base[0]) * (1.0 - sat_weight) + cr * sat_weight)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(base[1]) * (1.0 - sat_weight) + cg * sat_weight)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(base[2]) * (1.0 - sat_weight) + cb * sat_weight)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    )
+}
+
+#[inline(always)]
+fn run_rows_parallel_or_serial<F>(out_raw: &mut [u8], w: usize, h: usize, process_row: F)
+where
+    F: Fn((usize, &mut [u8])) + Sync + Send,
+{
+    let row_bytes = w * 4;
+    if w * h >= PARALLEL_PIXEL_THRESHOLD {
+        out_raw
+            .par_chunks_mut(row_bytes)
+            .enumerate()
+            .for_each(process_row);
+    } else {
+        out_raw
+            .chunks_mut(row_bytes)
+            .enumerate()
+            .for_each(process_row);
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn run_themed_rows<
+    const NEEDS_TONE: bool,
+    const USE_MASK: bool,
+    const IS_DARK: bool,
+    const SMART_DIAGRAM_ADAPTIVE: bool,
+    F,
+>(
+    src_raw: &[u8],
+    out_raw: &mut [u8],
+    w: usize,
+    h: usize,
+    img_mask: &[u8],
+    tone_lut: Option<&[u8; 256]>,
+    paper: [u8; 3],
+    theme_pixel: F,
+) where
+    F: Fn(u8, u8, u8) -> (u8, u8, u8) + Sync,
+{
+    let row_bytes = w * 4;
+    let harm_r = 192 + (u32::from(paper[0]) >> 2);
+    let harm_g = 192 + (u32::from(paper[1]) >> 2);
+    let harm_b = 192 + (u32::from(paper[2]) >> 2);
+
+    run_rows_parallel_or_serial(out_raw, w, h, |(y, out_row)| {
+        let src_row = &src_raw[y * row_bytes..(y + 1) * row_bytes];
+        let mask_row = if USE_MASK {
+            &img_mask[y * w..(y + 1) * w]
+        } else {
+            &[]
+        };
+
+        #[allow(clippy::needless_range_loop)]
+        for x in 0..w {
+            let idx = x * 4;
+            let a = src_row[idx + 3];
+            if a == 0 {
+                out_row[idx..idx + 4].copy_from_slice(&src_row[idx..idx + 4]);
+                continue;
+            }
+
+            let orig_r = src_row[idx];
+            let orig_g = src_row[idx + 1];
+            let orig_b = src_row[idx + 2];
+            let img_w_u8 = if USE_MASK { mask_row[x] } else { 0 };
+
+            // Fast path: skip tone LUT & theme color math inside opaque mask pixels
+            if USE_MASK && img_w_u8 == 255 {
+                if IS_DARK {
+                    let adapt_to_paper = if SMART_DIAGRAM_ADAPTIVE {
+                        let max_c = orig_r.max(orig_g).max(orig_b);
+                        let min_c = orig_r.min(orig_g).min(orig_b);
+                        min_c > 234 && (max_c - min_c) < 14
+                    } else {
+                        false
+                    };
+                    if !adapt_to_paper {
+                        out_row[idx] = ((u16::from(orig_r) * 230) >> 8) as u8;
+                        out_row[idx + 1] = ((u16::from(orig_g) * 230) >> 8) as u8;
+                        out_row[idx + 2] = ((u16::from(orig_b) * 230) >> 8) as u8;
+                        out_row[idx + 3] = a;
+                        continue;
+                    }
+                } else {
+                    out_row[idx] = ((u32::from(orig_r) * harm_r) >> 8).min(255) as u8;
+                    out_row[idx + 1] = ((u32::from(orig_g) * harm_g) >> 8).min(255) as u8;
+                    out_row[idx + 2] = ((u32::from(orig_b) * harm_b) >> 8).min(255) as u8;
+                    out_row[idx + 3] = a;
+                    continue;
+                }
+            }
+
+            let (r_u8, g_u8, b_u8) = if NEEDS_TONE {
+                let lut = tone_lut.unwrap();
+                (
+                    lut[orig_r as usize],
+                    lut[orig_g as usize],
+                    lut[orig_b as usize],
+                )
+            } else {
+                (orig_r, orig_g, orig_b)
+            };
+
+            let (tr, tg, tb) = theme_pixel(r_u8, g_u8, b_u8);
+
+            if !USE_MASK || img_w_u8 == 0 || img_w_u8 == 255 {
+                // `img_w_u8 == 255` only reaches here when `IS_DARK && SMART_DIAGRAM_ADAPTIVE`
+                // selected `(tr, tg, tb)` for near-white low-chroma plot margins.
+                out_row[idx] = tr;
+                out_row[idx + 1] = tg;
+                out_row[idx + 2] = tb;
+                out_row[idx + 3] = a;
+                continue;
+            }
+
+            let (ir, ig, ib) = if IS_DARK {
+                let dr = ((u16::from(orig_r) * 230) >> 8) as u8;
+                let dg = ((u16::from(orig_g) * 230) >> 8) as u8;
+                let db = ((u16::from(orig_b) * 230) >> 8) as u8;
+                if SMART_DIAGRAM_ADAPTIVE {
+                    let max_c = orig_r.max(orig_g).max(orig_b);
+                    let min_c = orig_r.min(orig_g).min(orig_b);
+                    if min_c > 234 && (max_c - min_c) < 14 {
+                        (tr, tg, tb)
+                    } else {
+                        (dr, dg, db)
+                    }
+                } else {
+                    (dr, dg, db)
+                }
+            } else {
+                (
+                    ((u32::from(orig_r) * harm_r) >> 8).min(255) as u8,
+                    ((u32::from(orig_g) * harm_g) >> 8).min(255) as u8,
+                    ((u32::from(orig_b) * harm_b) >> 8).min(255) as u8,
+                )
+            };
+            let fw = u16::from(img_w_u8);
+            let inv = 255 - fw;
+            out_row[idx] = ((u16::from(tr) * inv + u16::from(ir) * fw) / 255) as u8;
+            out_row[idx + 1] = ((u16::from(tg) * inv + u16::from(ig) * fw) / 255) as u8;
+            out_row[idx + 2] = ((u16::from(tb) * inv + u16::from(ib) * fw) / 255) as u8;
+            out_row[idx + 3] = a;
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_themed_rows<F>(
+    src_raw: &[u8],
+    out_raw: &mut [u8],
+    w: usize,
+    h: usize,
+    img_mask: &[u8],
+    tone_lut: Option<&[u8; 256]>,
+    paper: [u8; 3],
+    use_mask: bool,
+    is_dark: bool,
+    smart_diagram_adaptive: bool,
+    theme_pixel: F,
+) where
+    F: Fn(u8, u8, u8) -> (u8, u8, u8) + Sync,
+{
+    match (
+        tone_lut.is_some(),
+        use_mask,
+        is_dark,
+        smart_diagram_adaptive,
+    ) {
+        (false, false, _, _) => run_themed_rows::<false, false, false, false, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (true, false, _, _) => run_themed_rows::<true, false, false, false, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (false, true, false, _) => run_themed_rows::<false, true, false, false, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (true, true, false, _) => run_themed_rows::<true, true, false, false, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (false, true, true, false) => run_themed_rows::<false, true, true, false, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (true, true, true, false) => run_themed_rows::<true, true, true, false, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (false, true, true, true) => run_themed_rows::<false, true, true, true, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+        (true, true, true, true) => run_themed_rows::<true, true, true, true, _>(
+            src_raw,
+            out_raw,
+            w,
+            h,
+            img_mask,
+            tone_lut,
+            paper,
+            theme_pixel,
+        ),
+    }
 }
 
 // ============================================================================
@@ -373,227 +804,223 @@ pub fn apply_theme_to_image(
     }
 
     let needs_tone = (opts.contrast - 1.0).abs() > 1e-4 || (opts.gamma - 1.0).abs() > 1e-4;
-    let tone_lut = build_tone_lut(opts.contrast, opts.gamma);
-    let luts = color_luts();
-
-    let paper = opts.paper_ink.paper.rgb.as_array();
-    let ink = opts.paper_ink.ink.rgb.as_array();
-    let paper_lin = [
-        luts.s2l[paper[0] as usize],
-        luts.s2l[paper[1] as usize],
-        luts.s2l[paper[2] as usize],
-    ];
-    let ink_lin = [
-        luts.s2l[ink[0] as usize],
-        luts.s2l[ink[1] as usize],
-        luts.s2l[ink[2] as usize],
-    ];
-    let paper_l = 0.2126 * paper_lin[0] + 0.7152 * paper_lin[1] + 0.0722 * paper_lin[2];
-    let is_dark = paper_l < 0.22 || opts.paper_ink.polarity == Polarity::Dark;
-
-    let use_mask = opts.preserve_images
-        && opts.paper_ink.mode != PaperInkMode::Original
-        && !image_rects.is_empty();
-    let img_mask = if use_mask {
-        build_feathered_image_mask(w, h, image_rects)
-    } else {
-        Vec::new()
-    };
+    let tone_lut = needs_tone.then(|| build_tone_lut(opts.contrast, opts.gamma));
 
     let mut out = if opts.paper_ink.mode == PaperInkMode::Original && !needs_tone {
         src.clone()
-    } else {
+    } else if opts.paper_ink.mode == PaperInkMode::Original {
         let mut buf = ImageBuffer::new(w, h);
         let src_raw = src.as_raw();
         let out_raw = buf.as_mut();
-        let row_bytes = (w as usize) * 4;
+        let w_u = w as usize;
+        let h_u = h as usize;
+        let row_bytes = w_u * 4;
+        let lut = tone_lut.as_ref().unwrap();
 
-        let process_row = |(y, out_row): (usize, &mut [u8])| {
+        run_rows_parallel_or_serial(out_raw, w_u, h_u, |(y, out_row)| {
             let src_row = &src_raw[y * row_bytes..(y + 1) * row_bytes];
-            let mask_row = if use_mask {
-                Some(&img_mask[y * (w as usize)..(y + 1) * (w as usize)])
-            } else {
-                None
-            };
-
-            for x in 0..(w as usize) {
+            for x in 0..w_u {
                 let idx = x * 4;
                 let a = src_row[idx + 3];
                 if a == 0 {
                     out_row[idx..idx + 4].copy_from_slice(&src_row[idx..idx + 4]);
-                    continue;
-                }
-
-                let orig_r = src_row[idx];
-                let orig_g = src_row[idx + 1];
-                let orig_b = src_row[idx + 2];
-
-                let r_u8 = if needs_tone {
-                    tone_lut[orig_r as usize]
                 } else {
-                    orig_r
-                };
-                let g_u8 = if needs_tone {
-                    tone_lut[orig_g as usize]
-                } else {
-                    orig_g
-                };
-                let b_u8 = if needs_tone {
-                    tone_lut[orig_b as usize]
-                } else {
-                    orig_b
-                };
-
-                if opts.paper_ink.mode == PaperInkMode::Original {
-                    out_row[idx] = r_u8;
-                    out_row[idx + 1] = g_u8;
-                    out_row[idx + 2] = b_u8;
+                    out_row[idx] = lut[src_row[idx] as usize];
+                    out_row[idx + 1] = lut[src_row[idx + 1] as usize];
+                    out_row[idx + 2] = lut[src_row[idx + 2] as usize];
                     out_row[idx + 3] = a;
-                    continue;
                 }
+            }
+        });
+        buf
+    } else {
+        let luts = color_luts();
+        let paper = opts.paper_ink.paper.rgb.as_array();
+        let ink = opts.paper_ink.ink.rgb.as_array();
+        let paper_lin = [
+            luts.s2l[paper[0] as usize],
+            luts.s2l[paper[1] as usize],
+            luts.s2l[paper[2] as usize],
+        ];
+        let ink_lin = [
+            luts.s2l[ink[0] as usize],
+            luts.s2l[ink[1] as usize],
+            luts.s2l[ink[2] as usize],
+        ];
+        let paper_l = 0.2126 * paper_lin[0] + 0.7152 * paper_lin[1] + 0.0722 * paper_lin[2];
+        let is_dark = paper_l < 0.22 || opts.paper_ink.polarity == Polarity::Dark;
 
-                // Compute themed pixel (text / paper / vectors)
-                let (tr, tg, tb) = match opts.paper_ink.mode {
-                    PaperInkMode::Original => (r_u8, g_u8, b_u8),
-                    PaperInkMode::NightColor => {
-                        let (hh, ss, ll) = rgb_to_hsl(r_u8, g_u8, b_u8);
-                        let target_l = 0.085 + (1.0 - ll) * 0.82;
-                        let target_s = (ss * 0.88).min(1.0);
-                        let [nr, ng, nb] = hsl_to_rgb(hh, target_s, target_l);
-                        (nr, ng, nb)
-                    }
-                    PaperInkMode::Duotone => {
-                        let t = if is_dark {
-                            // Dark mode: map perceptual inverted luma into linear light so
-                            // off-white PDF backgrounds stay true dark and anti-aliased
-                            // white-on-dark glyph stems avoid irradiation bloat / bright halos.
+        let use_mask = opts.preserve_images && !image_rects.is_empty();
+        let img_mask = if use_mask {
+            build_feathered_image_mask(w, h, image_rects)
+        } else {
+            Vec::new()
+        };
+
+        let mut buf = ImageBuffer::new(w, h);
+        let src_raw = src.as_raw();
+        let out_raw = buf.as_mut();
+        let w_u = w as usize;
+        let h_u = h as usize;
+        let tone_ref = tone_lut.as_ref();
+
+        match opts.paper_ink.mode {
+            PaperInkMode::Original => unreachable!(),
+            PaperInkMode::NightColor => {
+                let gray_lut = night_color_gray_lut();
+                dispatch_themed_rows(
+                    src_raw,
+                    out_raw,
+                    w_u,
+                    h_u,
+                    &img_mask,
+                    tone_ref,
+                    paper,
+                    use_mask,
+                    is_dark,
+                    opts.smart_diagram_adaptive,
+                    |r_u8, g_u8, b_u8| {
+                        if r_u8 == g_u8 && g_u8 == b_u8 {
+                            let v = gray_lut[r_u8 as usize];
+                            (v, v, v)
+                        } else {
+                            let (hh, ss, ll) = rgb_to_hsl(r_u8, g_u8, b_u8);
+                            let target_l = 0.085 + (1.0 - ll) * 0.82;
+                            let target_s = (ss * 0.88).min(1.0);
+                            let [nr, ng, nb] = hsl_to_rgb(hh, target_s, target_l);
+                            (nr, ng, nb)
+                        }
+                    },
+                );
+            }
+            PaperInkMode::Duotone if is_dark => {
+                let dark_lut = build_dark_duotone_lut(paper_lin, ink_lin, luts);
+                if opts.preserve_images {
+                    dispatch_themed_rows(
+                        src_raw,
+                        out_raw,
+                        w_u,
+                        h_u,
+                        &img_mask,
+                        tone_ref,
+                        paper,
+                        use_mask,
+                        true,
+                        opts.smart_diagram_adaptive,
+                        |r_u8, g_u8, b_u8| {
+                            if r_u8 == g_u8 && g_u8 == b_u8 {
+                                let base = dark_lut[255 - r_u8 as usize];
+                                return (base[0], base[1], base[2]);
+                            }
                             let lum_srgb = (0.2126 * f32::from(r_u8)
                                 + 0.7152 * f32::from(g_u8)
                                 + 0.0722 * f32::from(b_u8))
                                 / 255.0;
                             let inv_idx =
                                 ((1.0 - lum_srgb).clamp(0.0, 1.0) * 255.0).round() as usize;
-                            luts.s2l[inv_idx.min(255)]
-                        } else {
-                            // Light mode: physical linear-light coverage preserves exact
-                            // dark-on-light anti-aliased glyph stems and clean warm paper mixing.
+                            let base = dark_lut[inv_idx.min(255)];
+                            preserve_chromatic_duotone::<true>(r_u8, g_u8, b_u8, base)
+                        },
+                    );
+                } else {
+                    dispatch_themed_rows(
+                        src_raw,
+                        out_raw,
+                        w_u,
+                        h_u,
+                        &img_mask,
+                        tone_ref,
+                        paper,
+                        use_mask,
+                        true,
+                        opts.smart_diagram_adaptive,
+                        |r_u8, g_u8, b_u8| {
+                            let inv_idx = if r_u8 == g_u8 && g_u8 == b_u8 {
+                                255 - r_u8 as usize
+                            } else {
+                                let lum_srgb = (0.2126 * f32::from(r_u8)
+                                    + 0.7152 * f32::from(g_u8)
+                                    + 0.0722 * f32::from(b_u8))
+                                    / 255.0;
+                                (((1.0 - lum_srgb).clamp(0.0, 1.0) * 255.0).round() as usize)
+                                    .min(255)
+                            };
+                            let base = dark_lut[inv_idx];
+                            (base[0], base[1], base[2])
+                        },
+                    );
+                }
+            }
+            PaperInkMode::Duotone => {
+                let light_gray_lut = build_light_duotone_gray_lut(paper_lin, ink_lin, luts);
+                let dr = ink_lin[0] - paper_lin[0];
+                let dg = ink_lin[1] - paper_lin[1];
+                let db = ink_lin[2] - paper_lin[2];
+                if opts.preserve_images {
+                    dispatch_themed_rows(
+                        src_raw,
+                        out_raw,
+                        w_u,
+                        h_u,
+                        &img_mask,
+                        tone_ref,
+                        paper,
+                        use_mask,
+                        false,
+                        false,
+                        |r_u8, g_u8, b_u8| {
+                            if r_u8 == g_u8 && g_u8 == b_u8 {
+                                let base = light_gray_lut[r_u8 as usize];
+                                return (base[0], base[1], base[2]);
+                            }
                             let lum_lin = 0.2126 * luts.s2l[r_u8 as usize]
                                 + 0.7152 * luts.s2l[g_u8 as usize]
                                 + 0.0722 * luts.s2l[b_u8 as usize];
-                            (1.0 - lum_lin).clamp(0.0, 1.0)
-                        };
-                        let lr = (paper_lin[0] + (ink_lin[0] - paper_lin[0]) * t).clamp(0.0, 1.0);
-                        let lg = (paper_lin[1] + (ink_lin[1] - paper_lin[1]) * t).clamp(0.0, 1.0);
-                        let lb = (paper_lin[2] + (ink_lin[2] - paper_lin[2]) * t).clamp(0.0, 1.0);
-                        let base_r = luts.l2s[((lr * 4095.0).round() as usize).min(4095)];
-                        let base_g = luts.l2s[((lg * 4095.0).round() as usize).min(4095)];
-                        let base_b = luts.l2s[((lb * 4095.0).round() as usize).min(4095)];
-
-                        if opts.preserve_images {
-                            let max_c = r_u8.max(g_u8).max(b_u8);
-                            let min_c = r_u8.min(g_u8).min(b_u8);
-                            let chroma = max_c - min_c;
-                            if chroma < 16 {
-                                (base_r, base_g, base_b)
-                            } else {
-                                let rf = f32::from(r_u8) / 255.0;
-                                let gf = f32::from(g_u8) / 255.0;
-                                let bf = f32::from(b_u8) / 255.0;
-                                let lum_srgb = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-                                let sat_weight =
-                                    ((f32::from(chroma) - 16.0) / 46.0).clamp(0.0, 1.0);
-                                let target_lum = if is_dark {
-                                    (0.20 + (1.0 - lum_srgb) * 0.72).clamp(0.22, 0.92)
-                                } else {
-                                    lum_srgb
-                                };
-                                let dl = target_lum - lum_srgb;
-                                let cr = (rf + dl).clamp(0.0, 1.0) * 255.0;
-                                let cg = (gf + dl).clamp(0.0, 1.0) * 255.0;
-                                let cb = (bf + dl).clamp(0.0, 1.0) * 255.0;
-                                (
-                                    (f32::from(base_r) * (1.0 - sat_weight) + cr * sat_weight)
-                                        .round()
-                                        .clamp(0.0, 255.0)
-                                        as u8,
-                                    (f32::from(base_g) * (1.0 - sat_weight) + cg * sat_weight)
-                                        .round()
-                                        .clamp(0.0, 255.0)
-                                        as u8,
-                                    (f32::from(base_b) * (1.0 - sat_weight) + cb * sat_weight)
-                                        .round()
-                                        .clamp(0.0, 255.0)
-                                        as u8,
-                                )
-                            }
-                        } else {
-                            (base_r, base_g, base_b)
-                        }
-                    }
-                };
-
-                // Blend preserved raster image pixel inside feathered PDFium image boxes
-                let img_w_u8 = mask_row.map_or(0, |row| row[x]);
-                if img_w_u8 == 0 {
-                    out_row[idx] = tr;
-                    out_row[idx + 1] = tg;
-                    out_row[idx + 2] = tb;
+                            let t = (1.0 - lum_lin).clamp(0.0, 1.0);
+                            let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
+                            let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
+                            let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
+                            let base = [
+                                luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
+                                luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
+                                luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
+                            ];
+                            preserve_chromatic_duotone::<false>(r_u8, g_u8, b_u8, base)
+                        },
+                    );
                 } else {
-                    let (ir, ig, ib) = if is_dark {
-                        // Gentle 0.90x anti-glare dimming preserving true photographic hues
-                        let dr = ((u16::from(orig_r) * 230) >> 8) as u8;
-                        let dg = ((u16::from(orig_g) * 230) >> 8) as u8;
-                        let db = ((u16::from(orig_b) * 230) >> 8) as u8;
-
-                        if opts.smart_diagram_adaptive {
-                            let max_c = orig_r.max(orig_g).max(orig_b);
-                            let min_c = orig_r.min(orig_g).min(orig_b);
-                            let chroma = max_c - min_c;
-                            if min_c > 234 && chroma < 14 {
-                                (tr, tg, tb)
-                            } else {
-                                (dr, dg, db)
+                    dispatch_themed_rows(
+                        src_raw,
+                        out_raw,
+                        w_u,
+                        h_u,
+                        &img_mask,
+                        tone_ref,
+                        paper,
+                        use_mask,
+                        false,
+                        false,
+                        |r_u8, g_u8, b_u8| {
+                            if r_u8 == g_u8 && g_u8 == b_u8 {
+                                let base = light_gray_lut[r_u8 as usize];
+                                return (base[0], base[1], base[2]);
                             }
-                        } else {
-                            (dr, dg, db)
-                        }
-                    } else {
-                        // Subtle 25% warm paper harmony for light tinted themes (eye_care/parchment)
-                        let hr = ((u32::from(orig_r) * (192 + (u32::from(paper[0]) >> 2))) >> 8)
-                            .min(255) as u8;
-                        let hg = ((u32::from(orig_g) * (192 + (u32::from(paper[1]) >> 2))) >> 8)
-                            .min(255) as u8;
-                        let hb = ((u32::from(orig_b) * (192 + (u32::from(paper[2]) >> 2))) >> 8)
-                            .min(255) as u8;
-                        (hr, hg, hb)
-                    };
-
-                    if img_w_u8 == 255 {
-                        out_row[idx] = ir;
-                        out_row[idx + 1] = ig;
-                        out_row[idx + 2] = ib;
-                    } else {
-                        let fw = u16::from(img_w_u8);
-                        let inv = 255 - fw;
-                        out_row[idx] = ((u16::from(tr) * inv + u16::from(ir) * fw) / 255) as u8;
-                        out_row[idx + 1] = ((u16::from(tg) * inv + u16::from(ig) * fw) / 255) as u8;
-                        out_row[idx + 2] = ((u16::from(tb) * inv + u16::from(ib) * fw) / 255) as u8;
-                    }
+                            let lum_lin = 0.2126 * luts.s2l[r_u8 as usize]
+                                + 0.7152 * luts.s2l[g_u8 as usize]
+                                + 0.0722 * luts.s2l[b_u8 as usize];
+                            let t = (1.0 - lum_lin).clamp(0.0, 1.0);
+                            let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
+                            let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
+                            let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
+                            (
+                                luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
+                                luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
+                                luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
+                            )
+                        },
+                    );
                 }
-                out_row[idx + 3] = a;
             }
-        };
-
-        if (w as usize) * (h as usize) >= 262_144 {
-            out_raw
-                .par_chunks_mut(row_bytes)
-                .enumerate()
-                .for_each(process_row);
-        } else {
-            out_raw
-                .chunks_mut(row_bytes)
-                .enumerate()
-                .for_each(process_row);
         }
 
         buf
@@ -764,51 +1191,57 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, radius: usize) {
 }
 
 fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+    if w == 0 || h == 0 {
+        return;
+    }
     if radius == 0 {
         dst.copy_from_slice(src);
         return;
     }
-    let diam = (2 * radius + 1) as f32;
-    let inv = 1.0 / diam;
 
-    for x in 0..w {
-        let first_idx = x * 4;
-        let mut acc = [
-            f32::from(src[first_idx]) * (radius + 1) as f32,
-            f32::from(src[first_idx + 1]) * (radius + 1) as f32,
-            f32::from(src[first_idx + 2]) * (radius + 1) as f32,
-            f32::from(src[first_idx + 3]) * (radius + 1) as f32,
-        ];
-        for j in 0..radius {
-            let idx = (j.min(h - 1) * w + x) * 4;
-            for c in 0..4 {
-                acc[c] += f32::from(src[idx + c]);
-            }
-        }
-        for y in 0..h {
-            let ri = (y + radius).min(h - 1);
-            let r_idx = (ri * w + x) * 4;
-            let l_idx = if y > radius {
-                ((y - radius - 1) * w + x) * 4
-            } else {
-                first_idx
-            };
-            if y > 0 {
-                for c in 0..4 {
-                    acc[c] += f32::from(src[r_idx + c]) - f32::from(src[l_idx + c]);
-                }
-            } else {
-                let r0_idx = (radius.min(h - 1) * w + x) * 4;
-                for c in 0..4 {
-                    acc[c] += f32::from(src[r0_idx + c]) - f32::from(src[first_idx + c]);
+    let row_bytes = w * 4;
+    let band_rows = h.div_ceil(rayon::current_num_threads().max(1)).max(1);
+    let band_bytes = band_rows * row_bytes;
+    let diam = (2 * radius + 1) as u32;
+    let half = radius as u32;
+    let r_isize = radius as isize;
+    let max_y = (h - 1) as isize;
+
+    dst.par_chunks_mut(band_bytes)
+        .enumerate()
+        .for_each(|(band_idx, dst_band)| {
+            let y_start = band_idx * band_rows;
+            let rows_in_band = dst_band.len() / row_bytes;
+            let mut acc = vec![0u32; row_bytes];
+
+            for dy in -r_isize..=r_isize {
+                let sy = (y_start as isize + dy).clamp(0, max_y) as usize;
+                let src_row = &src[sy * row_bytes..(sy + 1) * row_bytes];
+                for (a, &s) in acc.iter_mut().zip(src_row.iter()) {
+                    *a += u32::from(s);
                 }
             }
-            let out_idx = (y * w + x) * 4;
-            for c in 0..4 {
-                dst[out_idx + c] = (acc[c] * inv).round().clamp(0.0, 255.0) as u8;
+
+            for local_y in 0..rows_in_band {
+                let y = y_start + local_y;
+                let dst_row = &mut dst_band[local_y * row_bytes..(local_y + 1) * row_bytes];
+                for (d, &a) in dst_row.iter_mut().zip(acc.iter()) {
+                    *d = ((a + half) / diam) as u8;
+                }
+
+                if local_y + 1 < rows_in_band {
+                    let add_y = (y + radius + 1).min(h - 1);
+                    let sub_y = y.saturating_sub(radius);
+                    let add_row = &src[add_y * row_bytes..(add_y + 1) * row_bytes];
+                    let sub_row = &src[sub_y * row_bytes..(sub_y + 1) * row_bytes];
+                    for ((a, &add_v), &sub_v) in
+                        acc.iter_mut().zip(add_row.iter()).zip(sub_row.iter())
+                    {
+                        *a = *a + u32::from(add_v) - u32::from(sub_v);
+                    }
+                }
             }
-        }
-    }
+        });
 }
 
 /// Apply real separable 3-pass Gaussian blur (`blur_px` clamped to `0.0..=16.0`).
@@ -841,12 +1274,32 @@ pub fn apply_dim_overlay(img: &mut RgbaImage, dim_percent: f32) {
     if dim <= 1e-3 {
         return;
     }
+    let w = img.width() as usize;
+    let h = img.height() as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+
     let keep = 1.0 - (dim / 100.0);
-    img.as_mut().par_chunks_mut(4).for_each(|px| {
-        px[0] = (f32::from(px[0]) * keep).round().clamp(0.0, 255.0) as u8;
-        px[1] = (f32::from(px[1]) * keep).round().clamp(0.0, 255.0) as u8;
-        px[2] = (f32::from(px[2]) * keep).round().clamp(0.0, 255.0) as u8;
-    });
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = (i as f32 * keep).round().clamp(0.0, 255.0) as u8;
+    }
+
+    let row_bytes = w * 4;
+    let process_row = |row: &mut [u8]| {
+        for px in row.as_chunks_mut::<4>().0 {
+            px[0] = lut[usize::from(px[0])];
+            px[1] = lut[usize::from(px[1])];
+            px[2] = lut[usize::from(px[2])];
+        }
+    };
+
+    if w * h >= 262_144 {
+        img.as_mut().par_chunks_mut(row_bytes).for_each(process_row);
+    } else {
+        img.as_mut().chunks_mut(row_bytes).for_each(process_row);
+    }
 }
 
 /// Estimate automatic UI polarity (`Light` or `Dark`) from an image's average luminance.
@@ -951,6 +1404,7 @@ fn fill_circle_aa(img: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: [u8
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_line_aa(
     img: &mut RgbaImage,
     x0: f32,
@@ -1449,6 +1903,7 @@ pub fn render_custom_background(
 // ============================================================================
 
 /// Draw a soft rectangular drop shadow into `scene` for a page placed at `(px, py, pw, ph)`.
+#[allow(clippy::too_many_arguments)]
 fn draw_soft_shadow(
     scene: &mut RgbaImage,
     px: u32,

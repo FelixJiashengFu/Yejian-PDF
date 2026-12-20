@@ -19,23 +19,24 @@
 
 ```bash
 ./scripts/fetch-pdfium.sh
-cargo test --workspace --locked
+YEJIAN_PDFIUM_LIB_DIR="$PWD/vendor/pdfium" cargo test --workspace --locked
 cargo build --workspace --release --locked
-./target/release/yejian-pdf --sample
-./target/release/yejian-pdf-mcp doctor
+YEJIAN_PDFIUM_LIB_DIR="$PWD/vendor/pdfium" ./target/release/yejian-pdf --sample
+YEJIAN_PDFIUM_LIB_DIR="$PWD/vendor/pdfium" ./target/release/yejian-pdf-mcp doctor
 ```
 
 **Windows PowerShell**
 
 ```powershell
 .\scripts\fetch-pdfium.ps1
+$env:YEJIAN_PDFIUM_LIB_DIR = "$PWD\vendor\pdfium"
 cargo test --workspace --locked
 cargo build --workspace --release --locked
 .\target\release\yejian-pdf.exe --sample
 .\target\release\yejian-pdf-mcp.exe doctor
 ```
 
-取库脚本按架构下载 PDFium `chromium/8193`。从仓库运行时会自动发现 `vendor/pdfium`。分发二进制时，可以把对应平台的 `libpdfium.dylib`、`libpdfium.so` 或 `pdfium.dll` 放在二进制旁边，或使用 `YEJIAN_PDFIUM_LIB_DIR` 指定目录。 [PDFium 发布页](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8193)
+取库脚本按架构下载 PDFium `chromium/8193` 到 `vendor/pdfium`。出于安全考虑，程序不会自动从当前工作目录加载动态库；从源码运行测试或分发二进制时，可以把对应平台的 `libpdfium.dylib`、`libpdfium.so` 或 `pdfium.dll` 放在二进制旁边，或使用 `YEJIAN_PDFIUM_LIB_DIR` 指定目录。 [PDFium 发布页](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8193)
 
 只运行本地 MCP 服务时，可以用 `cargo build --locked --release -p yejian-mcp` 单独构建，无需构建桌面端。 [MCP 配置](../mcp/README.md)
 

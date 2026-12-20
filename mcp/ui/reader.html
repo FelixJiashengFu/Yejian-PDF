@@ -41,7 +41,7 @@
       /* Adaptive chrome variables (updated by applyBackdropStyles) */
       --ui-fg: #f2f4f8;
       --ui-fg-muted: #b6bfce;
-      --ui-fg-subtle: #8d97aa;
+      --ui-fg-subtle: #c6d5d9;
       --ui-surface: rgba(17, 20, 27, 0.90);
       --ui-surface-solid: #161922;
       --ui-surface-elevated: rgba(25, 29, 39, 0.94);
@@ -92,6 +92,7 @@
     [tabindex]:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
+      box-shadow: 0 0 0 2px var(--ui-surface-solid);
     }
 
     .sr-only {
@@ -244,7 +245,8 @@
     }
 
     .yejian-root.zen-mode.zen-reveal .topbar,
-    .yejian-root.zen-mode .topbar:focus-within {
+    .yejian-root.zen-mode .topbar:focus-within,
+    .yejian-root.zen-mode:has(#moreActionsPopover.open) .topbar {
       transform: translateY(0);
       opacity: 1;
     }
@@ -319,8 +321,10 @@
     }
 
     .doc-title {
+      margin: 0;
       font-size: 12.5px;
       font-weight: 500;
+      line-height: 1.3;
       color: var(--ui-fg);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -450,6 +454,8 @@
 
     .btn-sm {
       height: 26px;
+      min-height: 24px;
+      min-width: 24px;
       padding: 0 8px;
       font-size: 11.5px;
     }
@@ -511,6 +517,44 @@
       justify-content: space-between;
       font-size: 13px;
       font-weight: 600;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: 1.3;
+    }
+
+    .show-narrow {
+      display: none;
+    }
+
+    .more-actions-panel {
+      width: 224px;
+      gap: 6px;
+    }
+
+    .more-actions-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .more-action-item {
+      width: 100%;
+      justify-content: flex-start;
+      padding: 0 10px;
+      min-height: 34px;
+      height: auto;
+      gap: 8px;
+    }
+
+    .more-action-kbd {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ui-fg-subtle);
     }
 
     .row-flex {
@@ -596,14 +640,13 @@
       background: transparent;
       padding: 5px 4px;
       font-size: 12.5px;
-      outline: none;
     }
 
     .search-flag-btn {
       font-family: var(--font-mono);
       font-size: 11px;
       font-weight: 600;
-      height: 22px;
+      min-height: 24px;
       min-width: 24px;
       padding: 0 5px;
       border-radius: 4px;
@@ -611,6 +654,9 @@
       background: transparent;
       color: var(--ui-fg-muted);
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
 
     .search-flag-btn:hover {
@@ -1020,6 +1066,7 @@
     }
 
     .section-label {
+      margin: 0;
       font-size: 12px;
       font-weight: 600;
       color: var(--ui-fg);
@@ -1460,16 +1507,21 @@
 
     .page-slot-label {
       position: absolute;
-      bottom: -22px;
+      bottom: -28px;
       left: 50%;
       transform: translateX(-50%);
       font-family: var(--font-mono);
       font-size: 11px;
-      color: var(--ui-fg-muted);
+      color: var(--ui-fg);
+      background: var(--glass-tint-strong);
+      border-radius: var(--radius-pill);
+      padding: 4px 9px;
+      backdrop-filter: blur(12px) saturate(var(--glass-sat));
+      -webkit-backdrop-filter: blur(12px) saturate(var(--glass-sat));
+      box-shadow: 0 0 0 0.5px var(--glass-edge), 0 2px 8px rgba(0, 0, 0, 0.18);
       line-height: 1;
       white-space: nowrap;
       pointer-events: none;
-      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
     }
 
     /* Status Toast */
@@ -1610,11 +1662,14 @@
     }
 
     .yejian-root.zen-mode .bottombar {
-      opacity: 0.22;
+      transform: translate(-50%, calc(100% + 28px));
+      opacity: 0;
     }
 
+    .yejian-root.zen-mode.zen-reveal .bottombar,
     .yejian-root.zen-mode .bottombar:hover,
     .yejian-root.zen-mode .bottombar:focus-within {
+      transform: translate(-50%, 0);
       opacity: 1;
     }
 
@@ -1656,6 +1711,10 @@
       height: 28px;
       padding: 0 7px;
       border-radius: 6px;
+    }
+
+    .zoom-control-wrap {
+      position: relative;
     }
 
     .zoom-popover {
@@ -1703,19 +1762,42 @@
        Password Modal & Drag-Drop Overlay
        ========================================================================= */
     .modal-backdrop {
-      position: absolute;
+      position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.58);
-      backdrop-filter: blur(6px);
+      width: auto;
+      height: auto;
+      max-width: 100vw;
+      max-height: 100vh;
+      margin: auto;
+      padding: 16px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      overflow: visible;
       z-index: 60;
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 16px;
     }
 
+    .modal-backdrop[open],
     .modal-backdrop.open {
       display: flex;
+    }
+
+    .modal-backdrop::backdrop {
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(6px);
+    }
+
+    .modal-backdrop.fallback-open {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(6px);
     }
 
     .modal-card {
@@ -1764,6 +1846,10 @@
       .clarity-badge,
       .hide-narrow {
         display: none;
+      }
+
+      .show-narrow {
+        display: inline-flex;
       }
 
       .doc-title {
@@ -1815,11 +1901,12 @@
     :root {
       --glass-blur: 24px;
       --glass-sat: 1.32;
-      --glass-tint: rgba(24, 38, 43, 0.83);
+      --glass-tint: rgba(24, 38, 43, 0.90);
       --glass-tint-strong: rgba(21, 35, 40, 0.93);
       --glass-rim: rgba(255, 255, 255, 0.34);
       --glass-rim-far: rgba(255, 255, 255, 0.16);
       --glass-edge: rgba(0, 0, 0, 0.55);
+      --control-border: rgba(255, 255, 255, 0.42);
       --glass-fresnel: rgba(255, 255, 255, 0.07);
       --glass-spec: linear-gradient(180deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0) 52%);
       --glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.46), 0 1px 4px rgba(0, 0, 0, 0.34);
@@ -1829,23 +1916,24 @@
       --glass-well: rgba(255, 255, 255, 0.06);
       --glass-hover: rgba(255, 255, 255, 0.08);
       --glass-light: rgba(255, 255, 255, 0.16);
-      --glass-track: #3e4c51;
+      --glass-track: #768a91;
       --accent: #6edac7;
       --on-accent: #082c2d;
       --accent-hover: #89e6d6;
       --accent-soft: rgba(110, 218, 199, 0.16);
-      --accent-ring: rgba(110, 218, 199, 0.32);
+      --accent-ring: rgba(110, 218, 199, 0.72);
       --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
       --spring-soft: cubic-bezier(0.22, 1.2, 0.36, 1);
       --topbar-h: 58px;
     }
 
     :root[data-glass-tone="light"] {
-      --glass-tint: rgba(252, 250, 245, 0.84);
+      --glass-tint: rgba(252, 250, 245, 0.90);
       --glass-tint-strong: rgba(255, 253, 248, 0.93);
       --glass-rim: rgba(255, 255, 255, 0.96);
       --glass-rim-far: rgba(255, 255, 255, 0.58);
       --glass-edge: rgba(0, 0, 0, 0.10);
+      --control-border: rgba(14, 42, 42, 0.55);
       --glass-fresnel: rgba(255, 255, 255, 0.28);
       --glass-spec: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 55%);
       --glass-shadow: 0 8px 24px rgba(12, 36, 36, 0.12), 0 1px 4px rgba(12, 36, 36, 0.08);
@@ -1855,13 +1943,13 @@
       --glass-well: rgba(14, 54, 52, 0.065);
       --glass-hover: rgba(255, 255, 255, 0.55);
       --glass-light: rgba(255, 255, 255, 0.30);
-      --glass-track: #c1cfcd;
+      --glass-track: #6d7f7d;
       --accent: #0e6661;
       --on-accent: #fffaf6;
       --page-shadow: 0 12px 36px rgba(12, 36, 36, 0.15), 0 2px 5px rgba(12, 36, 36, 0.10);
       --accent-hover: #085952;
       --accent-soft: rgba(14, 102, 97, 0.12);
-      --accent-ring: rgba(14, 102, 97, 0.23);
+      --accent-ring: rgba(14, 102, 97, 0.78);
     }
 
     /* --- The glass recipe, shared by every floating surface -------------------------------- */
@@ -1988,7 +2076,7 @@
     .btn.outlined {
       border: none;
       background: var(--glass-well);
-      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+      box-shadow: inset 0 0 0 1px var(--control-border);
     }
 
     .btn.outlined:hover:not(:disabled) {
@@ -2083,21 +2171,45 @@
       border-radius: 12px;
       border: none;
       background: var(--glass-well);
-      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 0.5px var(--glass-edge);
-    }
-
-    .input-field:focus,
-    .select-field:focus,
-    .textarea-field:focus,
-    .page-input:focus {
-      box-shadow: inset 0 0 0 0.5px var(--glass-edge), 0 0 0 3px var(--accent-ring);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0 0 1px var(--control-border);
     }
 
     .search-input-wrap {
       border-radius: 999px;
       border: none;
       background: var(--glass-well);
-      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+      box-shadow: inset 0 0 0 1px var(--control-border);
+    }
+
+    .input-field:focus,
+    .select-field:focus,
+    .textarea-field:focus,
+    .page-input:focus,
+    .search-input-wrap:focus-within {
+      box-shadow:
+        inset 0 0 0 1px var(--control-border),
+        0 0 0 2px var(--ui-surface-solid),
+        0 0 0 4px var(--accent-ring);
+    }
+
+    .input-field:focus-visible,
+    .select-field:focus-visible,
+    .textarea-field:focus-visible,
+    .page-input:focus-visible,
+    .search-input-wrap:has(input:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      box-shadow:
+        inset 0 0 0 1px var(--control-border),
+        0 0 0 2px var(--ui-surface-solid),
+        0 0 0 4px var(--accent-ring);
+    }
+
+    @supports selector(:has(*)) {
+      .search-input-wrap:has(input:focus-visible) input:focus-visible {
+        outline: 2px solid transparent;
+        box-shadow: none;
+      }
     }
 
     .search-flag-btn {
@@ -2378,7 +2490,7 @@
       height: 28px;
       border: none;
       background: var(--glass-track);
-      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22), inset 0 0 0 0.5px var(--glass-edge);
+      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22), inset 0 0 0 1px var(--control-border);
       transition: background 0.25s ease;
     }
 
@@ -2470,7 +2582,13 @@
     }
 
     /* Dialog: resting glass over a dimmed, blurred scene. */
-    .modal-backdrop {
+    .modal-backdrop::backdrop {
+      background: rgba(0, 0, 0, 0.32);
+      -webkit-backdrop-filter: blur(10px) saturate(1.2);
+      backdrop-filter: blur(10px) saturate(1.2);
+    }
+
+    .modal-backdrop.fallback-open {
       background: rgba(0, 0, 0, 0.32);
       -webkit-backdrop-filter: blur(10px) saturate(1.2);
       backdrop-filter: blur(10px) saturate(1.2);
@@ -2558,6 +2676,39 @@
       }
     }
 
+    @media (max-width: 440px) {
+      .topbar .action-cluster .btn.icon-only,
+      .topbar .action-cluster .btn-pill-appearance,
+      .topbar #askAiBtn {
+        width: 28px;
+        height: 28px;
+        padding: 0;
+      }
+
+      .bottombar {
+        width: max-content;
+        flex-wrap: wrap;
+        justify-content: center;
+        row-gap: 4px;
+        column-gap: 2px;
+        border-radius: 20px;
+        padding: 5px 8px;
+      }
+
+      .bottombar .v-divider {
+        display: none;
+      }
+
+      .bottombar .zoom-control-wrap {
+        position: static;
+      }
+
+      .zoom-popover {
+        bottom: calc(100% + 8px);
+        max-width: calc(100vw - 24px);
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .btn,
       .seg-tab,
@@ -2601,7 +2752,7 @@
 
     <!-- Drag & Drop Overlay -->
     <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
-      <svg class="icon-svg" style="width:36px;height:36px;color:#6edac7;" viewBox="0 0 24 24">
+      <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:36px;height:36px;color:#6edac7;" viewBox="0 0 24 24">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
         <polyline points="14 2 14 8 20 8"></polyline>
         <line x1="12" y1="18" x2="12" y2="12"></line>
@@ -2622,7 +2773,7 @@
         </div>
         <span class="v-divider" aria-hidden="true"></span>
         <div class="doc-meta">
-          <span class="doc-title" id="docTitle" title="安静的力量 · 页间示例">安静的力量 · 示例</span>
+          <h1 class="doc-title" id="docTitle" title="安静的力量 · 页间示例">安静的力量 · 示例</h1>
           <span class="doc-pages" id="docPagesBadge">· 4 页</span>
         </div>
         <span class="clarity-badge" id="clarityBadge" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
@@ -2632,20 +2783,20 @@
         <input type="file" id="fileInput" accept=".pdf,application/pdf" class="hidden" />
 
         <button class="btn icon-only" id="openMenuBtn" title="打开 PDF / 最近阅读 (Ctrl/⌘+O)" aria-label="打开 PDF" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
           </svg>
         </button>
 
         <button class="btn icon-only" id="toggleSearchBtn" title="全文搜索 (Ctrl/⌘+F)" aria-label="全文搜索" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
         </button>
 
         <button class="btn icon-only" id="toggleDrawerBtn" title="目录 / 缩略图 / 笔记 (T)" aria-label="文档侧边栏" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <rect x="3" y="4" width="18" height="16" rx="2"></rect>
             <line x1="9" y1="4" x2="9" y2="20"></line>
             <line x1="13" y1="9" x2="17" y2="9"></line>
@@ -2654,14 +2805,14 @@
         </button>
 
         <button class="btn icon-only hide-narrow" id="toggleDualBtn" title="单页 / 双页对开模式 (D)" aria-label="双页模式" aria-pressed="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2z"></path>
             <path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>
           </svg>
         </button>
 
         <button class="btn icon-only hide-narrow" id="toggleRulerBtn" title="阅读专注标尺 (R)" aria-label="阅读标尺" aria-pressed="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <line x1="3" y1="7" x2="21" y2="7"></line>
             <rect x="3" y="10" width="18" height="4" rx="1"></rect>
             <line x1="3" y1="17" x2="21" y2="17"></line>
@@ -2669,7 +2820,7 @@
         </button>
 
         <button class="btn btn-pill-appearance" id="toggleAppearanceBtn" title="阅读外观与清晰度 (B)" aria-label="阅读外观" aria-expanded="false">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="12" cy="12" r="9"></circle>
             <path d="M12 3a9 9 0 0 0 0 18v-9z"></path>
             <circle cx="15.5" cy="9" r="1"></circle>
@@ -2679,7 +2830,7 @@
         </button>
 
         <button class="btn icon-only" id="toggleFullscreenBtn" title="禅定全屏 (F)" aria-label="全屏阅读" aria-pressed="false">
-          <svg class="icon-svg" id="fullscreenIcon" viewBox="0 0 24 24">
+          <svg class="icon-svg" id="fullscreenIcon" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <polyline points="15 3 21 3 21 9"></polyline>
             <polyline points="9 21 3 21 3 15"></polyline>
             <line x1="21" y1="3" x2="14" y2="10"></line>
@@ -2687,8 +2838,16 @@
           </svg>
         </button>
 
+        <button class="btn icon-only show-narrow" id="moreActionsBtn" title="更多操作（双页 / 标尺 / 适合整页）" aria-label="更多操作" aria-expanded="false" aria-haspopup="true" aria-controls="moreActionsPopover">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <circle cx="5" cy="12" r="1.5" fill="currentColor"></circle>
+            <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
+            <circle cx="19" cy="12" r="1.5" fill="currentColor"></circle>
+          </svg>
+        </button>
+
         <button class="btn outlined hidden" id="askAiBtn" aria-label="AI 总结" title="发送当前页给 AI 助手提炼要点">
-          <svg class="icon-svg" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"></path>
           </svg>
           <span>AI 总结</span>
@@ -2699,9 +2858,9 @@
     <!-- Open Document / Recent Popover -->
     <div class="floating-panel" id="openPopover" role="dialog" aria-label="打开 PDF 文档">
       <div class="panel-title-row">
-        <span>打开文档</span>
+        <h2 class="panel-title">打开文档</h2>
         <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" aria-label="关闭">
-          <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="row-flex">
@@ -2709,12 +2868,14 @@
         <button class="btn outlined" id="openSampleBtn">内置示例</button>
       </div>
       <div class="row-flex">
+        <label class="sr-only" for="pathInput">本地 PDF 绝对路径</label>
         <input type="text" id="pathInput" class="input-field" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
         <button class="btn outlined" id="openPathBtn">载入</button>
       </div>
       <div id="standaloneServerBox" class="hidden" style="display:flex;flex-direction:column;gap:6px;padding-top:4px;border-top:1px solid var(--ui-border);">
         <div class="section-hint">本地 MCP HTTP 连接（可选）</div>
         <div class="row-flex">
+          <label class="sr-only" for="mcpUrlInput">本地 MCP HTTP 地址</label>
           <input type="url" id="mcpUrlInput" class="input-field" placeholder="http://127.0.0.1:3333/mcp" style="flex:1;" />
           <button class="btn outlined btn-sm" id="connectMcpBtn">连接</button>
         </div>
@@ -2722,10 +2883,47 @@
       </div>
       <div>
         <div class="section-head" style="margin-bottom:6px;">
-          <span class="section-label">最近阅读</span>
+          <h3 class="section-label">最近阅读</h3>
           <span class="section-hint" id="modeIndicator">DEMO</span>
         </div>
         <div class="recent-list" id="recentList"></div>
+      </div>
+    </div>
+
+    <!-- Narrow-Viewport Overflow Menu (<= 780px) -->
+    <div class="floating-panel more-actions-panel" id="moreActionsPopover" role="dialog" aria-label="更多阅读操作">
+      <div class="panel-title-row">
+        <h2 class="panel-title">更多操作</h2>
+        <button class="btn icon-only btn-sm" id="closeMoreActionsBtn" aria-label="关闭更多操作">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="more-actions-list">
+        <button class="btn more-action-item" id="moreDualBtn" aria-pressed="false">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2z"></path>
+            <path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>
+          </svg>
+          <span>双页模式</span>
+          <span class="more-action-kbd" aria-hidden="true">D</span>
+        </button>
+        <button class="btn more-action-item" id="moreRulerBtn" aria-pressed="false">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <line x1="3" y1="7" x2="21" y2="7"></line>
+            <rect x="3" y="10" width="18" height="4" rx="1"></rect>
+            <line x1="3" y1="17" x2="21" y2="17"></line>
+          </svg>
+          <span>阅读标尺</span>
+          <span class="more-action-kbd" aria-hidden="true">R</span>
+        </button>
+        <button class="btn more-action-item" id="moreFitPageBtn" aria-pressed="false">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+            <polyline points="9 12 12 9 15 12"></polyline>
+            <polyline points="9 15 12 12 15 15"></polyline>
+          </svg>
+          <span>适合整页</span>
+        </button>
       </div>
     </div>
 
@@ -2733,27 +2931,27 @@
     <div class="floating-panel search-panel" id="searchBar" role="search" aria-label="文档全文搜索">
       <div class="search-controls">
         <div class="search-input-wrap">
-          <svg class="icon-svg" style="width:14px;height:14px;color:var(--ui-fg-subtle);" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:14px;height:14px;color:var(--ui-fg-subtle);" viewBox="0 0 24 24">
             <circle cx="11" cy="11" r="7"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
           <input type="search" id="searchInput" placeholder="搜索文档内容… (Enter 查找)" aria-label="搜索关键词" />
-          <button class="search-flag-btn" id="searchCaseBtn" title="区分大小写" aria-pressed="false">Aa</button>
-          <button class="search-flag-btn" id="searchRegexBtn" title="正则表达式搜索" aria-pressed="false">.*</button>
+          <button class="search-flag-btn" id="searchCaseBtn" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
+          <button class="search-flag-btn" id="searchRegexBtn" title="正则表达式搜索" aria-label="正则表达式搜索" aria-pressed="false">.*</button>
         </div>
         <button class="btn btn-accent btn-sm" id="searchGoBtn">查找</button>
         <button class="btn icon-only btn-sm" id="closeSearchBtn" aria-label="关闭搜索">
-          <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <div class="search-meta-row">
-        <span id="searchCounter">输入关键词以检索全文</span>
+        <span id="searchCounter" role="status" aria-live="polite" aria-atomic="true">输入关键词以检索全文</span>
         <div class="row-flex">
           <button class="btn icon-only btn-sm outlined" id="searchPrevBtn" title="上一处匹配" aria-label="上一处匹配" disabled>
-            <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
+            <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"></polyline></svg>
           </button>
           <button class="btn icon-only btn-sm outlined" id="searchNextBtn" title="下一处匹配" aria-label="下一处匹配" disabled>
-            <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
         </div>
       </div>
@@ -2761,7 +2959,7 @@
     </div>
 
     <!-- Transient Status Toast -->
-    <div class="status-toast hidden" id="statusBanner" role="status" aria-live="polite"></div>
+    <div class="status-toast hidden" id="statusBanner" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- Main Workspace -->
     <div class="workspace-area">
@@ -2770,30 +2968,30 @@
         <div class="drawer-top">
           <div class="row-flex">
             <div class="segmented-tabs" role="tablist" aria-label="导航面板标签">
-              <button class="seg-tab active" role="tab" aria-selected="true" data-lefttab="thumbs">缩略图</button>
-              <button class="seg-tab" role="tab" aria-selected="false" data-lefttab="outline">目录</button>
-              <button class="seg-tab" role="tab" aria-selected="false" data-lefttab="notes">笔记</button>
+              <button class="seg-tab active" id="tabLeftThumbs" role="tab" aria-selected="true" aria-controls="panelThumbs" tabindex="0" data-lefttab="thumbs">缩略图</button>
+              <button class="seg-tab" id="tabLeftOutline" role="tab" aria-selected="false" aria-controls="panelOutline" tabindex="-1" data-lefttab="outline">目录</button>
+              <button class="seg-tab" id="tabLeftNotes" role="tab" aria-selected="false" aria-controls="panelNotes" tabindex="-1" data-lefttab="notes">笔记</button>
             </div>
             <button class="btn icon-only btn-sm" id="closeLeftDrawerBtn" aria-label="关闭左侧栏">
-              <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
         </div>
 
-        <div class="drawer-body" id="panelThumbs" role="tabpanel">
+        <div class="drawer-body" id="panelThumbs" role="tabpanel" aria-labelledby="tabLeftThumbs">
           <div class="thumb-grid" id="thumbGrid"></div>
           <button class="btn outlined hidden" id="thumbLoadMoreBtn" style="width:100%;">加载更多缩略图</button>
         </div>
 
-        <div class="drawer-body hidden" id="panelOutline" role="tabpanel">
+        <div class="drawer-body hidden" id="panelOutline" role="tabpanel" aria-labelledby="tabLeftOutline">
           <ul class="outline-list" id="outlineTree"></ul>
         </div>
 
-        <div class="drawer-body hidden" id="panelNotes" role="tabpanel">
+        <div class="drawer-body hidden" id="panelNotes" role="tabpanel" aria-labelledby="tabLeftNotes">
           <div id="annotationSyncBanner" class="inline-retry-banner hidden" role="status" aria-live="polite"></div>
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label">页签书签</span>
+              <h2 class="section-label">页签书签</h2>
               <button class="btn outlined btn-sm" id="toggleBookmarkBtn">收藏当前页</button>
             </div>
             <div id="bookmarksList" style="display:flex;flex-direction:column;gap:6px;"></div>
@@ -2801,7 +2999,7 @@
 
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label" id="noteEditorLabel">第 1 页阅读笔记</span>
+              <h2 class="section-label"><label id="noteEditorLabel" for="noteInput">第 1 页阅读笔记</label></h2>
               <button class="btn btn-accent btn-sm" id="saveNoteBtn">保存笔记</button>
             </div>
             <textarea id="noteInput" class="textarea-field" rows="3" placeholder="在此记录关键结论、公式推导或批注…"></textarea>
@@ -2809,7 +3007,7 @@
 
           <div class="notes-section" style="flex:1;">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label">全部笔记</span>
+              <h2 class="section-label">全部笔记</h2>
               <span class="section-hint" id="notesCountHint">0 条</span>
             </div>
             <div id="notesList" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -2833,17 +3031,19 @@
           </div>
         </div>
         <div class="page-spread" id="pageSpread">
-          <div class="page-slot" id="pageSlotA">
+          <div class="page-slot" id="pageSlotA" role="region" aria-label="第 1 页，共 1 页">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
-            <canvas id="pageCanvasA" class="page-canvas crisp-1to1"></canvas>
-            <div class="highlight-layer" id="highlightLayerA"></div>
-            <div class="page-slot-label hidden" id="pageLabelA"></div>
+            <canvas id="pageCanvasA" class="page-canvas crisp-1to1" role="img" aria-label="PDF 页面图像加载中"></canvas>
+            <div class="highlight-layer" id="highlightLayerA" aria-hidden="true"></div>
+            <div class="page-slot-label hidden" id="pageLabelA" aria-hidden="true"></div>
+            <div class="sr-only" id="pageTextLayerA"></div>
           </div>
-          <div class="page-slot hidden" id="pageSlotB">
+          <div class="page-slot hidden" id="pageSlotB" role="region">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
-            <canvas id="pageCanvasB" class="page-canvas crisp-1to1"></canvas>
-            <div class="highlight-layer" id="highlightLayerB"></div>
-            <div class="page-slot-label hidden" id="pageLabelB"></div>
+            <canvas id="pageCanvasB" class="page-canvas crisp-1to1" aria-hidden="true"></canvas>
+            <div class="highlight-layer" id="highlightLayerB" aria-hidden="true"></div>
+            <div class="page-slot-label hidden" id="pageLabelB" aria-hidden="true"></div>
+            <div class="sr-only" id="pageTextLayerB"></div>
           </div>
         </div>
       </main>
@@ -2858,14 +3058,14 @@
               <p class="appearance-sub">背景与纸墨，各自成景。</p>
             </div>
             <button class="btn icon-only btn-sm" id="closeAppearanceBtn" aria-label="关闭外观面板">
-              <svg class="icon-svg" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
           <div class="underline-tabs" role="tablist" aria-label="外观分类">
-            <button class="underline-tab active" role="tab" aria-selected="true" data-apptab="ink">
+            <button class="underline-tab active" id="tabAppInk" role="tab" aria-selected="true" aria-controls="appTabInk" tabindex="0" data-apptab="ink">
               纸墨 <span class="count">15</span>
             </button>
-            <button class="underline-tab" role="tab" aria-selected="false" data-apptab="bg">
+            <button class="underline-tab" id="tabAppBg" role="tab" aria-selected="false" aria-controls="appTabBg" tabindex="-1" data-apptab="bg">
               背景 <span class="count">24</span>
             </button>
           </div>
@@ -2873,10 +3073,10 @@
 
         <div class="drawer-body">
           <!-- Tab: 15 Paper-Ink Themes + Custom Paper-Ink -->
-          <div id="appTabInk" style="display:flex;flex-direction:column;gap:16px;">
+          <div id="appTabInk" role="tabpanel" aria-labelledby="tabAppInk" style="display:flex;flex-direction:column;gap:16px;">
             <div>
               <div class="section-head">
-                <span class="section-label">页面纸墨</span>
+                <h3 class="section-label">页面纸墨</h3>
                 <span class="section-hint">15 PRESETS</span>
               </div>
               <div class="ink-grid" id="inkGrid"></div>
@@ -2884,7 +3084,7 @@
 
             <div>
               <div class="section-head">
-                <span class="section-label">自定义纸墨</span>
+                <h3 class="section-label">自定义纸墨</h3>
                 <span class="section-hint">CUSTOM</span>
               </div>
               <div class="custom-ink-box" id="customInkPreview">
@@ -2910,29 +3110,30 @@
           </div>
 
           <!-- Tab: 24 Reading Backgrounds + Custom Background -->
-          <div id="appTabBg" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+          <div id="appTabBg" class="hidden" role="tabpanel" aria-labelledby="tabAppBg" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div class="section-head">
-                <span class="section-label">阅读背景</span>
+                <h3 class="section-label">阅读背景</h3>
                 <span class="section-hint">24 SCENES</span>
               </div>
               <div class="group-pills" role="tablist" aria-label="背景分组">
-                <button class="group-pill active" data-bggroup="solid">素色</button>
-                <button class="group-pill" data-bggroup="gradient">渐变</button>
-                <button class="group-pill" data-bggroup="texture">纹理</button>
-                <button class="group-pill" data-bggroup="atmosphere">氛围</button>
+                <button class="group-pill" id="tabBgGroupSolid" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="solid">素色</button>
+                <button class="group-pill" id="tabBgGroupGradient" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="gradient">渐变</button>
+                <button class="group-pill" id="tabBgGroupTexture" role="tab" aria-selected="false" aria-controls="bgGrid" tabindex="-1" data-bggroup="texture">纹理</button>
+                <button class="group-pill active" id="tabBgGroupAtmosphere" role="tab" aria-selected="true" aria-controls="bgGrid" tabindex="0" data-bggroup="atmosphere">氛围</button>
               </div>
-              <div class="bg-grid" id="bgGrid"></div>
+              <div class="bg-grid" id="bgGrid" role="tabpanel" aria-labelledby="tabBgGroupAtmosphere"></div>
             </div>
 
             <div class="control-card">
               <div class="section-head" style="margin-bottom:0;">
-                <span class="section-label">自定义背景图</span>
+                <h3 class="section-label">自定义背景图</h3>
                 <button class="btn btn-sm" id="clearCustomBgBtn" style="color:var(--ui-fg-muted);">清除</button>
               </div>
               <input type="file" id="customBgFile" accept="image/*" class="hidden" />
               <div class="row-flex">
                 <button class="btn outlined btn-sm" id="uploadBgBtn" style="flex:1;">本地图片</button>
+                <label class="sr-only" for="customBgUrlInput">自定义背景图 URL</label>
                 <input type="url" id="customBgUrlInput" class="input-field" placeholder="或输入图片 URL" style="flex:1.4;padding:4px 7px;font-size:11.5px;" />
                 <button class="btn outlined btn-sm" id="applyBgUrlBtn">应用</button>
               </div>
@@ -2951,7 +3152,7 @@
                 <input type="range" id="blurSlider" min="0" max="16" step="1" value="0" aria-label="背景虚化" />
               </div>
               <div class="slider-head">
-                <span>界面文字色调</span>
+                <label for="uiToneSelect">界面文字色调</label>
                 <select id="uiToneSelect" class="select-field" style="padding:4px 8px;font-size:11.5px;">
                   <option value="auto">自动适配</option>
                   <option value="dark">浅色文字（配深背景）</option>
@@ -2964,7 +3165,7 @@
           <!-- Always-Accessible Clarity & Smart Image Controls -->
           <div class="control-card">
             <div class="section-head" style="margin-bottom:0;">
-              <span class="section-label">清晰度与护图</span>
+              <h3 class="section-label">清晰度与护图</h3>
               <span class="section-hint">CLARITY</span>
             </div>
             <label class="switch-row">
@@ -2989,6 +3190,30 @@
               <input type="range" id="sharpenSlider" min="0" max="100" step="5" value="0" aria-label="文字锐度" />
             </div>
           </div>
+
+          <!-- Keyboard Shortcuts Accessibility Controls -->
+          <div class="control-card" id="shortcutsControlCard">
+            <div class="section-head" style="margin-bottom:0;">
+              <h3 class="section-label">键盘快捷键</h3>
+              <span class="section-hint">SHORTCUTS</span>
+            </div>
+            <label class="switch-row">
+              <span class="switch-copy">
+                <span class="switch-title">启用单键快捷键</span>
+                <span class="switch-desc">关闭后停用裸字符键，避免语音输入误触</span>
+              </span>
+              <input type="checkbox" id="singleKeyShortcutsToggle" class="switch-input" checked />
+            </label>
+            <div class="slider-head">
+              <label for="shortcutModeSelect">触发方式</label>
+              <select id="shortcutModeSelect" class="select-field" aria-label="单键快捷键模式" style="padding:4px 8px;font-size:11.5px;">
+                <option value="on">直接单键 (默认)</option>
+                <option value="modifier">组合键 (需按 Alt+Shift)</option>
+                <option value="off">全部关闭</option>
+              </select>
+            </div>
+            <span class="switch-desc">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
+          </div>
         </div>
 
         <div class="drawer-footer">
@@ -3001,49 +3226,49 @@
     <!-- Floating Bottom Reading Capsule -->
     <footer class="bottombar" id="bottombar" role="navigation" aria-label="翻页与缩放控制">
       <button class="btn icon-only btn-sm" id="prevBtn" title="上一页 (← / PageUp)" aria-label="上一页">
-        <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
       </button>
       <input type="number" id="pageInput" class="page-input" min="1" value="1" aria-label="当前页码" />
       <span class="page-total" id="totalPagesLabel">/ 4</span>
       <button class="btn icon-only btn-sm" id="nextBtn" title="下一页 (→ / PageDown)" aria-label="下一页">
-        <svg class="icon-svg" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
       </button>
 
       <span class="v-divider" aria-hidden="true"></span>
 
       <button class="btn icon-only btn-sm" id="zoomOutBtn" title="缩小 (-)" aria-label="缩小">
-        <svg class="icon-svg" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
-      <div style="position:relative;">
-        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-expanded="false">100%</button>
+      <div class="zoom-control-wrap">
+        <button class="btn zoom-pill-btn" id="zoomBtn" title="选择缩放比例 (25%–500%)" aria-label="选择缩放比例，当前 100%" aria-haspopup="menu" aria-controls="zoomPopover" aria-expanded="false">100%</button>
         <div class="zoom-popover" id="zoomPopover" role="menu" aria-label="缩放预设">
-          <button class="zoom-preset-btn" data-zoom="50">50%</button>
-          <button class="zoom-preset-btn" data-zoom="75">75%</button>
-          <button class="zoom-preset-btn" data-zoom="100">100%</button>
-          <button class="zoom-preset-btn" data-zoom="125">125%</button>
-          <button class="zoom-preset-btn" data-zoom="150">150%</button>
-          <button class="zoom-preset-btn" data-zoom="200">200%</button>
-          <button class="zoom-preset-btn" data-zoom="300">300%</button>
-          <button class="zoom-preset-btn" data-zoom="400">400%</button>
-          <button class="zoom-preset-btn" data-zoom="500">500%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="50">50%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="75">75%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="true" tabindex="-1" data-zoom="100">100%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="125">125%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="150">150%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="200">200%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="300">300%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="400">400%</button>
+          <button class="zoom-preset-btn" role="menuitemradio" aria-checked="false" tabindex="-1" data-zoom="500">500%</button>
         </div>
       </div>
 
       <button class="btn icon-only btn-sm" id="zoomInBtn" title="放大 (+)" aria-label="放大">
-        <svg class="icon-svg" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
       </button>
 
-      <button class="btn icon-only btn-sm" id="fitWidthBtn" title="适合宽度 (0)" aria-label="适合宽度">
-        <svg class="icon-svg" viewBox="0 0 24 24">
+      <button class="btn icon-only btn-sm" id="fitWidthBtn" title="适合宽度 (0)" aria-label="适合宽度" aria-pressed="true">
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="7 8 3 12 7 16"></polyline>
           <polyline points="17 8 21 12 17 16"></polyline>
           <line x1="3" y1="12" x2="21" y2="12"></line>
         </svg>
       </button>
 
-      <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" title="适合整页" aria-label="适合整页">
-        <svg class="icon-svg" viewBox="0 0 24 24">
+      <button class="btn icon-only btn-sm hide-narrow" id="fitPageBtn" title="适合整页" aria-label="适合整页" aria-pressed="false">
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <rect x="4" y="4" width="16" height="16" rx="2"></rect>
           <polyline points="9 12 12 9 15 12"></polyline>
           <polyline points="9 15 12 12 15 15"></polyline>
@@ -3051,39 +3276,40 @@
       </button>
 
       <button class="btn icon-only btn-sm" id="rotateBtn" title="顺时针旋转 90° (Shift+R)" aria-label="旋转页面">
-        <svg class="icon-svg" viewBox="0 0 24 24">
+        <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
       </button>
 
       <button class="btn icon-only btn-sm" id="quickBookmarkBtn" title="收藏当前页" aria-label="收藏当前页" aria-pressed="false">
-        <svg class="icon-svg" id="quickBookmarkSvg" viewBox="0 0 24 24">
+        <svg class="icon-svg" id="quickBookmarkSvg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
           <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
         </svg>
       </button>
     </footer>
 
     <!-- Encrypted PDF Password Modal (Never Bypassed) -->
-    <div class="modal-backdrop" id="passwordModal" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+    <dialog class="modal-backdrop" id="passwordModal" aria-labelledby="passwordModalTitle">
       <div class="modal-card">
         <div class="row-flex" style="gap:8px;">
-          <svg class="icon-svg" style="color:var(--accent);" viewBox="0 0 24 24">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" style="color:var(--accent);" viewBox="0 0 24 24">
             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
           </svg>
-          <strong id="passwordModalTitle" style="font-size:14px;">此 PDF 受密码保护</strong>
+          <h2 id="passwordModalTitle" style="margin:0;font-size:14px;font-weight:700;">此 PDF 受密码保护</h2>
         </div>
         <p id="passwordPromptHint" style="margin:0;font-size:12px;color:var(--ui-fg-muted);line-height:1.5;">
           请输入打开密码以继续阅读。
         </p>
-        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" autocomplete="off" />
+        <label class="sr-only" for="passwordInput">文档密码</label>
+        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" aria-describedby="passwordPromptHint" autocomplete="off" autofocus />
         <div class="row-flex" style="justify-content:flex-end;gap:8px;">
-          <button class="btn outlined" id="passwordCancelBtn">取消</button>
-          <button class="btn btn-accent" id="passwordSubmitBtn">解锁并打开</button>
+          <button class="btn outlined" id="passwordCancelBtn" type="button">取消</button>
+          <button class="btn btn-accent" id="passwordSubmitBtn" type="button">解锁并打开</button>
         </div>
       </div>
-    </div>
+    </dialog>
   </div>
 
   <script>
@@ -3152,6 +3378,205 @@
          2. Safe Utilities & Linear-Light Color LUTs
          ========================================================================= */
       const $ = (id) => document.getElementById(id);
+
+      /* =========================================================================
+         2a. Shared ARIA Widget Helpers (Tablist, Menu Popover, Toggle, Current, Live)
+         ========================================================================= */
+      function setPressedState(el, isPressed, activeClass = 'active') {
+        if (!el) return;
+        const pressed = Boolean(isPressed);
+        el.classList.toggle(activeClass, pressed);
+        el.setAttribute('aria-pressed', String(pressed));
+      }
+
+      function setCurrentState(el, isCurrent, token = 'page', activeClass = 'active') {
+        if (!el) return;
+        const active = Boolean(isCurrent);
+        el.classList.toggle(activeClass, active);
+        if (active) {
+          el.setAttribute('aria-current', token);
+        } else {
+          el.removeAttribute('aria-current');
+        }
+      }
+
+      function announceLiveStatus(el, message, { assertive = false } = {}) {
+        if (!el) return;
+        el.setAttribute('role', assertive ? 'alert' : 'status');
+        el.setAttribute('aria-live', assertive ? 'assertive' : 'polite');
+        el.setAttribute('aria-atomic', 'true');
+        el.textContent = message;
+      }
+
+      function createTablistController({ container, tabSelector, getKey, sharedPanel = null, onSelect }) {
+        const tabs = Array.from(container.querySelectorAll(tabSelector));
+
+        function sync(activeKey) {
+          let activeTab = null;
+          tabs.forEach((tab) => {
+            const isActive = getKey(tab) === activeKey;
+            tab.setAttribute('role', 'tab');
+            tab.classList.toggle('active', isActive);
+            tab.setAttribute('aria-selected', String(isActive));
+            tab.setAttribute('tabindex', isActive ? '0' : '-1');
+            if (isActive) activeTab = tab;
+          });
+          if (sharedPanel && activeTab && activeTab.id) {
+            sharedPanel.setAttribute('role', 'tabpanel');
+            sharedPanel.setAttribute('aria-labelledby', activeTab.id);
+          }
+        }
+
+        function activateTab(tab, { focus = false } = {}) {
+          if (!tab) return;
+          const key = getKey(tab);
+          sync(key);
+          if (typeof onSelect === 'function') onSelect(key, tab);
+          if (focus) tab.focus();
+        }
+
+        tabs.forEach((tab, idx) => {
+          tab.addEventListener('click', () => activateTab(tab, { focus: false }));
+          tab.addEventListener('keydown', (e) => {
+            let nextIdx = -1;
+            if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+            else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (e.key === 'Home') nextIdx = 0;
+            else if (e.key === 'End') nextIdx = tabs.length - 1;
+            if (nextIdx === -1) return;
+            e.preventDefault();
+            e.stopPropagation();
+            activateTab(tabs[nextIdx], { focus: true });
+          });
+        });
+
+        return { sync, activateTab, tabs };
+      }
+
+      function createMenuPopoverController({ trigger, menu, itemSelector, onSelect, overlayManager = null, overlayId = null }) {
+        const items = Array.from(menu.querySelectorAll(itemSelector));
+        trigger.setAttribute('aria-haspopup', 'menu');
+        if (menu.id) trigger.setAttribute('aria-controls', menu.id);
+
+        function isOpen() {
+          if (overlayManager && overlayId) return overlayManager.isOpen(overlayId);
+          return menu.classList.contains('open');
+        }
+
+        function focusItem(index) {
+          if (!items.length) return;
+          const wrapped = ((index % items.length) + items.length) % items.length;
+          items[wrapped].focus();
+        }
+
+        function getCheckedIndex() {
+          return items.findIndex((item) => item.getAttribute('aria-checked') === 'true');
+        }
+
+        function open({ focusStrategy = 'checked' } = {}) {
+          if (overlayManager && overlayId) {
+            overlayManager.open(overlayId, { trigger, skipInitialFocus: true });
+          } else {
+            menu.classList.add('open');
+            trigger.setAttribute('aria-expanded', 'true');
+          }
+          const checkedIdx = getCheckedIndex();
+          if (focusStrategy === 'last') {
+            focusItem(checkedIdx >= 0 ? checkedIdx : items.length - 1);
+          } else {
+            focusItem(checkedIdx >= 0 ? checkedIdx : 0);
+          }
+        }
+
+        function close({ restoreFocus = false } = {}) {
+          if (overlayManager && overlayId) {
+            overlayManager.close(overlayId, { restoreFocus, forceRestore: restoreFocus });
+            return;
+          }
+          const wasOpen = isOpen();
+          menu.classList.remove('open');
+          trigger.setAttribute('aria-expanded', 'false');
+          if (restoreFocus && wasOpen) {
+            trigger.focus();
+          }
+        }
+
+        function toggle() {
+          if (isOpen()) close({ restoreFocus: false });
+          else open({ focusStrategy: 'checked' });
+        }
+
+        function syncChecked(predicate) {
+          items.forEach((item) => {
+            const checked = Boolean(predicate(item));
+            item.setAttribute('role', 'menuitemradio');
+            item.setAttribute('aria-checked', String(checked));
+            item.setAttribute('tabindex', '-1');
+            item.classList.toggle('active', checked);
+          });
+        }
+
+        trigger.addEventListener('click', () => toggle());
+        trigger.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopPropagation();
+            open({ focusStrategy: 'checked' });
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            open({ focusStrategy: 'last' });
+          } else if (e.key === 'Escape' && isOpen()) {
+            e.preventDefault();
+            e.stopPropagation();
+            close({ restoreFocus: true });
+          }
+        });
+
+        items.forEach((item, idx) => {
+          item.addEventListener('click', () => {
+            if (typeof onSelect === 'function') onSelect(item);
+            close({ restoreFocus: false });
+          });
+          item.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(idx + 1);
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(idx - 1);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(0);
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              e.stopPropagation();
+              focusItem(items.length - 1);
+            } else if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (typeof onSelect === 'function') onSelect(item);
+              close({ restoreFocus: true });
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              close({ restoreFocus: true });
+            } else if (e.key === 'Tab') {
+              close({ restoreFocus: false });
+            }
+          });
+        });
+
+        return { open, close, toggle, isOpen, syncChecked, items };
+      }
+
+      let leftTabsCtrl = null;
+      let appTabsCtrl = null;
+      let bgGroupTabsCtrl = null;
+      let zoomMenuCtrl = null;
 
       function clamp(val, min, max) {
         return Math.min(max, Math.max(min, val));
@@ -3304,7 +3729,9 @@
         rotation: 0, // 0 | 90 | 180 | 270
         dualPage: false,
         readingRuler: false,
+        rulerY: null,
         zenFullscreen: false,
+        singleKeyShortcuts: 'on', // 'off' | 'modifier' | 'on'
         pageAspect: 595 / 842,
 
         // Appearance & clarity
@@ -3370,6 +3797,10 @@
         A: null, // { page, img, naturalW, naturalH, dpr, themeApplied, rotationApplied, imageBoxes, requestedZoom }
         B: null,
       };
+
+      const PAGE_TEXT_CACHE_MAX_PAGES = 64;
+      const PAGE_TEXT_CACHE_MAX_DOCS = 5;
+      const pageTextCache = new Map(); // docKey -> Map<pageNum, string>
 
       let renderSeq = 0;
       let zoomRenderTimer = null;
@@ -4280,7 +4711,20 @@
         if (name === 'yejian_app_read_pages') {
           const s = clamp(Number(a.start_page) || 1, 1, 4);
           const e = clamp(Number(a.end_page) || s, s, 4);
-          return { text: DEMO_PAGES_TEXT.slice(s - 1, e).join('\n\n') };
+          const pages = [];
+          for (let p = s; p <= e; p++) {
+            pages.push({ page: p, text: DEMO_PAGES_TEXT[p - 1] || '' });
+          }
+          return {
+            docKey: 'yejian-demo.pdf::204800',
+            fileName: '安静的力量 · 页间示例.pdf',
+            startPage: s,
+            endPage: e,
+            totalPages: 4,
+            truncated: false,
+            text: pages.map((entry) => entry.text).join('\n\n'),
+            pages,
+          };
         }
         if (name === 'yejian_app_save_state' || name === 'yejian_app_save_memory') {
           return { saved: true };
@@ -4526,10 +4970,18 @@
       }
 
       function updateZoomControls() {
-        $('zoomBtn').textContent = `${state.zoom}%`;
-        document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
-          btn.classList.toggle('active', Number(btn.dataset.zoom) === state.zoom);
-        });
+        const zoomBtn = $('zoomBtn');
+        zoomBtn.textContent = `${state.zoom}%`;
+        zoomBtn.setAttribute('aria-label', `选择缩放比例，当前 ${state.zoom}%`);
+        if (zoomMenuCtrl) {
+          zoomMenuCtrl.syncChecked((btn) => Number(btn.dataset.zoom) === state.zoom);
+        } else {
+          document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
+            const checked = Number(btn.dataset.zoom) === state.zoom;
+            btn.classList.toggle('active', checked);
+            btn.setAttribute('aria-checked', String(checked));
+          });
+        }
       }
 
       function updateClarityBadge(physW, physH, dpr, isExact) {
@@ -4601,6 +5053,222 @@
       /* =========================================================================
          8. Rendering Visible Pages (Single & Dual-Page Book Spread)
          ========================================================================= */
+      function getCurrentTextCacheDocKey() {
+        return state.docKey || state.docId || state.filePath || state.fileName || 'default';
+      }
+
+      function getCachedPageText(docKey, pageNum) {
+        const docMap = pageTextCache.get(docKey);
+        if (!docMap || !docMap.has(pageNum)) return undefined;
+        const text = docMap.get(pageNum);
+        // Refresh LRU recency
+        docMap.delete(pageNum);
+        docMap.set(pageNum, text);
+        pageTextCache.delete(docKey);
+        pageTextCache.set(docKey, docMap);
+        return text;
+      }
+
+      function setCachedPageText(docKey, pageNum, text) {
+        let docMap = pageTextCache.get(docKey);
+        if (!docMap) {
+          docMap = new Map();
+          pageTextCache.set(docKey, docMap);
+          while (pageTextCache.size > PAGE_TEXT_CACHE_MAX_DOCS) {
+            const oldestDoc = pageTextCache.keys().next().value;
+            pageTextCache.delete(oldestDoc);
+          }
+        } else {
+          pageTextCache.delete(docKey);
+          pageTextCache.set(docKey, docMap);
+        }
+        if (docMap.has(pageNum)) {
+          docMap.delete(pageNum);
+        }
+        docMap.set(pageNum, String(text || ''));
+        while (docMap.size > PAGE_TEXT_CACHE_MAX_PAGES) {
+          const oldestPage = docMap.keys().next().value;
+          docMap.delete(oldestPage);
+        }
+      }
+
+      function formatPageRegionLabel(pageNum, totalPages) {
+        return `第 ${pageNum} 页，共 ${totalPages} 页`;
+      }
+
+      function parseTextToParagraphs(rawText) {
+        if (typeof rawText !== 'string') return [];
+        const normalized = rawText.replace(/\r\n?/g, '\n').trim();
+        if (!normalized) return [];
+        return normalized
+          .split(/\n\s*\n+/)
+          .map((block) => block.trim())
+          .filter(Boolean);
+      }
+
+      function updateSlotAccessibility(slotKey, pageNum, textState) {
+        const slot = $(slotKey === 'A' ? 'pageSlotA' : 'pageSlotB');
+        const canvas = $(slotKey === 'A' ? 'pageCanvasA' : 'pageCanvasB');
+        const textLayer = $(slotKey === 'A' ? 'pageTextLayerA' : 'pageTextLayerB');
+        if (!slot || !canvas || !textLayer) return;
+
+        const totalPages = Math.max(1, state.totalPages);
+        slot.setAttribute('aria-label', formatPageRegionLabel(pageNum, totalPages));
+
+        const frag = document.createDocumentFragment();
+        const heading = document.createElement('h2');
+        heading.textContent = `第 ${pageNum} 页（共 ${totalPages} 页）`;
+        frag.appendChild(heading);
+
+        const paragraphs =
+          textState && textState.status === 'ok' ? parseTextToParagraphs(textState.text) : [];
+
+        if (paragraphs.length > 0) {
+          for (const para of paragraphs) {
+            const p = document.createElement('p');
+            p.textContent = para;
+            frag.appendChild(p);
+          }
+          canvas.setAttribute('aria-hidden', 'true');
+          canvas.removeAttribute('role');
+          canvas.removeAttribute('aria-label');
+        } else {
+          const notice = document.createElement('p');
+          let canvasLabel;
+          if (textState && textState.status === 'unsupported') {
+            notice.textContent = '当前 MCP 服务不支持页面文本提取，无法提供屏幕阅读器文本层。';
+            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，当前 MCP 服务不支持文本提取`;
+          } else if (textState && textState.status === 'error') {
+            notice.textContent = '本页文本提取失败，屏幕阅读器文本层暂不可用。';
+            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，文本提取失败`;
+          } else {
+            notice.textContent = '本页未检测到可提取文本（可能为扫描件或纯图片页面）。';
+            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，未检测到可提取文本，可能为扫描件或纯图片页面`;
+          }
+          frag.appendChild(notice);
+          canvas.removeAttribute('aria-hidden');
+          canvas.setAttribute('role', 'img');
+          canvas.setAttribute('aria-label', canvasLabel);
+        }
+
+        textLayer.textContent = '';
+        textLayer.appendChild(frag);
+      }
+
+      function clearSlotBTextLayer() {
+        const slotB = $('pageSlotB');
+        const canvasB = $('pageCanvasB');
+        const textLayerB = $('pageTextLayerB');
+        if (slotB) slotB.removeAttribute('aria-label');
+        if (textLayerB) textLayerB.textContent = '';
+        if (canvasB) {
+          canvasB.setAttribute('aria-hidden', 'true');
+          canvasB.removeAttribute('role');
+          canvasB.removeAttribute('aria-label');
+        }
+      }
+
+      async function requestPageTextBatch(startPage, endPage, maxChars) {
+        const res = await invokeRawTool('yejian_app_read_pages', {
+          doc_id: state.docId || undefined,
+          file_path: state.filePath || undefined,
+          use_sample: state.useSample ? true : undefined,
+          password: state.password || undefined,
+          start_page: startPage,
+          end_page: endPage,
+          max_chars: maxChars,
+        });
+        const extracted = new Map();
+        if (res && Array.isArray(res.pages)) {
+          for (const entry of res.pages) {
+            if (!entry || typeof entry !== 'object') continue;
+            const p = Number(entry.page);
+            if (Number.isInteger(p) && p >= startPage && p <= endPage) {
+              extracted.set(p, typeof entry.text === 'string' ? entry.text : '');
+            }
+          }
+        } else if (res && typeof res.text === 'string' && startPage === endPage) {
+          extracted.set(startPage, res.text);
+        }
+        return { extracted, truncated: Boolean(res && res.truncated) };
+      }
+
+      async function fetchPageTextsForRange(startPage, endPage, options = {}) {
+        const docKey = getCurrentTextCacheDocKey();
+        const pages = new Map();
+        const missing = [];
+        for (let p = startPage; p <= endPage; p++) {
+          const cached = getCachedPageText(docKey, p);
+          if (cached !== undefined) {
+            pages.set(p, { status: 'ok', text: cached });
+          } else {
+            missing.push(p);
+          }
+        }
+        if (!missing.length) {
+          return { status: 'ok', pages };
+        }
+        if (!canUseCapability('readPages')) {
+          for (const p of missing) {
+            pages.set(p, { status: 'unsupported', text: '' });
+          }
+          return { status: 'unsupported', pages };
+        }
+
+        const missingStart = missing[0];
+        const missingEnd = missing[missing.length - 1];
+        const defaultMaxChars = missingEnd > missingStart ? 16000 : 8000;
+        const maxChars = typeof options.maxChars === 'number' ? options.maxChars : defaultMaxChars;
+
+        try {
+          const { extracted, truncated } = await requestPageTextBatch(missingStart, missingEnd, maxChars);
+          markCapabilitySupported('readPages');
+          for (const [p, txt] of extracted.entries()) {
+            setCachedPageText(docKey, p, txt);
+            pages.set(p, { status: 'ok', text: txt });
+          }
+
+          // If a batched spread was truncated before reaching trailing pages, fetch omitted pages individually
+          const stillMissing = missing.filter((p) => !pages.has(p));
+          if (stillMissing.length && truncated && missingEnd > missingStart) {
+            for (const p of stillMissing) {
+              const single = await requestPageTextBatch(p, p, 8000);
+              const txt = single.extracted.has(p) ? single.extracted.get(p) : '';
+              setCachedPageText(docKey, p, txt);
+              pages.set(p, { status: 'ok', text: txt });
+            }
+          } else {
+            for (const p of stillMissing) {
+              setCachedPageText(docKey, p, '');
+              pages.set(p, { status: 'ok', text: '' });
+            }
+          }
+          return { status: 'ok', pages };
+        } catch (err) {
+          const msg = formatErrorMessage(err);
+          const isUnsupported = handleCapabilityError('readPages', err) === CAPABILITY_STATE.UNSUPPORTED;
+          const status = isUnsupported ? 'unsupported' : 'error';
+          for (const p of missing) {
+            if (!pages.has(p)) {
+              pages.set(p, { status, text: '', error: msg });
+            }
+          }
+          return { status, pages, error: msg };
+        }
+      }
+
+      async function syncVisiblePageTextLayers(pageA, pageB, seq) {
+        const endPage = pageB !== null ? pageB : pageA;
+        const result = await fetchPageTextsForRange(pageA, endPage);
+        if (seq !== renderSeq) return;
+        updateSlotAccessibility('A', pageA, result.pages.get(pageA) || { status: result.status, text: '' });
+        if (pageB !== null) {
+          updateSlotAccessibility('B', pageB, result.pages.get(pageB) || { status: result.status, text: '' });
+        } else {
+          clearSlotBTextLayer();
+        }
+      }
+
       async function fetchRenderedPage(pageNum, seq) {
         const dpr = getDeviceDpr();
         const targetLogicalW = computeTargetLogicalWidth();
@@ -4706,33 +5374,42 @@
           setStatus(hasPageB ? `正在高清渲染第 ${pageA}–${pageB} / ${state.totalPages} 页…` : `正在高清渲染第 ${pageA} / ${state.totalPages} 页…`);
         }
 
+        $('pageSlotA').setAttribute('aria-label', formatPageRegionLabel(pageA, state.totalPages));
         $('pageSlotB').classList.toggle('hidden', !hasPageB);
         $('pageLabelA').classList.toggle('hidden', !hasPageB);
         $('pageLabelB').classList.toggle('hidden', !hasPageB);
         if (hasPageB) {
+          $('pageSlotB').setAttribute('aria-label', formatPageRegionLabel(pageB, state.totalPages));
           $('pageLabelA').textContent = `P.${pageA}`;
           $('pageLabelB').textContent = `P.${pageB}`;
+        } else {
+          clearSlotBTextLayer();
         }
 
         try {
           const jobs = [fetchRenderedPage(pageA, seq)];
           if (hasPageB) jobs.push(fetchRenderedPage(pageB, seq));
-          const results = await Promise.all(jobs);
-          if (seq !== renderSeq) return;
+          const textJob = syncVisiblePageTextLayers(pageA, pageB, seq);
+          const imageJob = Promise.all(jobs).then((results) => {
+            if (seq !== renderSeq) return false;
+            if (results[0]) {
+              renderCache.A = results[0];
+              paintSlotCanvas('A');
+              renderSearchHighlightsForSlot('A', pageA);
+            }
+            if (hasPageB && results[1]) {
+              renderCache.B = results[1];
+              paintSlotCanvas('B');
+              renderSearchHighlightsForSlot('B', pageB);
+            } else {
+              renderCache.B = null;
+              $('highlightLayerB').innerHTML = '';
+            }
+            return true;
+          });
 
-          if (results[0]) {
-            renderCache.A = results[0];
-            paintSlotCanvas('A');
-            renderSearchHighlightsForSlot('A', pageA);
-          }
-          if (hasPageB && results[1]) {
-            renderCache.B = results[1];
-            paintSlotCanvas('B');
-            renderSearchHighlightsForSlot('B', pageB);
-          } else {
-            renderCache.B = null;
-            $('highlightLayerB').innerHTML = '';
-          }
+          const [painted] = await Promise.all([imageJob, textJob]);
+          if (seq !== renderSeq || !painted) return;
 
           hideStageError();
           updateZoomControls();
@@ -4804,7 +5481,7 @@
         if (effectiveDark) {
           root.style.setProperty('--ui-fg', '#f5f5f7');
           root.style.setProperty('--ui-fg-muted', '#bfcdd0');
-          root.style.setProperty('--ui-fg-subtle', '#a2b4b8');
+          root.style.setProperty('--ui-fg-subtle', '#c6d5d9');
           root.style.setProperty('--ui-surface', 'rgba(24, 38, 43, 0.92)');
           root.style.setProperty('--ui-surface-solid', '#18262b');
           root.style.setProperty('--ui-surface-elevated', 'rgba(28, 45, 50, 0.96)');
@@ -4814,7 +5491,7 @@
         } else {
           root.style.setProperty('--ui-fg', '#1a2c2e');
           root.style.setProperty('--ui-fg-muted', '#415458');
-          root.style.setProperty('--ui-fg-subtle', '#57696d');
+          root.style.setProperty('--ui-fg-subtle', '#3f5155');
           root.style.setProperty('--ui-surface', 'rgba(252, 251, 248, 0.92)');
           root.style.setProperty('--ui-surface-solid', '#faf9f5');
           root.style.setProperty('--ui-surface-elevated', 'rgba(255, 255, 255, 0.97)');
@@ -4865,54 +5542,73 @@
         // 24 Reading Backgrounds (6 per group)
         const bgGrid = $('bgGrid');
         const filtered = BACKGROUNDS.filter((b) => b.group === state.bgGroup);
-        bgGrid.innerHTML = filtered
-          .map(
-            (b) => `
-            <button class="bg-card ${!state.customBgUrl && b.id === state.background ? 'active' : ''}" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})">
-              <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
-              <span class="bg-card-name">${b.nameZh}</span>
-            </button>`
-          )
-          .join('');
+        if (bgGrid.dataset.renderedGroup !== state.bgGroup || bgGrid.querySelectorAll('[data-bg]').length !== filtered.length) {
+          bgGrid.innerHTML = filtered
+            .map(
+              (b) => `
+              <button class="bg-card" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})" aria-pressed="false">
+                <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
+                <span class="bg-card-name">${b.nameZh}</span>
+              </button>`
+            )
+            .join('');
+          bgGrid.dataset.renderedGroup = state.bgGroup;
+          bgGrid.querySelectorAll('[data-bg]').forEach((btn) => {
+            btn.onclick = () => {
+              state.background = btn.dataset.bg;
+              state.customBgUrl = null;
+              applyBackdropStyles();
+              scheduleSaveState();
+            };
+          });
+        }
 
         bgGrid.querySelectorAll('[data-bg]').forEach((btn) => {
-          btn.onclick = () => {
-            state.background = btn.dataset.bg;
-            state.customBgUrl = null;
-            applyBackdropStyles();
-            scheduleSaveState();
-          };
+          setPressedState(btn, !state.customBgUrl && btn.dataset.bg === state.background);
         });
 
-        document.querySelectorAll('[data-bggroup]').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.bggroup === state.bgGroup);
-        });
+        if (bgGroupTabsCtrl) {
+          bgGroupTabsCtrl.sync(state.bgGroup);
+        } else {
+          document.querySelectorAll('[data-bggroup]').forEach((btn) => {
+            const active = btn.dataset.bggroup === state.bgGroup;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', String(active));
+            btn.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
 
         // 15 Paper-Ink Aa Preview Cards
         const inkGrid = $('inkGrid');
-        inkGrid.innerHTML = PAPER_INKS.map(
-          (p) => `
-          <button class="ink-card ${p.id === state.paperInk ? 'active' : ''}" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})">
-            <span class="ink-preview" style="background:${p.paperColor};color:${p.inkColor};">
-              <span class="ink-aa">Aa</span>
-              <span class="ink-lines">
-                <span class="ink-line" style="background:${p.inkColor};"></span>
-                <span class="ink-line short" style="background:${p.inkColor};"></span>
+        if (inkGrid.dataset.rendered !== '1' || inkGrid.querySelectorAll('[data-ink]').length !== PAPER_INKS.length) {
+          inkGrid.innerHTML = PAPER_INKS.map(
+            (p) => `
+            <button class="ink-card" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})" aria-pressed="false">
+              <span class="ink-preview" style="background:${p.paperColor};color:${p.inkColor};">
+                <span class="ink-aa">Aa</span>
+                <span class="ink-lines">
+                  <span class="ink-line" style="background:${p.inkColor};"></span>
+                  <span class="ink-line short" style="background:${p.inkColor};"></span>
+                </span>
+                ${p.badge ? `<span class="ink-color-badge">${p.badge}</span>` : ''}
               </span>
-              ${p.badge ? `<span class="ink-color-badge">${p.badge}</span>` : ''}
-            </span>
-            <span class="ink-card-name">${p.nameZh}</span>
-          </button>`
-        ).join('');
+              <span class="ink-card-name">${p.nameZh}</span>
+            </button>`
+          ).join('');
+          inkGrid.dataset.rendered = '1';
+          inkGrid.querySelectorAll('[data-ink]').forEach((btn) => {
+            btn.onclick = () => {
+              state.paperInk = btn.dataset.ink;
+              updateAppearanceSummary();
+              renderAppearanceGrids();
+              scheduleAppearanceReRender(80);
+              scheduleSaveState();
+            };
+          });
+        }
 
         inkGrid.querySelectorAll('[data-ink]').forEach((btn) => {
-          btn.onclick = () => {
-            state.paperInk = btn.dataset.ink;
-            updateAppearanceSummary();
-            renderAppearanceGrids();
-            scheduleAppearanceReRender(80);
-            scheduleSaveState();
-          };
+          setPressedState(btn, btn.dataset.ink === state.paperInk);
         });
       }
 
@@ -4953,10 +5649,10 @@
         const el = $('statusBanner');
         if (!msg) {
           el.classList.add('hidden');
-          el.textContent = '';
+          announceLiveStatus(el, '');
           return;
         }
-        el.textContent = msg;
+        announceLiveStatus(el, msg);
         el.classList.remove('hidden');
         if (autoClearMs > 0) {
           statusHideTimer = window.setTimeout(() => {
@@ -4982,21 +5678,21 @@
         const pct = state.totalPages > 0 ? Math.round((state.page / state.totalPages) * 100) : 0;
         $('progressLine').style.width = `${pct}%`;
 
-        $('toggleDualBtn').classList.toggle('active', state.dualPage);
-        $('toggleDualBtn').setAttribute('aria-pressed', String(state.dualPage));
-        $('toggleRulerBtn').classList.toggle('active', state.readingRuler);
-        $('toggleRulerBtn').setAttribute('aria-pressed', String(state.readingRuler));
-        $('toggleFullscreenBtn').classList.toggle('active', state.zenFullscreen);
-        $('toggleFullscreenBtn').setAttribute('aria-pressed', String(state.zenFullscreen));
-        $('fitWidthBtn').classList.toggle('active', state.fitMode === 'width');
-        $('fitPageBtn').classList.toggle('active', state.fitMode === 'page');
+        setPressedState($('toggleDualBtn'), state.dualPage);
+        setPressedState($('moreDualBtn'), state.dualPage);
+        setPressedState($('toggleRulerBtn'), state.readingRuler);
+        setPressedState($('moreRulerBtn'), state.readingRuler);
+        setPressedState($('toggleFullscreenBtn'), state.zenFullscreen);
+        setPressedState($('fitWidthBtn'), state.fitMode === 'width');
+        setPressedState($('fitPageBtn'), state.fitMode === 'page');
+        setPressedState($('moreFitPageBtn'), state.fitMode === 'page');
 
         const activePages = state.dualPage ? [state.page, state.page + 1] : [state.page];
         document.querySelectorAll('.thumb-item').forEach((item) => {
-          item.classList.toggle('active', activePages.includes(Number(item.dataset.page)));
+          setCurrentState(item, activePages.includes(Number(item.dataset.page)), 'page');
         });
         document.querySelectorAll('.outline-btn').forEach((btn) => {
-          btn.classList.toggle('active', Number(btn.dataset.page) === state.page);
+          setCurrentState(btn, Number(btn.dataset.page) === state.page, 'page');
         });
 
         $('noteEditorLabel').textContent = `第 ${state.page} 页阅读笔记`;
@@ -5016,8 +5712,7 @@
         const isCurrentBm = bmPages.has(state.page);
         $('pageSlotA').classList.toggle('bookmarked', isCurrentBm);
         $('pageSlotB').classList.toggle('bookmarked', state.dualPage && bmPages.has(state.page + 1));
-        $('quickBookmarkBtn').classList.toggle('active', isCurrentBm);
-        $('quickBookmarkBtn').setAttribute('aria-pressed', String(isCurrentBm));
+        setPressedState($('quickBookmarkBtn'), isCurrentBm);
         $('quickBookmarkSvg').style.fill = isCurrentBm ? 'currentColor' : 'none';
         $('toggleBookmarkBtn').textContent = isCurrentBm ? '取消本页书签' : '收藏当前页';
       }
@@ -5102,10 +5797,12 @@
 
           const items = Array.isArray(res.thumbnails) ? res.thumbnails : [];
           const frag = document.createDocumentFragment();
+          const activePages = state.dualPage ? [state.page, state.page + 1] : [state.page];
           for (const t of items) {
             const btn = document.createElement('button');
-            btn.className = `thumb-item ${t.page === state.page ? 'active' : ''}`;
+            btn.className = 'thumb-item';
             btn.dataset.page = String(t.page);
+            setCurrentState(btn, activePages.includes(t.page), 'page');
             const img = document.createElement('img');
             img.src = t.dataUrl;
             img.alt = `第 ${t.page} 页`;
@@ -5206,8 +5903,9 @@
         list.innerHTML = items
           .map((item, idx) => {
             const pad = 8 + Math.min(item.level, 5) * 14;
+            const isCurrent = item.page === state.page;
             return `<li>
-              <button class="outline-btn ${item.page === state.page ? 'active' : ''}" data-outline-idx="${idx}" data-page="${item.page || ''}" style="padding-left:${pad}px;">
+              <button class="outline-btn ${isCurrent ? 'active' : ''}"${isCurrent ? ' aria-current="page"' : ''} data-outline-idx="${idx}" data-page="${item.page || ''}" style="padding-left:${pad}px;">
                 <span>${escapeHtml(item.title)}</span>
                 <span class="outline-page">${item.page ? `P.${item.page}` : ''}</span>
               </button>
@@ -5215,6 +5913,7 @@
           })
           .join('');
         list.querySelectorAll('.outline-btn').forEach((btn) => {
+          setCurrentState(btn, Number(btn.dataset.page) === state.page, 'page');
           btn.onclick = () => {
             const p = Number(btn.dataset.page);
             if (Number.isFinite(p) && p >= 1) {
@@ -5223,6 +5922,69 @@
             }
           };
         });
+      }
+
+      const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = 'yejian_single_key_shortcuts_v1';
+
+      function normalizeShortcutMode(mode) {
+        return mode === 'off' || mode === 'modifier' || mode === 'on' ? mode : 'on';
+      }
+
+      function loadSingleKeyShortcutsMode() {
+        try {
+          const saved = window.localStorage.getItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY);
+          return normalizeShortcutMode(saved);
+        } catch {
+          // Sandboxed MCP iframe can block localStorage; fall back to in-memory state
+          return 'on';
+        }
+      }
+
+      function saveSingleKeyShortcutsMode(mode) {
+        try {
+          window.localStorage.setItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, mode);
+        } catch {
+          // Sandboxed MCP iframe can block localStorage; keep in-memory state
+        }
+      }
+
+      function syncShortcutControlsAndTooltips() {
+        const mode = normalizeShortcutMode(state.singleKeyShortcuts);
+        state.singleKeyShortcuts = mode;
+        const toggle = $('singleKeyShortcutsToggle');
+        const select = $('shortcutModeSelect');
+        if (toggle) toggle.checked = mode === 'on';
+        if (select) select.value = mode;
+
+        const fmt = (base, bareKey, modKey) => {
+          if (mode === 'off') return base;
+          if (mode === 'modifier') return modKey ? `${base} (${modKey})` : base;
+          return `${base} (${bareKey})`;
+        };
+
+        $('toggleDrawerBtn').title = fmt('目录 / 缩略图 / 笔记', 'T', 'Alt+Shift+T');
+        $('toggleDualBtn').title = fmt('单页 / 双页对开模式', 'D', 'Alt+Shift+D');
+        $('toggleRulerBtn').title = fmt('阅读专注标尺', 'R', 'Alt+Shift+R');
+        $('toggleAppearanceBtn').title = fmt('阅读外观与清晰度', 'B', 'Alt+Shift+B');
+        $('toggleFullscreenBtn').title = fmt('禅定全屏', 'F', 'Alt+Shift+F');
+        $('zoomOutBtn').title = fmt('缩小', '-', 'Alt+Shift+-');
+        $('zoomInBtn').title = fmt('放大', '+', 'Alt+Shift++');
+        $('fitWidthBtn').title = fmt('适合宽度', '0', 'Alt+Shift+0');
+        $('rotateBtn').title = fmt('顺时针旋转 90°', 'Shift+R', '');
+
+        const kbdText = (bareKey, modKey) => (mode === 'off' ? '' : mode === 'modifier' ? modKey : bareKey);
+        const moreDualKbd = $('moreDualBtn').querySelector('.more-action-kbd');
+        const moreRulerKbd = $('moreRulerBtn').querySelector('.more-action-kbd');
+        if (moreDualKbd) moreDualKbd.textContent = kbdText('D', 'Alt+Shift+D');
+        if (moreRulerKbd) moreRulerKbd.textContent = kbdText('R', 'Alt+Shift+R');
+        $('moreDualBtn').title = fmt('单页 / 双页对开模式', 'D', 'Alt+Shift+D');
+        $('moreRulerBtn').title = fmt('阅读专注标尺', 'R', 'Alt+Shift+R');
+      }
+
+      function setSingleKeyShortcutsMode(mode) {
+        state.singleKeyShortcuts = normalizeShortcutMode(mode);
+        saveSingleKeyShortcutsMode(state.singleKeyShortcuts);
+        syncShortcutControlsAndTooltips();
       }
 
       function localNotesStorageKey() {
@@ -5409,67 +6171,163 @@
         renderAnnotationSyncBanner();
       }
 
+      function createBookmarkRowElement(b) {
+        const chip = document.createElement('div');
+        chip.className = 'bookmark-chip';
+        chip.dataset.bmPage = String(b.page);
+        chip.innerHTML = `
+          <button class="bookmark-jump" data-bm-jump="${b.page}">
+            <span style="font-family:var(--font-mono);color:var(--accent);font-weight:600;">P.${b.page}</span>
+            <span class="bookmark-title">${escapeHtml(b.title || `第 ${b.page} 页书签`)}</span>
+          </button>
+          <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="删除第 ${b.page} 页书签">
+            <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>`;
+        const jumpBtn = chip.querySelector('[data-bm-jump]');
+        const delBtn = chip.querySelector('[data-bm-del]');
+        jumpBtn.onclick = () => {
+          state.page = clamp(Number(jumpBtn.dataset.bmJump), 1, state.totalPages);
+          void renderVisiblePages();
+        };
+        delBtn.onclick = () => void toggleBookmarkForPage(Number(delBtn.dataset.bmDel), false);
+        return chip;
+      }
+
+      function createNoteCardElement(n) {
+        const card = document.createElement('div');
+        card.className = 'note-card';
+        card.dataset.notePage = String(n.page);
+        card.innerHTML = `
+          <div class="note-card-head">
+            <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 6px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
+            <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记">
+              <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+          <div class="note-card-body"></div>`;
+        card.querySelector('.note-card-body').textContent = n.content;
+        const jumpBtn = card.querySelector('[data-note-jump]');
+        const delBtn = card.querySelector('[data-note-del]');
+        jumpBtn.onclick = () => {
+          state.page = clamp(Number(jumpBtn.dataset.noteJump), 1, state.totalPages);
+          void renderVisiblePages();
+        };
+        delBtn.onclick = () => void deleteNoteForPage(Number(delBtn.dataset.noteDel));
+        return card;
+      }
+
       function renderBookmarksAndNotes() {
+        const activeEl = document.activeElement;
+
+        // Reconcile bookmarks in place so surviving rows keep DOM identity and focus
         const bmBox = $('bookmarksList');
+        const bmFocused = Boolean(activeEl && bmBox.contains(activeEl));
+        let bmFocusInfo = null;
+        if (bmFocused) {
+          const chips = Array.from(bmBox.querySelectorAll('.bookmark-chip'));
+          const chip = activeEl.closest('.bookmark-chip');
+          bmFocusInfo = {
+            idx: chip ? chips.indexOf(chip) : 0,
+            kind: activeEl.matches('[data-bm-del]') ? 'del' : 'jump',
+          };
+        }
+
         const sortedBms = [...state.bookmarks].sort((a, b) => a.page - b.page);
         if (!sortedBms.length) {
           bmBox.innerHTML = '<div class="empty-state" style="padding:12px;">点击下方胶囊栏书签图标或「收藏当前页」添加书签</div>';
         } else {
-          bmBox.innerHTML = sortedBms
-            .map(
-              (b) => `
-              <div class="bookmark-chip">
-                <button class="bookmark-jump" data-bm-jump="${b.page}">
-                  <span style="font-family:var(--font-mono);color:var(--accent);font-weight:600;">P.${b.page}</span>
-                  <span>${escapeHtml(b.title || `第 ${b.page} 页书签`)}</span>
-                </button>
-                <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="删除第 ${b.page} 页书签">
-                  <svg class="icon-svg" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
-              </div>`
-            )
-            .join('');
-          bmBox.querySelectorAll('[data-bm-jump]').forEach((btn) => {
-            btn.onclick = () => {
-              state.page = clamp(Number(btn.dataset.bmJump), 1, state.totalPages);
-              void renderVisiblePages();
-            };
+          bmBox.querySelectorAll('.empty-state').forEach((el) => el.remove());
+          const existingChips = new Map();
+          bmBox.querySelectorAll('.bookmark-chip').forEach((el) => {
+            existingChips.set(Number(el.dataset.bmPage), el);
           });
-          bmBox.querySelectorAll('[data-bm-del]').forEach((btn) => {
-            btn.onclick = () => void toggleBookmarkForPage(Number(btn.dataset.bmDel), false);
+          const wantedPages = new Set(sortedBms.map((b) => b.page));
+          existingChips.forEach((el, page) => {
+            if (!wantedPages.has(page)) el.remove();
+          });
+          sortedBms.forEach((b, index) => {
+            let chip = existingChips.get(b.page);
+            if (!chip) {
+              chip = createBookmarkRowElement(b);
+            } else {
+              const titleEl = chip.querySelector('.bookmark-title');
+              if (titleEl) titleEl.textContent = b.title || `第 ${b.page} 页书签`;
+            }
+            const refNode = bmBox.children[index] || null;
+            if (chip !== refNode) {
+              bmBox.insertBefore(chip, refNode);
+            }
           });
         }
 
+        if (bmFocused && !bmBox.contains(document.activeElement)) {
+          const remaining = Array.from(bmBox.querySelectorAll('.bookmark-chip'));
+          if (remaining.length > 0) {
+            const targetIdx = clamp(bmFocusInfo ? bmFocusInfo.idx : 0, 0, remaining.length - 1);
+            const selector = bmFocusInfo && bmFocusInfo.kind === 'del' ? '[data-bm-del]' : '[data-bm-jump]';
+            const nextBtn = remaining[targetIdx].querySelector(selector) || remaining[targetIdx].querySelector('button');
+            if (nextBtn) nextBtn.focus();
+          } else {
+            $('toggleBookmarkBtn').focus();
+          }
+        }
+
+        // Reconcile notes in place so surviving rows keep DOM identity and focus
         const notesBox = $('notesList');
+        const notesFocused = Boolean(activeEl && notesBox.contains(activeEl));
+        let noteFocusInfo = null;
+        if (notesFocused) {
+          const cards = Array.from(notesBox.querySelectorAll('.note-card'));
+          const card = activeEl.closest('.note-card');
+          noteFocusInfo = {
+            idx: card ? cards.indexOf(card) : 0,
+            kind: activeEl.matches('[data-note-del]') ? 'del' : 'jump',
+          };
+        }
+
         const sortedNotes = [...state.notes].sort((a, b) => a.page - b.page);
         $('notesCountHint').textContent = `${sortedNotes.length} 条`;
         if (!sortedNotes.length) {
           notesBox.innerHTML = '<div class="empty-state" style="padding:14px;">还没有阅读笔记</div>';
         } else {
-          notesBox.innerHTML = sortedNotes
-            .map(
-              (n) => `
-              <div class="note-card">
-                <div class="note-card-head">
-                  <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 4px;height:20px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
-                  <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记" style="height:20px;width:20px;">
-                    <svg class="icon-svg" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                  </button>
-                </div>
-                <div class="note-card-body">${escapeHtml(n.content)}</div>
-              </div>`
-            )
-            .join('');
-          notesBox.querySelectorAll('[data-note-jump]').forEach((btn) => {
-            btn.onclick = () => {
-              state.page = clamp(Number(btn.dataset.noteJump), 1, state.totalPages);
-              void renderVisiblePages();
-            };
+          notesBox.querySelectorAll('.empty-state').forEach((el) => el.remove());
+          const existingCards = new Map();
+          notesBox.querySelectorAll('.note-card').forEach((el) => {
+            existingCards.set(Number(el.dataset.notePage), el);
           });
-          notesBox.querySelectorAll('[data-note-del]').forEach((btn) => {
-            btn.onclick = () => void deleteNoteForPage(Number(btn.dataset.noteDel));
+          const wantedNotePages = new Set(sortedNotes.map((n) => n.page));
+          existingCards.forEach((el, page) => {
+            if (!wantedNotePages.has(page)) el.remove();
+          });
+          sortedNotes.forEach((n, index) => {
+            let card = existingCards.get(n.page);
+            if (!card) {
+              card = createNoteCardElement(n);
+            } else {
+              const bodyEl = card.querySelector('.note-card-body');
+              if (bodyEl && bodyEl.textContent !== n.content) {
+                bodyEl.textContent = n.content;
+              }
+            }
+            const refNode = notesBox.children[index] || null;
+            if (card !== refNode) {
+              notesBox.insertBefore(card, refNode);
+            }
           });
         }
+
+        if (notesFocused && !notesBox.contains(document.activeElement)) {
+          const remaining = Array.from(notesBox.querySelectorAll('.note-card'));
+          if (remaining.length > 0) {
+            const targetIdx = clamp(noteFocusInfo ? noteFocusInfo.idx : 0, 0, remaining.length - 1);
+            const selector = noteFocusInfo && noteFocusInfo.kind === 'del' ? '[data-note-del]' : '[data-note-jump]';
+            const nextBtn = remaining[targetIdx].querySelector(selector) || remaining[targetIdx].querySelector('button');
+            if (nextBtn) nextBtn.focus();
+          } else {
+            $('noteInput').focus();
+          }
+        }
+
         updateBookmarkIndicators();
       }
 
@@ -5726,7 +6584,7 @@
         $('searchNextBtn').disabled = true;
 
         if (!query) {
-          counter.textContent = '输入关键词以检索全文';
+          announceLiveStatus(counter, '输入关键词以检索全文');
           out.innerHTML = '';
           renderSearchHighlightsForSlot('A', state.page);
           return;
@@ -5736,12 +6594,12 @@
           try {
             new RegExp(query);
           } catch (e) {
-            counter.textContent = `正则表达式无效：${e.message}`;
+            announceLiveStatus(counter, `正则表达式无效：${e.message}`, { assertive: true });
             return;
           }
         }
 
-        counter.textContent = '正在检索全文…';
+        announceLiveStatus(counter, '正在检索全文…');
         out.innerHTML = '';
 
         try {
@@ -5769,7 +6627,8 @@
           const matches = Array.isArray(res.matches) ? res.matches : [];
           state.searchMatches = matches;
           if (!matches.length) {
-            counter.textContent = '未找到匹配内容';
+            announceLiveStatus(counter, '未找到匹配内容');
+            out._renderedMatches = null;
             out.innerHTML = '<div class="empty-state" style="padding:14px;">无匹配结果，请尝试更换关键词</div>';
             renderSearchHighlightsForSlot('A', state.page);
             return;
@@ -5781,30 +6640,36 @@
           renderSearchResultsList(res.totalMatches || matches.reduce((s, m) => s + (m.count || 1), 0));
           jumpToSearchMatch(0);
         } catch (err) {
-          counter.textContent = err instanceof Error ? err.message : String(err);
+          announceLiveStatus(counter, err instanceof Error ? err.message : String(err), { assertive: true });
         }
       }
 
       function renderSearchResultsList(totalHits) {
         const out = $('searchResults');
         const totalPagesHit = state.searchMatches.length;
-        $('searchCounter').textContent = `第 ${state.searchActiveIdx + 1} / ${totalPagesHit} 页命中（共 ${totalHits} 处）`;
+        announceLiveStatus($('searchCounter'), `第 ${state.searchActiveIdx + 1} / ${totalPagesHit} 页命中（共 ${totalHits} 处）`);
 
-        out.innerHTML = state.searchMatches
-          .map((m, idx) => {
-            const snippet = (Array.isArray(m.snippets) && m.snippets[0]) || '';
-            return `<button class="search-hit ${idx === state.searchActiveIdx ? 'current' : ''}" data-hit-idx="${idx}">
-              <div class="search-hit-head">
-                <span>第 ${m.page} 页</span>
-                <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${m.count || 1} 处</span>
-              </div>
-              <div class="search-snippet">${highlightSnippet(snippet, state.searchQuery, state.searchRegex, state.searchCase)}</div>
-            </button>`;
-          })
-          .join('');
+        if (out._renderedMatches !== state.searchMatches || out.querySelectorAll('[data-hit-idx]').length !== totalPagesHit) {
+          out.innerHTML = state.searchMatches
+            .map((m, idx) => {
+              const snippet = (Array.isArray(m.snippets) && m.snippets[0]) || '';
+              return `<button class="search-hit" data-hit-idx="${idx}">
+                <div class="search-hit-head">
+                  <span>第 ${m.page} 页</span>
+                  <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${m.count || 1} 处</span>
+                </div>
+                <div class="search-snippet">${highlightSnippet(snippet, state.searchQuery, state.searchRegex, state.searchCase)}</div>
+              </button>`;
+            })
+            .join('');
+          out._renderedMatches = state.searchMatches;
+          out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
+            btn.onclick = () => jumpToSearchMatch(Number(btn.dataset.hitIdx));
+          });
+        }
 
         out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
-          btn.onclick = () => jumpToSearchMatch(Number(btn.dataset.hitIdx));
+          setCurrentState(btn, Number(btn.dataset.hitIdx) === state.searchActiveIdx, 'true', 'current');
         });
       }
 
@@ -5933,8 +6798,7 @@
             $('passwordPromptHint').textContent = msg;
             $('passwordInput').value = '';
             $('passwordInput').dataset.pendingArgs = JSON.stringify(args);
-            $('passwordModal').classList.add('open');
-            window.setTimeout(() => $('passwordInput').focus(), 20);
+            overlayFocusManager.open('passwordModal');
           }
           showStageError('文档打开失败', msg, '重试打开', () => void openPdfSource(args));
         }
@@ -6038,49 +6902,307 @@
       }
 
       /* =========================================================================
-         13. UI Overlays, Zen Fullscreen, Drag-to-Pan & Keyboard Shortcuts
+         13. UI Overlays, Shared Focus Manager, Zen Fullscreen & Keyboard Shortcuts
          ========================================================================= */
-      function closeOverlay(id) {
-        const el = $(id);
-        if (!el) return;
-        el.classList.remove('open');
-        if (id === 'openPopover') $('openMenuBtn').setAttribute('aria-expanded', 'false');
-        if (id === 'searchBar') {
-          $('toggleSearchBtn').classList.remove('active');
-          $('toggleSearchBtn').setAttribute('aria-expanded', 'false');
+      const FOCUSABLE_SELECTOR = [
+        'a[href]',
+        'button:not([disabled])',
+        'input:not([disabled]):not([type="hidden"])',
+        'select:not([disabled])',
+        'textarea:not([disabled])',
+        '[tabindex]:not([tabindex="-1"])',
+      ].join(',');
+
+      function isElementFocusable(el) {
+        if (!el || !el.isConnected || el.disabled) return false;
+        if (el.closest('.hidden, [hidden], [inert]')) return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      }
+
+      function getFocusableElements(container) {
+        if (!container) return [];
+        return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusable);
+      }
+
+      class OverlayFocusManager {
+        constructor() {
+          this.entries = new Map();
+          this.inertSnapshots = new Map();
+          this.trapHandlers = new Map();
         }
-        if (id === 'leftDrawer') {
-          $('toggleDrawerBtn').classList.remove('active');
-          $('toggleDrawerBtn').setAttribute('aria-expanded', 'false');
+
+        register(id, config) {
+          this.entries.set(id, {
+            id,
+            triggerId: config.triggerId || null,
+            initialFocusSelectors: Array.isArray(config.initialFocusSelectors)
+              ? config.initialFocusSelectors
+              : config.initialFocusSelector
+              ? [config.initialFocusSelector]
+              : [],
+            selectOnFocus: Boolean(config.selectOnFocus),
+            toggleActiveClass: Boolean(config.toggleActiveClass),
+            isModal: Boolean(config.isModal),
+            lastTrigger: null,
+          });
         }
-        if (id === 'appearanceDrawer') {
-          $('toggleAppearanceBtn').classList.remove('active');
-          $('toggleAppearanceBtn').setAttribute('aria-expanded', 'false');
+
+        isOpen(id) {
+          const el = $(id);
+          if (!el) return false;
+          return Boolean(el.open || el.classList.contains('open'));
         }
-        if (id === 'zoomPopover') $('zoomBtn').setAttribute('aria-expanded', 'false');
+
+        resolveInitialFocus(el, entry) {
+          for (const selector of entry.initialFocusSelectors) {
+            const candidate = el.querySelector(selector);
+            if (isElementFocusable(candidate)) return candidate;
+          }
+          const focusables = getFocusableElements(el);
+          return focusables[0] || null;
+        }
+
+        resolveTrigger(entry) {
+          if (entry.isModal && entry.lastTrigger && isElementFocusable(entry.lastTrigger)) {
+            return entry.lastTrigger;
+          }
+          if (entry.triggerId) {
+            const trigger = $(entry.triggerId);
+            if (isElementFocusable(trigger)) return trigger;
+          }
+          if (entry.lastTrigger && isElementFocusable(entry.lastTrigger)) {
+            return entry.lastTrigger;
+          }
+          return null;
+        }
+
+        enableModalTabTrap(id, modalEl) {
+          if (this.trapHandlers.has(id)) return;
+          const onTrapKeydown = (e) => {
+            if (e.key !== 'Tab' || !this.isOpen(id)) return;
+            const focusables = getFocusableElements(modalEl);
+            if (!focusables.length) {
+              e.preventDefault();
+              return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (!modalEl.contains(active)) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+              return;
+            }
+            if (e.shiftKey && active === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && active === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          };
+          document.addEventListener('keydown', onTrapKeydown, true);
+          this.trapHandlers.set(id, onTrapKeydown);
+        }
+
+        enableFallbackModalIsolation(id, modalEl) {
+          const supportsInert = 'inert' in HTMLElement.prototype;
+          if (supportsInert) {
+            const root = $('yejianRoot');
+            if (root && !this.inertSnapshots.has(id)) {
+              const snapshot = [];
+              Array.from(root.children).forEach((child) => {
+                if (child === modalEl) return;
+                snapshot.push([child, Boolean(child.inert)]);
+                child.inert = true;
+              });
+              this.inertSnapshots.set(id, snapshot);
+            }
+          }
+          this.enableModalTabTrap(id, modalEl);
+        }
+
+        disableFallbackModalIsolation(id) {
+          const snapshot = this.inertSnapshots.get(id);
+          if (snapshot) {
+            snapshot.forEach(([child, prevInert]) => {
+              if (child && child.isConnected) child.inert = prevInert;
+            });
+            this.inertSnapshots.delete(id);
+          }
+          const trapHandler = this.trapHandlers.get(id);
+          if (trapHandler) {
+            document.removeEventListener('keydown', trapHandler, true);
+            this.trapHandlers.delete(id);
+          }
+        }
+
+        open(id, options = {}) {
+          const entry = this.entries.get(id);
+          const el = $(id);
+          if (!entry || !el) return;
+
+          const active = document.activeElement;
+          if (
+            options.trigger &&
+            isElementFocusable(options.trigger) &&
+            !el.contains(options.trigger)
+          ) {
+            entry.lastTrigger = options.trigger;
+          } else if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !el.contains(active) &&
+            isElementFocusable(active)
+          ) {
+            entry.lastTrigger = active;
+          } else if (entry.triggerId) {
+            entry.lastTrigger = $(entry.triggerId);
+          }
+
+          if (entry.isModal) {
+            const supportsNativeDialog = typeof el.showModal === 'function' && typeof el.close === 'function';
+            if (supportsNativeDialog) {
+              el.classList.remove('fallback-open');
+              el.classList.add('open');
+              if (!el.open) el.showModal();
+              this.enableModalTabTrap(id, el);
+            } else {
+              el.setAttribute('role', 'dialog');
+              el.setAttribute('aria-modal', 'true');
+              el.classList.add('open', 'fallback-open');
+              this.enableFallbackModalIsolation(id, el);
+            }
+          } else {
+            el.classList.add('open');
+            if (entry.triggerId) {
+              const trigger = $(entry.triggerId);
+              if (trigger) {
+                if (entry.toggleActiveClass) trigger.classList.add('active');
+                trigger.setAttribute('aria-expanded', 'true');
+              }
+            }
+          }
+
+          if (!options.skipInitialFocus) {
+            const target = this.resolveInitialFocus(el, entry);
+            if (target) {
+              target.focus();
+              if (entry.selectOnFocus && typeof target.select === 'function') {
+                target.select();
+              }
+            }
+          }
+        }
+
+        close(id, options = {}) {
+          const entry = this.entries.get(id);
+          const el = $(id);
+          if (!entry || !el) return;
+
+          const wasOpen = this.isOpen(id);
+          const active = document.activeElement;
+          const wasInside = Boolean(active && el.contains(active));
+          const focusWasLost = !active || active === document.body || active === document.documentElement;
+
+          if (entry.isModal) {
+            if (el.open && typeof el.close === 'function') {
+              el.close();
+            }
+            el.classList.remove('open', 'fallback-open');
+            this.disableFallbackModalIsolation(id);
+          } else {
+            el.classList.remove('open');
+            if (entry.triggerId) {
+              const trigger = $(entry.triggerId);
+              if (trigger) {
+                if (entry.toggleActiveClass) trigger.classList.remove('active');
+                trigger.setAttribute('aria-expanded', 'false');
+              }
+            }
+          }
+
+          if (!wasOpen && !options.forceRestore) return;
+          if (options.restoreFocus === false) return;
+
+          const shouldRestore = entry.isModal || wasInside || focusWasLost || Boolean(options.forceRestore);
+          if (shouldRestore) {
+            const trigger = this.resolveTrigger(entry);
+            if (trigger) trigger.focus();
+          }
+          if (entry.isModal) {
+            entry.lastTrigger = null;
+          }
+        }
+      }
+
+      const overlayFocusManager = new OverlayFocusManager();
+      overlayFocusManager.register('openPopover', {
+        triggerId: 'openMenuBtn',
+        initialFocusSelectors: ['#openFileBtn', '#closeOpenPopoverBtn'],
+      });
+      overlayFocusManager.register('searchBar', {
+        triggerId: 'toggleSearchBtn',
+        initialFocusSelectors: ['#searchInput'],
+        selectOnFocus: true,
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('leftDrawer', {
+        triggerId: 'toggleDrawerBtn',
+        initialFocusSelectors: ['.seg-tab.active', '[data-lefttab]', '#closeLeftDrawerBtn'],
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('appearanceDrawer', {
+        triggerId: 'toggleAppearanceBtn',
+        initialFocusSelectors: ['#closeAppearanceBtn', '.underline-tab.active'],
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('moreActionsPopover', {
+        triggerId: 'moreActionsBtn',
+        initialFocusSelectors: ['#moreDualBtn', '#closeMoreActionsBtn'],
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('zoomPopover', {
+        triggerId: 'zoomBtn',
+        initialFocusSelectors: ['.zoom-preset-btn.active', '.zoom-preset-btn'],
+      });
+      overlayFocusManager.register('passwordModal', {
+        triggerId: 'openMenuBtn',
+        initialFocusSelectors: ['#passwordInput'],
+        isModal: true,
+      });
+
+      function closeOverlay(id, options = {}) {
+        overlayFocusManager.close(id, options);
       }
 
       function toggleLeftDrawer(forceOpen = null) {
-        const drawer = $('leftDrawer');
-        const open = forceOpen !== null ? forceOpen : !drawer.classList.contains('open');
-        drawer.classList.toggle('open', open);
-        $('toggleDrawerBtn').classList.toggle('active', open);
-        $('toggleDrawerBtn').setAttribute('aria-expanded', String(open));
+        const open = forceOpen !== null ? forceOpen : !overlayFocusManager.isOpen('leftDrawer');
         if (open) {
+          overlayFocusManager.open('leftDrawer');
           if (state.leftTab === 'thumbs') void loadThumbnailsBatch(false);
           else if (state.leftTab === 'outline') void loadOutline();
           else renderBookmarksAndNotes();
+        } else {
+          overlayFocusManager.close('leftDrawer');
         }
         window.setTimeout(() => scheduleHiDpiZoomRender(220), 60);
       }
 
       function setLeftTab(tab) {
         state.leftTab = tab;
-        document.querySelectorAll('[data-lefttab]').forEach((btn) => {
-          const active = btn.dataset.lefttab === tab;
-          btn.classList.toggle('active', active);
-          btn.setAttribute('aria-selected', String(active));
-        });
+        if (leftTabsCtrl) {
+          leftTabsCtrl.sync(tab);
+        } else {
+          document.querySelectorAll('[data-lefttab]').forEach((btn) => {
+            const active = btn.dataset.lefttab === tab;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', String(active));
+            btn.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
         $('panelThumbs').classList.toggle('hidden', tab !== 'thumbs');
         $('panelOutline').classList.toggle('hidden', tab !== 'outline');
         $('panelNotes').classList.toggle('hidden', tab !== 'notes');
@@ -6091,37 +7213,39 @@
       }
 
       function toggleAppearanceDrawer(forceOpen = null) {
-        const drawer = $('appearanceDrawer');
-        const open = forceOpen !== null ? forceOpen : !drawer.classList.contains('open');
-        drawer.classList.toggle('open', open);
-        $('toggleAppearanceBtn').classList.toggle('active', open);
-        $('toggleAppearanceBtn').setAttribute('aria-expanded', String(open));
+        const open = forceOpen !== null ? forceOpen : !overlayFocusManager.isOpen('appearanceDrawer');
+        if (open) {
+          overlayFocusManager.open('appearanceDrawer');
+        } else {
+          overlayFocusManager.close('appearanceDrawer');
+        }
         window.setTimeout(() => scheduleHiDpiZoomRender(220), 60);
       }
 
       function setAppearanceTab(tab) {
         state.appTab = tab;
-        document.querySelectorAll('[data-apptab]').forEach((btn) => {
-          const active = btn.dataset.apptab === tab;
-          btn.classList.toggle('active', active);
-          btn.setAttribute('aria-selected', String(active));
-        });
+        if (appTabsCtrl) {
+          appTabsCtrl.sync(tab);
+        } else {
+          document.querySelectorAll('[data-apptab]').forEach((btn) => {
+            const active = btn.dataset.apptab === tab;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-selected', String(active));
+            btn.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
         $('appTabInk').classList.toggle('hidden', tab !== 'ink');
         $('appTabBg').classList.toggle('hidden', tab !== 'bg');
       }
 
       function toggleSearchBar(forceOpen = null) {
-        const bar = $('searchBar');
-        const open = forceOpen !== null ? forceOpen : !bar.classList.contains('open');
-        closeOverlay('openPopover');
-        bar.classList.toggle('open', open);
-        $('toggleSearchBtn').classList.toggle('active', open);
-        $('toggleSearchBtn').setAttribute('aria-expanded', String(open));
+        const open = forceOpen !== null ? forceOpen : !overlayFocusManager.isOpen('searchBar');
+        closeOverlay('openPopover', { restoreFocus: false });
+        closeOverlay('moreActionsPopover', { restoreFocus: false });
         if (open) {
-          window.setTimeout(() => {
-            $('searchInput').focus();
-            $('searchInput').select();
-          }, 15);
+          overlayFocusManager.open('searchBar');
+        } else {
+          overlayFocusManager.close('searchBar');
         }
       }
 
@@ -6130,8 +7254,9 @@
         state.zenFullscreen = next;
         $('yejianRoot').classList.toggle('zen-mode', next);
         if (next) {
-          closeOverlay('openPopover');
-          closeOverlay('zoomPopover');
+          closeOverlay('openPopover', { restoreFocus: false });
+          closeOverlay('moreActionsPopover', { restoreFocus: false });
+          closeOverlay('zoomPopover', { restoreFocus: false });
           if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
             document.documentElement.requestFullscreen().catch(() => {});
           }
@@ -6169,15 +7294,46 @@
       function wireEvents() {
         // Topbar buttons
         $('openMenuBtn').onclick = () => {
-          const pop = $('openPopover');
-          const next = !pop.classList.contains('open');
-          closeOverlay('searchBar');
-          pop.classList.toggle('open', next);
-          $('openMenuBtn').setAttribute('aria-expanded', String(next));
-          $('standaloneServerBox').classList.toggle('hidden', state.mode === 'mcp-host');
-          renderRecentList();
+          const next = !overlayFocusManager.isOpen('openPopover');
+          closeOverlay('searchBar', { restoreFocus: false });
+          closeOverlay('moreActionsPopover', { restoreFocus: false });
+          if (next) {
+            $('standaloneServerBox').classList.toggle('hidden', state.mode === 'mcp-host');
+            renderRecentList();
+            overlayFocusManager.open('openPopover');
+          } else {
+            closeOverlay('openPopover');
+          }
         };
         $('closeOpenPopoverBtn').onclick = () => closeOverlay('openPopover');
+
+        // Narrow-viewport overflow menu (<= 780px)
+        const closeMoreActions = (restoreFocus = false) => {
+          closeOverlay('moreActionsPopover', { restoreFocus, forceRestore: restoreFocus });
+        };
+        $('moreActionsBtn').onclick = () => {
+          const next = !overlayFocusManager.isOpen('moreActionsPopover');
+          closeOverlay('openPopover', { restoreFocus: false });
+          closeOverlay('searchBar', { restoreFocus: false });
+          if (next) {
+            overlayFocusManager.open('moreActionsPopover');
+          } else {
+            closeOverlay('moreActionsPopover');
+          }
+        };
+        $('closeMoreActionsBtn').onclick = () => closeMoreActions(true);
+        $('moreDualBtn').onclick = () => {
+          $('toggleDualBtn').click();
+          closeMoreActions(true);
+        };
+        $('moreRulerBtn').onclick = () => {
+          $('toggleRulerBtn').click();
+          closeMoreActions(true);
+        };
+        $('moreFitPageBtn').onclick = () => {
+          $('fitPageBtn').click();
+          closeMoreActions(true);
+        };
 
         $('openFileBtn').onclick = () => $('fileInput').click();
         $('fileInput').onchange = (e) => {
@@ -6238,13 +7394,11 @@
         };
         $('searchCaseBtn').onclick = () => {
           state.searchCase = !state.searchCase;
-          $('searchCaseBtn').classList.toggle('active', state.searchCase);
-          $('searchCaseBtn').setAttribute('aria-pressed', String(state.searchCase));
+          setPressedState($('searchCaseBtn'), state.searchCase);
         };
         $('searchRegexBtn').onclick = () => {
           state.searchRegex = !state.searchRegex;
-          $('searchRegexBtn').classList.toggle('active', state.searchRegex);
-          $('searchRegexBtn').setAttribute('aria-pressed', String(state.searchRegex));
+          setPressedState($('searchRegexBtn'), state.searchRegex);
         };
         $('searchPrevBtn').onclick = () => jumpToSearchMatch(state.searchActiveIdx - 1);
         $('searchNextBtn').onclick = () => jumpToSearchMatch(state.searchActiveIdx + 1);
@@ -6252,9 +7406,13 @@
         // Left drawer
         $('toggleDrawerBtn').onclick = () => toggleLeftDrawer();
         $('closeLeftDrawerBtn').onclick = () => toggleLeftDrawer(false);
-        document.querySelectorAll('[data-lefttab]').forEach((btn) => {
-          btn.onclick = () => setLeftTab(btn.dataset.lefttab);
+        leftTabsCtrl = createTablistController({
+          container: document.querySelector('#leftDrawer .segmented-tabs'),
+          tabSelector: '[data-lefttab]',
+          getKey: (btn) => btn.dataset.lefttab,
+          onSelect: (tab) => setLeftTab(tab),
         });
+        leftTabsCtrl.sync(state.leftTab);
         $('thumbLoadMoreBtn').onclick = () => void loadThumbnailsBatch(false);
         $('toggleBookmarkBtn').onclick = () => void toggleBookmarkForPage(state.page);
         $('quickBookmarkBtn').onclick = () => void toggleBookmarkForPage(state.page);
@@ -6286,37 +7444,71 @@
           updateNavigationUi();
           void renderVisiblePages();
         };
+        function setFocusRulerY(yPx) {
+          const rect = $('yejianRoot').getBoundingClientRect();
+          const minY = 48;
+          const maxY = Math.max(minY, rect.height - 48);
+          const clamped = Math.round(clamp(yPx, minY, maxY));
+          state.rulerY = clamped;
+          $('focusRuler').style.setProperty('--ruler-y', `${clamped}px`);
+        }
+
+        function stepFocusRuler(deltaPx) {
+          if (!state.readingRuler) return;
+          const rect = $('yejianRoot').getBoundingClientRect();
+          const currentY =
+            typeof state.rulerY === 'number' && Number.isFinite(state.rulerY)
+              ? state.rulerY
+              : Math.round(rect.height * 0.44);
+          setFocusRulerY(currentY + deltaPx);
+        }
+
         $('toggleRulerBtn').onclick = () => {
           state.readingRuler = !state.readingRuler;
           $('focusRuler').classList.toggle('active', state.readingRuler);
+          if (state.readingRuler && (typeof state.rulerY !== 'number' || !Number.isFinite(state.rulerY))) {
+            const rect = $('yejianRoot').getBoundingClientRect();
+            setFocusRulerY(rect.height * 0.44);
+          }
           updateNavigationUi();
         };
         $('toggleFullscreenBtn').onclick = () => toggleZenFullscreen();
 
-        // Reading ruler pointer tracking & Zen topbar hover reveal
+        // Reading ruler pointer tracking & Zen chrome hover reveal
         $('yejianRoot').addEventListener('pointermove', (e) => {
+          const rect = $('yejianRoot').getBoundingClientRect();
           if (state.readingRuler) {
-            const rect = $('yejianRoot').getBoundingClientRect();
-            const y = clamp(e.clientY - rect.top, 48, rect.height - 48);
-            $('focusRuler').style.setProperty('--ruler-y', `${Math.round(y)}px`);
+            setFocusRulerY(e.clientY - rect.top);
           }
           if (state.zenFullscreen) {
-            $('yejianRoot').classList.toggle('zen-reveal', e.clientY <= 36);
+            const relY = e.clientY - rect.top;
+            const nearEdge = relY <= 36 || (rect.height - relY) <= 56;
+            $('yejianRoot').classList.toggle('zen-reveal', nearEdge);
           }
         });
 
         // Right appearance & clarity drawer
         $('toggleAppearanceBtn').onclick = () => toggleAppearanceDrawer();
         $('closeAppearanceBtn').onclick = () => toggleAppearanceDrawer(false);
-        document.querySelectorAll('[data-apptab]').forEach((btn) => {
-          btn.onclick = () => setAppearanceTab(btn.dataset.apptab);
+        appTabsCtrl = createTablistController({
+          container: document.querySelector('#appearanceDrawer .underline-tabs'),
+          tabSelector: '[data-apptab]',
+          getKey: (btn) => btn.dataset.apptab,
+          onSelect: (tab) => setAppearanceTab(tab),
         });
-        document.querySelectorAll('[data-bggroup]').forEach((btn) => {
-          btn.onclick = () => {
-            state.bgGroup = btn.dataset.bggroup;
+        appTabsCtrl.sync(state.appTab);
+
+        bgGroupTabsCtrl = createTablistController({
+          container: document.querySelector('#appTabBg .group-pills'),
+          tabSelector: '[data-bggroup]',
+          getKey: (btn) => btn.dataset.bggroup,
+          sharedPanel: $('bgGrid'),
+          onSelect: (group) => {
+            state.bgGroup = group;
             renderAppearanceGrids();
-          };
+          },
         });
+        bgGroupTabsCtrl.sync(state.bgGroup);
 
         // Custom background upload & URL
         $('uploadBgBtn').onclick = () => $('customBgFile').click();
@@ -6397,6 +7589,12 @@
           scheduleAppearanceReRender(150);
           scheduleSaveState();
         };
+        $('singleKeyShortcutsToggle').onchange = (e) => {
+          setSingleKeyShortcutsMode(e.target.checked ? 'on' : 'off');
+        };
+        $('shortcutModeSelect').onchange = (e) => {
+          setSingleKeyShortcutsMode(e.target.value);
+        };
 
         $('resetAppearanceBtn').onclick = () => {
           state.background = 'rice_paper';
@@ -6430,30 +7628,30 @@
 
         $('zoomOutBtn').onclick = () => stepZoom(-1);
         $('zoomInBtn').onclick = () => stepZoom(1);
-        $('zoomBtn').onclick = () => {
-          const pop = $('zoomPopover');
-          const next = !pop.classList.contains('open');
-          pop.classList.toggle('open', next);
-          $('zoomBtn').setAttribute('aria-expanded', String(next));
-        };
-        document.querySelectorAll('.zoom-preset-btn').forEach((btn) => {
-          btn.onclick = () => {
+        zoomMenuCtrl = createMenuPopoverController({
+          trigger: $('zoomBtn'),
+          menu: $('zoomPopover'),
+          itemSelector: '.zoom-preset-btn',
+          overlayManager: overlayFocusManager,
+          overlayId: 'zoomPopover',
+          onSelect: (btn) => {
             state.fitMode = 'custom';
             state.zoom = Number(btn.dataset.zoom);
-            closeOverlay('zoomPopover');
+            updateNavigationUi();
             scheduleHiDpiZoomRender(80);
-          };
+          },
         });
+        updateZoomControls();
         $('fitWidthBtn').onclick = () => {
           state.fitMode = 'width';
           state.zoom = 100;
-          closeOverlay('zoomPopover');
+          closeOverlay('zoomPopover', { restoreFocus: false });
           updateNavigationUi();
           scheduleHiDpiZoomRender(60);
         };
         $('fitPageBtn').onclick = () => {
           state.fitMode = 'page';
-          closeOverlay('zoomPopover');
+          closeOverlay('zoomPopover', { restoreFocus: false });
           updateNavigationUi();
           scheduleHiDpiZoomRender(60);
         };
@@ -6465,22 +7663,10 @@
         // AI Summary button (MCP host message bridge)
         $('askAiBtn').onclick = async () => {
           let excerpt = '';
-          if (canUseCapability('readPages')) {
-            try {
-              const r = await invokeRawTool('yejian_app_read_pages', {
-                doc_id: state.docId || undefined,
-                file_path: state.filePath || undefined,
-                use_sample: state.useSample ? true : undefined,
-                password: state.password || undefined,
-                start_page: state.page,
-                end_page: state.page,
-                max_chars: 3000,
-              });
-              markCapabilitySupported('readPages');
-              if (r && typeof r.text === 'string') excerpt = r.text.slice(0, 1200);
-            } catch (err) {
-              handleCapabilityError('readPages', err);
-            }
+          const textResult = await fetchPageTextsForRange(state.page, state.page, { maxChars: 3000 });
+          const pageEntry = textResult.pages.get(state.page);
+          if (pageEntry && pageEntry.status === 'ok' && typeof pageEntry.text === 'string') {
+            excerpt = pageEntry.text.slice(0, 1200);
           }
           try {
             const prompt = excerpt
@@ -6493,12 +7679,22 @@
           }
         };
 
-        // Password modal
-        $('passwordCancelBtn').onclick = () => $('passwordModal').classList.remove('open');
+        // Password modal (native <dialog> + cancel/close lifecycle)
+        const passwordModalEl = $('passwordModal');
+        passwordModalEl.addEventListener('cancel', (e) => {
+          e.preventDefault();
+          overlayFocusManager.close('passwordModal');
+        });
+        passwordModalEl.addEventListener('close', () => {
+          if (overlayFocusManager.isOpen('passwordModal')) {
+            overlayFocusManager.close('passwordModal');
+          }
+        });
+        $('passwordCancelBtn').onclick = () => overlayFocusManager.close('passwordModal');
         $('passwordSubmitBtn').onclick = () => {
           const input = $('passwordInput');
           state.password = input.value;
-          $('passwordModal').classList.remove('open');
+          overlayFocusManager.close('passwordModal');
           let rawArgs = { use_sample: true };
           try {
             if (input.dataset.pendingArgs) rawArgs = JSON.parse(input.dataset.pendingArgs);
@@ -6573,20 +7769,26 @@
           if (file) void handleLocalPdfFile(file);
         });
 
-        // Close popovers on outside click
+        // Close popovers on outside click (skip focus restoration so clicked control keeps focus)
         document.addEventListener('pointerdown', (e) => {
           const t = e.target;
-          if ($('openPopover').classList.contains('open') && !$('openPopover').contains(t) && !$('openMenuBtn').contains(t)) {
-            closeOverlay('openPopover');
+          if (overlayFocusManager.isOpen('openPopover') && !$('openPopover').contains(t) && !$('openMenuBtn').contains(t)) {
+            closeOverlay('openPopover', { restoreFocus: false });
           }
-          if ($('zoomPopover').classList.contains('open') && !$('zoomPopover').contains(t) && !$('zoomBtn').contains(t)) {
-            closeOverlay('zoomPopover');
+          if (overlayFocusManager.isOpen('moreActionsPopover') && !$('moreActionsPopover').contains(t) && !$('moreActionsBtn').contains(t)) {
+            closeOverlay('moreActionsPopover', { restoreFocus: false });
+          }
+          if (overlayFocusManager.isOpen('zoomPopover') && !$('zoomPopover').contains(t) && !$('zoomBtn').contains(t)) {
+            closeOverlay('zoomPopover', { restoreFocus: false });
           }
         });
 
         // Window resize & DPR monitor change -> HiDPI re-render
         let resizeTimer = null;
         window.addEventListener('resize', () => {
+          if (window.innerWidth > 780 && overlayFocusManager.isOpen('moreActionsPopover')) {
+            closeOverlay('moreActionsPopover', { restoreFocus: false });
+          }
           updateAllDisplaySizes();
           if (resizeTimer !== null) window.clearTimeout(resizeTimer);
           resizeTimer = window.setTimeout(() => {
@@ -6609,6 +7811,14 @@
 
         // Complete Keyboard Shortcuts Contract
         window.addEventListener('keydown', (e) => {
+          if (overlayFocusManager.isOpen('passwordModal')) {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              overlayFocusManager.close('passwordModal');
+            }
+            return;
+          }
+
           const mod = e.ctrlKey || e.metaKey;
           const activeEl = document.activeElement;
           const inInput =
@@ -6630,17 +7840,18 @@
           }
 
           if (e.key === 'Escape') {
-            if ($('passwordModal').classList.contains('open')) {
-              $('passwordModal').classList.remove('open');
-            } else if ($('searchBar').classList.contains('open')) {
+            if (overlayFocusManager.isOpen('searchBar')) {
               closeOverlay('searchBar');
-            } else if ($('openPopover').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('moreActionsPopover')) {
+              closeMoreActions(true);
+            } else if (overlayFocusManager.isOpen('openPopover')) {
               closeOverlay('openPopover');
-            } else if ($('zoomPopover').classList.contains('open')) {
-              closeOverlay('zoomPopover');
-            } else if ($('appearanceDrawer').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('zoomPopover')) {
+              if (zoomMenuCtrl) zoomMenuCtrl.close({ restoreFocus: true });
+              else closeOverlay('zoomPopover');
+            } else if (overlayFocusManager.isOpen('appearanceDrawer')) {
               toggleAppearanceDrawer(false);
-            } else if ($('leftDrawer').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('leftDrawer')) {
               toggleLeftDrawer(false);
             } else if (state.zenFullscreen) {
               toggleZenFullscreen(false);
@@ -6648,47 +7859,121 @@
             return;
           }
 
-          if (inInput || mod || e.altKey) return;
+          if (inInput || mod) return;
 
-          if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          // Reading focus ruler keyboard movement (Shift+ArrowUp / Shift+ArrowDown)
+          if (!e.altKey && e.shiftKey && state.readingRuler) {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              stepFocusRuler(-24);
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              stepFocusRuler(24);
+              return;
+            }
+          }
+
+          // PageUp / PageDown always turn pages when not typing
+          if (!e.altKey && e.key === 'PageUp') {
             e.preventDefault();
             goPageDelta(-1);
-          } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+            return;
+          }
+          if (!e.altKey && e.key === 'PageDown') {
             e.preventDefault();
             goPageDelta(1);
-          } else if (e.key === 'Home') {
-            e.preventDefault();
-            state.page = 1;
-            void renderVisiblePages();
-          } else if (e.key === 'End') {
-            e.preventDefault();
-            state.page = state.totalPages;
-            void renderVisiblePages();
-          } else if (e.key === '+' || e.key === '=') {
+            return;
+          }
+
+          // Scope ArrowLeft, ArrowRight, Home, and End to stage/body focus without horizontal overflow
+          const isStageOrBodyFocused = (() => {
+            if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+              return true;
+            }
+            if (activeEl === stage) return true;
+            if (
+              activeEl.closest &&
+              activeEl.closest(
+                '[role="toolbar"], [role="tablist"], [role="menu"], [role="dialog"], .topbar, .bottombar, .side-drawer, .floating-panel, .zoom-popover, .modal-backdrop'
+              )
+            ) {
+              return false;
+            }
+            return stage.contains(activeEl);
+          })();
+          const stageHasHorizontalOverflow = stage.scrollWidth > stage.clientWidth + 4;
+
+          if (!e.altKey && !e.shiftKey && isStageOrBodyFocused && !stageHasHorizontalOverflow) {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              goPageDelta(-1);
+              return;
+            }
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              goPageDelta(1);
+              return;
+            }
+            if (e.key === 'Home') {
+              e.preventDefault();
+              state.page = 1;
+              void renderVisiblePages();
+              return;
+            }
+            if (e.key === 'End') {
+              e.preventDefault();
+              state.page = state.totalPages;
+              void renderVisiblePages();
+              return;
+            }
+          }
+
+          // Single-character shortcuts gated by state.singleKeyShortcuts ('off' | 'modifier' | 'on')
+          const shortcutMode = state.singleKeyShortcuts;
+          if (shortcutMode === 'off') return;
+          if (shortcutMode === 'on' && e.altKey) return;
+          if (shortcutMode === 'modifier' && !(e.altKey && e.shiftKey)) return;
+
+          const keyLower = (e.key || '').toLowerCase();
+          const code = e.code || '';
+          const matchZoomIn =
+            e.key === '+' || e.key === '=' || (shortcutMode === 'modifier' && (code === 'Equal' || code === 'NumpadAdd'));
+          const matchZoomOut =
+            e.key === '-' || e.key === '_' || (shortcutMode === 'modifier' && (code === 'Minus' || code === 'NumpadSubtract'));
+          const matchZero =
+            e.key === '0' || (shortcutMode === 'modifier' && (code === 'Digit0' || code === 'Numpad0'));
+          const matchChar = (ch, keyCode) => keyLower === ch || (shortcutMode === 'modifier' && code === keyCode);
+
+          if (matchZoomIn) {
             e.preventDefault();
             stepZoom(1);
-          } else if (e.key === '-' || e.key === '_') {
+          } else if (matchZoomOut) {
             e.preventDefault();
             stepZoom(-1);
-          } else if (e.key === '0') {
+          } else if (matchZero) {
             e.preventDefault();
             $('fitWidthBtn').click();
-          } else if (e.key === 'b' || e.key === 'B') {
+          } else if (matchChar('b', 'KeyB')) {
             e.preventDefault();
             toggleAppearanceDrawer();
-          } else if (e.key === 't' || e.key === 'T') {
+          } else if (matchChar('t', 'KeyT')) {
             e.preventDefault();
             toggleLeftDrawer();
-          } else if (e.key === 'd' || e.key === 'D') {
+          } else if (matchChar('d', 'KeyD')) {
             e.preventDefault();
             $('toggleDualBtn').click();
-          } else if (e.key === 'f' || e.key === 'F') {
+          } else if (matchChar('f', 'KeyF')) {
             e.preventDefault();
             toggleZenFullscreen();
-          } else if (e.shiftKey && (e.key === 'R' || e.key === 'r')) {
+          } else if (shortcutMode === 'on' && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
             e.preventDefault();
             $('rotateBtn').click();
-          } else if (!e.shiftKey && (e.key === 'r' || e.key === 'R')) {
+          } else if (
+            (shortcutMode === 'on' && !e.shiftKey && (e.key === 'r' || e.key === 'R')) ||
+            (shortcutMode === 'modifier' && matchChar('r', 'KeyR'))
+          ) {
             e.preventDefault();
             $('toggleRulerBtn').click();
           }
@@ -6752,7 +8037,9 @@
       }
 
       async function init() {
+        state.singleKeyShortcuts = loadSingleKeyShortcutsMode();
         wireEvents();
+        syncShortcutControlsAndTooltips();
         applyBackdropStyles();
 
         // Check URL parameters for optional local HTTP MCP server (standalone mode only)

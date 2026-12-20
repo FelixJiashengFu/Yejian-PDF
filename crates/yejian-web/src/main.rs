@@ -35,6 +35,7 @@ mod flight;
 #[allow(dead_code)]
 mod sound;
 
+mod a11y;
 mod app;
 mod platform;
 
@@ -51,7 +52,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "yejian-web",
         options,
-        Box::new(move |cc| Ok(Box::new(app::WebReaderApp::new(cc, args)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::WebReaderApp::new(
+                cc,
+                args,
+                a11y::A11yBridge::noop(),
+            )))
+        }),
     )
 }
 
@@ -69,14 +76,16 @@ fn main() {
             .expect("missing #yejian_canvas")
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .expect("#yejian_canvas is not a canvas");
+        let a11y_doc = document.clone();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     Ok(Box::new(app::WebReaderApp::new(
                         cc,
                         app::DevArgs::default(),
+                        a11y::A11yBridge::new(a11y_doc),
                     )))
                 }),
             )
@@ -84,9 +93,24 @@ fn main() {
         if let Some(loading) = document.get_element_by_id("yejian_loading") {
             match result {
                 Ok(()) => loading.remove(),
-                Err(e) => loading.set_inner_html(&format!(
-                    "<p>页间 PDF 无法启动 · Could not start</p><pre>{e:?}</pre>"
-                )),
+                Err(e) => {
+                    let _ = loading.set_attribute("role", "alert");
+                    let _ = loading.set_attribute("aria-live", "assertive");
+                    loading.set_text_content(None);
+                    if let (Ok(heading), Ok(detail)) = (
+                        document.create_element("p"),
+                        document.create_element("pre"),
+                    ) {
+                        heading.set_text_content(Some("页间 PDF 无法启动 · Could not start"));
+                        detail.set_text_content(Some(&format!("{e:?}")));
+                        let _ = loading.append_child(&heading);
+                        let _ = loading.append_child(&detail);
+                    } else {
+                        loading.set_text_content(Some(&format!(
+                            "页间 PDF 无法启动 · Could not start: {e:?}"
+                        )));
+                    }
+                }
             }
         }
     });

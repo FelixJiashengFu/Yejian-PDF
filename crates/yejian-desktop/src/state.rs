@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::TextureHandle;
 use image::RgbaImage;
@@ -266,6 +266,54 @@ impl AppearanceState {
     }
 }
 
+/// Comparable key representation of [`ZoomMode`] using `f32::to_bits()` for custom zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomModeKey {
+    FitWidth,
+    FitPage,
+    Custom(u32),
+}
+
+impl From<ZoomMode> for ZoomModeKey {
+    fn from(mode: ZoomMode) -> Self {
+        match mode {
+            ZoomMode::FitWidth => Self::FitWidth,
+            ZoomMode::FitPage => Self::FitPage,
+            ZoomMode::Custom(pct) => Self::Custom(pct.to_bits()),
+        }
+    }
+}
+
+/// Cache invalidation key for continuous scroll page geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinuousLayoutKey {
+    pub page_count: u32,
+    pub rotation: PageRotation,
+    pub zoom_mode: ZoomModeKey,
+    pub viewport_w_bits: u32,
+    pub viewport_h_bits: u32,
+    pub ppp_bits: u32,
+}
+
+/// Cached layout entry for one page in continuous scroll mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContinuousPageLayout {
+    pub page: u32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub effective_zoom_pct: f32,
+}
+
+/// Cached continuous scroll layout for all pages in a document tab.
+#[derive(Debug, Clone)]
+pub struct ContinuousLayoutCache {
+    pub key: ContinuousLayoutKey,
+    pub pages: Vec<ContinuousPageLayout>,
+    pub max_w: f32,
+    pub total_content_h: f32,
+}
+
 /// One open PDF document tab.
 /// A zoom step that should keep `point` (relative to the viewport) in place.
 #[derive(Debug, Clone, Copy)]
@@ -307,6 +355,8 @@ pub struct DocumentTab {
     /// Cached extracted page text & hyperlinks (loaded asynchronously on demand).
     pub page_text_cache: HashMap<u32, PageTextData>,
     pub page_links_cache: HashMap<u32, Vec<PageLink>>,
+    /// Cached continuous layout geometry, invalidated on rotation/zoom/viewport/DPI changes.
+    pub continuous_layout_cache: Option<Arc<ContinuousLayoutCache>>,
 
     pub search: SearchState,
     pub selection: Option<TextSelection>,
@@ -326,23 +376,31 @@ pub struct DocumentTab {
     pub selected_highlight_color: HighlightColor,
 }
 
+/// Collect page dimensions and outline metadata from an opened PDF document.
+/// Intended to run on a background worker thread for interactive document opens.
+pub fn collect_document_metadata(doc: &YejianDocument) -> (Vec<PageSizePt>, Vec<OutlineNode>) {
+    let total = doc.page_count().max(1);
+    let mut page_sizes_pt = Vec::with_capacity(total as usize);
+    for p in 1..=total {
+        let sz = doc.page_size_pt(p).unwrap_or(PageSizePt {
+            width: 595.0,
+            height: 842.0,
+        });
+        page_sizes_pt.push(sz);
+    }
+    let outline = doc.outline().unwrap_or_default();
+    (page_sizes_pt, outline)
+}
+
 impl DocumentTab {
     pub fn new(
         id: u64,
         doc: YejianDocument,
         file_path: Option<PathBuf>,
+        page_sizes_pt: Vec<PageSizePt>,
+        outline: Vec<OutlineNode>,
         annotations: DocumentAnnotations,
     ) -> Self {
-        let total = doc.page_count().max(1);
-        let mut page_sizes_pt = Vec::with_capacity(total as usize);
-        for p in 1..=total {
-            let sz = doc.page_size_pt(p).unwrap_or(PageSizePt {
-                width: 595.0,
-                height: 842.0,
-            });
-            page_sizes_pt.push(sz);
-        }
-        let outline = doc.outline().unwrap_or_default();
         let mut visited = BTreeSet::new();
         visited.insert(1);
 
@@ -369,6 +427,7 @@ impl DocumentTab {
             last_page_phys_px: [0, 0],
             page_text_cache: HashMap::new(),
             page_links_cache: HashMap::new(),
+            continuous_layout_cache: None,
             search: SearchState::default(),
             selection: None,
             session_started_at: now_iso8601(),
@@ -549,3 +608,118 @@ pub type SwatchTextureMap = HashMap<&'static str, TextureHandle>;
 
 /// Cached expanded TOC outline paths (`(doc_id, node_path)`).
 pub type OutlineExpandedSet = HashSet<(u64, String)>;
+
+/// Debounce window before flushing dirty appearance preferences or tab memory to disk.
+pub const PERSIST_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Coalesces rapid appearance slider and reading-state changes into a single background
+/// persistence job after [`PERSIST_DEBOUNCE`] of inactivity, while supporting immediate
+/// synchronous flushes on tab close or application exit.
+#[derive(Debug, Default, Clone)]
+pub struct PersistenceDebouncer {
+    dirty_global_prefs: bool,
+    dirty_active_tab: bool,
+    deadline: Option<Instant>,
+}
+
+impl PersistenceDebouncer {
+    pub fn mark_global_dirty(&mut self, now: Instant) {
+        self.dirty_global_prefs = true;
+        self.deadline = Some(now + PERSIST_DEBOUNCE);
+    }
+
+    pub fn mark_tab_dirty(&mut self, now: Instant) {
+        self.dirty_active_tab = true;
+        self.deadline = Some(now + PERSIST_DEBOUNCE);
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty_global_prefs || self.dirty_active_tab
+    }
+
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        if !self.is_dirty() {
+            return None;
+        }
+        self.deadline.map(|d| d.saturating_duration_since(now))
+    }
+
+    /// If the debounce window has elapsed, returns `Some((save_global_prefs, save_active_tab))`
+    /// and clears the dirty flags.
+    pub fn take_if_due(&mut self, now: Instant) -> Option<(bool, bool)> {
+        if !self.is_dirty() {
+            return None;
+        }
+        if self.deadline.is_some_and(|d| now >= d) {
+            return self.take_all();
+        }
+        None
+    }
+
+    /// Immediately takes any pending dirty flags (for synchronous flush on tab close or exit).
+    pub fn take_all(&mut self) -> Option<(bool, bool)> {
+        if !self.is_dirty() {
+            return None;
+        }
+        let res = (self.dirty_global_prefs, self.dirty_active_tab);
+        self.dirty_global_prefs = false;
+        self.dirty_active_tab = false;
+        self.deadline = None;
+        Some(res)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persistence_debouncer_coalesces_rapid_slider_updates() {
+        let mut debouncer = PersistenceDebouncer::default();
+        let t0 = Instant::now();
+
+        assert!(!debouncer.is_dirty());
+        assert_eq!(debouncer.take_if_due(t0), None);
+
+        // Simulate 120 Hz slider drag for 2 seconds (240 frames ~8.33ms apart)
+        let mut flushes = 0usize;
+        for frame in 0..240u64 {
+            let now = t0 + Duration::from_micros(frame * 8_333);
+            debouncer.mark_global_dirty(now);
+            if frame % 2 == 0 {
+                debouncer.mark_tab_dirty(now);
+            }
+            if debouncer.take_if_due(now).is_some() {
+                flushes += 1;
+            }
+        }
+        assert_eq!(flushes, 0, "must never flush during active drag");
+        assert!(debouncer.is_dirty());
+
+        let last_drag = t0 + Duration::from_micros(239 * 8_333);
+        assert_eq!(
+            debouncer.take_if_due(last_drag + Duration::from_millis(299)),
+            None
+        );
+        assert_eq!(
+            debouncer.take_if_due(last_drag + PERSIST_DEBOUNCE),
+            Some((true, true))
+        );
+        assert!(!debouncer.is_dirty());
+        assert_eq!(
+            debouncer.take_if_due(last_drag + Duration::from_secs(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn persistence_debouncer_take_all_flushes_immediately_before_deadline() {
+        let mut debouncer = PersistenceDebouncer::default();
+        let t0 = Instant::now();
+        debouncer.mark_global_dirty(t0);
+        assert_eq!(debouncer.take_if_due(t0 + Duration::from_millis(50)), None);
+        assert_eq!(debouncer.take_all(), Some((true, false)));
+        assert!(!debouncer.is_dirty());
+        assert_eq!(debouncer.take_all(), None);
+    }
+}
