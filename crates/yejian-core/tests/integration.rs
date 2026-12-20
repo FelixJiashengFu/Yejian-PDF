@@ -685,14 +685,22 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
     fs::write(&secret_file, b"%PDF-1.7\n").unwrap();
 
     // Valid inside file and not-yet-created output inside allowed dir
-    assert!(resolve_safe_local_path(inside_file.to_str().unwrap(), &[allowed.clone()]).is_ok());
+    assert!(
+        resolve_safe_local_path(
+            inside_file.to_str().unwrap(),
+            std::slice::from_ref(&allowed)
+        )
+        .is_ok()
+    );
     let new_out = allowed.join("sub").join("out.png");
-    assert!(resolve_safe_local_path(new_out.to_str().unwrap(), &[allowed.clone()]).is_ok());
+    assert!(
+        resolve_safe_local_path(new_out.to_str().unwrap(), std::slice::from_ref(&allowed)).is_ok()
+    );
 
     // Traversal attack rejected
     let traversal = allowed.join("..").join("secret").join("private.pdf");
     assert!(matches!(
-        resolve_safe_local_path(traversal.to_str().unwrap(), &[allowed.clone()]),
+        resolve_safe_local_path(traversal.to_str().unwrap(), std::slice::from_ref(&allowed)),
         Err(YejianError::PathDenied { .. })
     ));
 
@@ -702,7 +710,7 @@ fn security_symlink_containment_ssrf_pdf_magic_and_constant_time_auth() {
         let link_path = allowed.join("escape-link.pdf");
         std::os::unix::fs::symlink(&secret_file, &link_path).unwrap();
         assert!(matches!(
-            resolve_safe_local_path(link_path.to_str().unwrap(), &[allowed.clone()]),
+            resolve_safe_local_path(link_path.to_str().unwrap(), std::slice::from_ref(&allowed)),
             Err(YejianError::PathDenied { .. })
         ));
     }

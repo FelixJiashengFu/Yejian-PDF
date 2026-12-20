@@ -391,11 +391,10 @@ impl PdfBackendImpl for PdfiumDocument {
                     .filter(|u| !u.is_empty())
                 {
                     Some(LinkTarget::Uri(uri))
-                } else if let Some(dest_idx) = link.destination().and_then(|d| d.page_index().ok())
-                {
-                    Some(LinkTarget::InternalPage((dest_idx as u32) + 1))
                 } else {
-                    None
+                    link.destination()
+                        .and_then(|d| d.page_index().ok())
+                        .map(|dest_idx| LinkTarget::InternalPage((dest_idx as u32) + 1))
                 };
 
                 if let (Some(target), Ok(r)) = (target, link.rect()) {
