@@ -97,6 +97,13 @@ pub fn show_top_bar(
             ui.add_space(3.0);
             let (seal_rect, seal_resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
             draw_yejian_seal(ui.painter(), seal_rect);
+            glass_ui::focus_ring(
+                ui,
+                &seal_resp,
+                seal_rect,
+                (seal_rect.width() * 0.3).clamp(3.0, 10.0),
+                palette,
+            );
             let fold_tip = if brand_collapsed {
                 crate::i18n::tr("展开品牌条", "Show the brand bar")
             } else {
