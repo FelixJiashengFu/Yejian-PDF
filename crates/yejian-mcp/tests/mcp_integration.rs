@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use futures::StreamExt as _;
@@ -25,6 +26,7 @@ use tokio::process::Command;
 use yejian_mcp::assets::EMBEDDED_SAMPLE_PDF;
 use yejian_mcp::config::{HttpSessionMode, ServerConfig};
 use yejian_mcp::doctor::run_doctor_checks;
+use yejian_mcp::pdf_loader::{CacheStats, OpenDocCache};
 use yejian_mcp::print_config::{ALL_PLATFORMS, build_config_snippet};
 use yejian_mcp::protocol::McpServer;
 use yejian_mcp::toolkit_cli::{ToolkitCommand, run_toolkit_command};
@@ -1936,5 +1938,559 @@ async fn mcp_enforces_page_range_and_split_limits() {
     assert!(
         split_err.contains("maximum allowed"),
         "Expected clear validation error for excessive split ranges, got: {split_err}"
+    );
+}
+
+// =============================================================================
+// 8. Transparent Source-Keyed Caching Regression Suite
+// =============================================================================
+#[tokio::test]
+async fn core_tools_five_step_sequence_and_batch_cache_reuse() {
+    let tmp = TempDir::new().unwrap();
+    let pdf_path = tmp.path().join("workflow.pdf");
+    fs::write(&pdf_path, EMBEDDED_SAMPLE_PDF).unwrap();
+    let path_str = pdf_path.to_str().unwrap();
+
+    // 1) Sequential 5-tool workflow on the same local PDF -> 1 miss, 4 hits
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data-seq")));
+    call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    call_tool_ok(
+        &server,
+        "yejian_get_outline",
+        json!({ "file_path": path_str }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_search_pdf",
+        json!({ "file_path": path_str, "query": "Yejian" }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 2 }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_render_page",
+        json!({ "file_path": path_str, "page": 1, "dpr": 1.0 }),
+    )
+    .await;
+
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 4, misses: 1 },
+        "5-tool sequence on the same PDF must record 1 cache miss and 4 cache hits"
+    );
+
+    // 2) Remaining 2 core PDF tools (all 7 core PDF handlers wired) -> 2 more hits (1 miss, 6 hits total)
+    call_tool_ok(
+        &server,
+        "yejian_render_thumbnails",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 2, "dpr": 1.0 }),
+    )
+    .await;
+    call_tool_ok(
+        &server,
+        "yejian_export_reader_html",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 1, "dpr": 1.0 }),
+    )
+    .await;
+
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 6, misses: 1 },
+        "All 7 core PDF handlers must reuse OpenDocCache (1 miss, 6 hits)"
+    );
+    assert_eq!(server.open_doc_cache.len().await, 1);
+
+    // 3) 5-item JSON-RPC batch on the same PDF -> 1 miss, 4 hits
+    let batch_server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data-batch")));
+    let batch_payload = json!([
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "yejian_pdf_info", "arguments": { "file_path": path_str } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "yejian_get_outline", "arguments": { "file_path": path_str } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "yejian_search_pdf", "arguments": { "file_path": path_str, "query": "Yejian" } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "yejian_read_pages", "arguments": { "file_path": path_str, "start_page": 1, "end_page": 2 } }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "name": "yejian_render_page", "arguments": { "file_path": path_str, "page": 1, "dpr": 1.0 } }
+        }
+    ]);
+    let batch_resp = batch_server
+        .handle_jsonrpc_value(batch_payload)
+        .await
+        .expect("batch response");
+    let items = batch_resp.as_array().expect("batch array response");
+    assert_eq!(items.len(), 5);
+    for item in items {
+        assert!(item.get("error").is_none(), "batch item error: {item}");
+        assert_ne!(
+            item["result"].get("isError").and_then(Value::as_bool),
+            Some(true),
+            "batch item isError=true: {item}"
+        );
+    }
+    assert_eq!(
+        batch_server.open_doc_cache.stats(),
+        CacheStats { hits: 4, misses: 1 },
+        "5-item JSON-RPC batch on the same PDF must record 1 cache miss and 4 cache hits"
+    );
+
+    // 4) Embedded sample PDF also reuses cache across core tools
+    let sample_server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data-sample")));
+    call_tool_ok(
+        &sample_server,
+        "yejian_pdf_info",
+        json!({ "use_sample": true }),
+    )
+    .await;
+    call_tool_ok(
+        &sample_server,
+        "yejian_get_outline",
+        json!({ "use_sample": true }),
+    )
+    .await;
+    call_tool_ok(
+        &sample_server,
+        "yejian_read_pages",
+        json!({ "use_sample": true, "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    assert_eq!(
+        sample_server.open_doc_cache.stats(),
+        CacheStats { hits: 2, misses: 1 }
+    );
+}
+
+#[tokio::test]
+async fn local_file_modification_invalidates_source_cache() {
+    let tmp = TempDir::new().unwrap();
+    let pdf_path = tmp.path().join("mutable.pdf");
+    let single_page_path = tmp.path().join("one-page.pdf");
+    fs::write(&pdf_path, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data")));
+    let path_str = pdf_path.to_str().unwrap();
+
+    // First load -> 3 pages (miss)
+    let info1 = call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    let info1_json: Value =
+        serde_json::from_str(info1["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info1_json["pageCount"], json!(3));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 1 }
+    );
+
+    // Second load without modification -> cache hit
+    let info2 = call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    let info2_json: Value =
+        serde_json::from_str(info2["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info2_json["pageCount"], json!(3));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 1 }
+    );
+
+    // Modify mtime only (same size) -> must invalidate cache and miss
+    {
+        let f = fs::OpenOptions::new().write(true).open(&pdf_path).unwrap();
+        f.set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+    }
+    let _info_mtime =
+        call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 2 },
+        "Changing mtime must invalidate cached entry"
+    );
+
+    // Replace file on disk with a 1-page PDF extracted by yejian_pdf_toolkit -> must reload with 1 page
+    call_tool_ok(
+        &server,
+        "yejian_pdf_toolkit",
+        json!({
+            "action": "extract",
+            "file_path": path_str,
+            "output_path": single_page_path.to_str().unwrap(),
+            "pages": "1"
+        }),
+    )
+    .await;
+    let one_page_bytes = fs::read(&single_page_path).unwrap();
+    fs::write(&pdf_path, &one_page_bytes).unwrap();
+
+    let info3 = call_tool_ok(&server, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    let info3_json: Value =
+        serde_json::from_str(info3["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(info3_json["pageCount"], json!(1));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 3 },
+        "Replacing file on disk must invalidate cached entry and reflect updated page count"
+    );
+}
+
+#[tokio::test]
+async fn encrypted_pdf_cache_key_isolates_passwords() {
+    let tmp = TempDir::new().unwrap();
+    let enc_path = tmp.path().join("encrypted.pdf");
+
+    let mut doc = lopdf::Document::load_mem(EMBEDDED_SAMPLE_PDF).unwrap();
+    if !doc.trailer.has(b"ID") {
+        let id_bytes = b"0123456789abcdef".to_vec();
+        doc.trailer.set(
+            "ID",
+            lopdf::Object::Array(vec![
+                lopdf::Object::String(id_bytes.clone(), lopdf::StringFormat::Hexadecimal),
+                lopdf::Object::String(id_bytes, lopdf::StringFormat::Hexadecimal),
+            ]),
+        );
+    }
+    let state =
+        lopdf::encryption::EncryptionState::try_from(lopdf::encryption::EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner-password",
+            user_password: "yejian-user-pass",
+            key_length: 128,
+            permissions: lopdf::encryption::Permissions::PRINTABLE,
+        })
+        .unwrap();
+    doc.encrypt(&state).unwrap();
+    doc.save(&enc_path).unwrap();
+
+    let server = McpServer::new(ServerConfig::for_testing(tmp.path().join("data")));
+    let path_str = enc_path.to_str().unwrap();
+
+    // 1. Open with valid password -> miss, populates cache
+    let ok1 = call_tool_ok(
+        &server,
+        "yejian_pdf_info",
+        json!({ "file_path": path_str, "password": "yejian-user-pass" }),
+    )
+    .await;
+    let ok1_json: Value =
+        serde_json::from_str(ok1["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ok1_json["pageCount"], json!(3));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 1 }
+    );
+
+    // 2. Omit password -> must miss cache and fail with password error
+    let no_pwd = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "file_path": path_str }
+        }),
+    )
+    .await;
+    assert_eq!(no_pwd["result"]["isError"], json!(true));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 2 }
+    );
+
+    // 3. Wrong password -> must miss cache and fail with password error
+    let wrong_pwd = rpc_call(
+        &server,
+        3,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "file_path": path_str, "password": "wrong-password" }
+        }),
+    )
+    .await;
+    assert_eq!(wrong_pwd["result"]["isError"], json!(true));
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 3 }
+    );
+
+    // 4. Valid password again -> hits cache!
+    call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "file_path": path_str, "password": "yejian-user-pass", "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 3 }
+    );
+}
+
+#[tokio::test]
+async fn remote_url_cache_respects_ttl_and_allow_remote_url_guard() {
+    let tmp = TempDir::new().unwrap();
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let fetch_count_route = Arc::clone(&fetch_count);
+
+    let app = axum::Router::new().route(
+        "/doc.pdf",
+        axum::routing::get(move || {
+            let counter = Arc::clone(&fetch_count_route);
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/pdf")],
+                    EMBEDDED_SAMPLE_PDF,
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let pdf_url = format!("http://{addr}/doc.pdf");
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("data"));
+    cfg.allow_remote_url = true;
+    cfg.allow_private_urls = true;
+    let mut server = McpServer::new(cfg);
+    server.open_doc_cache = OpenDocCache::with_remote_ttl(6, Duration::from_millis(80));
+
+    // 1. First fetch -> miss, downloads once
+    call_tool_ok(&server, "yejian_pdf_info", json!({ "pdf_url": pdf_url })).await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 0, misses: 1 }
+    );
+
+    // 2. Second call within TTL -> cache hit, no HTTP request
+    call_tool_ok(&server, "yejian_get_outline", json!({ "pdf_url": pdf_url })).await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 1 }
+    );
+
+    // 3. Wait past TTL -> expires, misses cache, re-downloads
+    tokio::time::sleep(Duration::from_millis(110)).await;
+    call_tool_ok(
+        &server,
+        "yejian_read_pages",
+        json!({ "pdf_url": pdf_url, "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 2 }
+    );
+
+    // 4. Disabling allow_remote_url rejects immediately even with warm cache entry
+    server.config.allow_remote_url = false;
+    let blocked = rpc_call(
+        &server,
+        4,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_info",
+            "arguments": { "pdf_url": pdf_url }
+        }),
+    )
+    .await;
+    assert_eq!(blocked["result"]["isError"], json!(true));
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+    // Must reject before consulting cache, so stats remain unchanged
+    assert_eq!(
+        server.open_doc_cache.stats(),
+        CacheStats { hits: 1, misses: 2 }
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+#[ignore = "run explicitly with --ignored --nocapture for before/after latency benchmark"]
+async fn benchmark_multipage_five_tool_sequence_and_batch() {
+    let tmp = TempDir::new().unwrap();
+    let sample_path = tmp.path().join("sample-3p.pdf");
+    fs::write(&sample_path, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    // Build a 60-page PDF (20 x 3 pages) so disk read + PDF parsing is clearly measurable.
+    let multipage_path = tmp.path().join("multipage-60p.pdf");
+    let inputs: Vec<&Path> = (0..20).map(|_| sample_path.as_path()).collect();
+    yejian_core::merge_pdfs(&inputs, &multipage_path, true).expect("merge 60-page PDF");
+    let pdf_bytes_len = fs::metadata(&multipage_path).unwrap().len();
+    let path_str = multipage_path.to_str().unwrap();
+
+    let engine = Arc::new(yejian_core::PdfEngine::auto());
+    let data_dir = tmp.path().join("bench-data");
+
+    // Warm up engine / font caches once
+    {
+        let warm = McpServer::with_engine(
+            ServerConfig::for_testing(data_dir.clone()),
+            Arc::clone(&engine),
+        );
+        call_tool_ok(&warm, "yejian_pdf_info", json!({ "file_path": path_str })).await;
+    }
+
+    let make_batch = || {
+        json!([
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "yejian_pdf_info", "arguments": { "file_path": path_str } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "yejian_get_outline", "arguments": { "file_path": path_str } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "yejian_search_pdf", "arguments": { "file_path": path_str, "query": "Yejian", "start_page": 1, "end_page": 1 } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": "yejian_read_pages", "arguments": { "file_path": path_str, "start_page": 1, "end_page": 1 } }
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "yejian_render_page", "arguments": { "file_path": path_str, "page": 1, "dpr": 1.0 } }
+            }
+        ])
+    };
+
+    // Before (uncached: fresh server per call -> 5 disk reads + 5 PDF parses)
+    let t0 = std::time::Instant::now();
+    for (tool, args) in [
+        ("yejian_pdf_info", json!({ "file_path": path_str })),
+        ("yejian_get_outline", json!({ "file_path": path_str })),
+        (
+            "yejian_search_pdf",
+            json!({ "file_path": path_str, "query": "Yejian", "start_page": 1, "end_page": 1 }),
+        ),
+        (
+            "yejian_read_pages",
+            json!({ "file_path": path_str, "start_page": 1, "end_page": 1 }),
+        ),
+        (
+            "yejian_render_page",
+            json!({ "file_path": path_str, "page": 1, "dpr": 1.0 }),
+        ),
+    ] {
+        let fresh = McpServer::with_engine(
+            ServerConfig::for_testing(data_dir.clone()),
+            Arc::clone(&engine),
+        );
+        call_tool_ok(&fresh, tool, args).await;
+    }
+    let before_seq = t0.elapsed();
+
+    // After (cached 5-tool sequence -> 1 miss, 4 hits)
+    let cached_seq_server = McpServer::with_engine(
+        ServerConfig::for_testing(data_dir.clone()),
+        Arc::clone(&engine),
+    );
+    let t1 = std::time::Instant::now();
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_pdf_info",
+        json!({ "file_path": path_str }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_get_outline",
+        json!({ "file_path": path_str }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_search_pdf",
+        json!({ "file_path": path_str, "query": "Yejian", "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_read_pages",
+        json!({ "file_path": path_str, "start_page": 1, "end_page": 1 }),
+    )
+    .await;
+    call_tool_ok(
+        &cached_seq_server,
+        "yejian_render_page",
+        json!({ "file_path": path_str, "page": 1, "dpr": 1.0 }),
+    )
+    .await;
+    let after_seq = t1.elapsed();
+    let seq_stats = cached_seq_server.open_doc_cache.stats();
+    assert_eq!(seq_stats, CacheStats { hits: 4, misses: 1 });
+
+    // After (cached 5-item JSON-RPC batch -> 1 miss, 4 hits)
+    let cached_batch_server =
+        McpServer::with_engine(ServerConfig::for_testing(data_dir), Arc::clone(&engine));
+    let t2 = std::time::Instant::now();
+    let batch_resp = cached_batch_server
+        .handle_jsonrpc_value(make_batch())
+        .await
+        .expect("batch response");
+    let after_batch = t2.elapsed();
+    assert_eq!(batch_resp.as_array().unwrap().len(), 5);
+    let batch_stats = cached_batch_server.open_doc_cache.stats();
+    assert_eq!(batch_stats, CacheStats { hits: 4, misses: 1 });
+
+    println!(
+        "Benchmark (60-page PDF, {pdf_bytes_len} bytes, backend={}):\n  before (uncached 5-tool seq, 5 parses): {:?}\n  after  (cached   5-tool seq, 1 parse):  {:?} (stats={:?})\n  after  (cached   5-item batch, 1 parse): {:?} (stats={:?})",
+        engine.backend_name(),
+        before_seq,
+        after_seq,
+        seq_stats,
+        after_batch,
+        batch_stats
+    );
+    assert!(
+        after_seq < before_seq,
+        "Expected cached 5-tool sequence ({after_seq:?}) to be faster than uncached ({before_seq:?})"
+    );
+    assert!(
+        after_batch < before_seq,
+        "Expected cached 5-item batch ({after_batch:?}) to be faster than uncached ({before_seq:?})"
     );
 }

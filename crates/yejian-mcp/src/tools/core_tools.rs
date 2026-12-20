@@ -174,7 +174,13 @@ pub fn tool_get_product_info(server: &McpServer, args: &Map<String, Value>) -> R
 pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
     let include_outline = get_opt_bool(args, "include_outline").unwrap_or(true);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
 
     let doc = loaded.doc.clone();
     let (page_count, page1_size, metadata, outline_tree) = tokio::task::spawn_blocking(move || {
@@ -221,7 +227,13 @@ pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Res
 // =============================================================================
 pub async fn tool_read_pages(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -317,7 +329,13 @@ pub async fn tool_search_pdf(server: &McpServer, args: &Map<String, Value>) -> R
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Missing required parameter \"query\" / 缺少搜索关键词 query"))?;
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
 
     let opts = SearchOptions {
         query,
@@ -339,7 +357,13 @@ pub async fn tool_search_pdf(server: &McpServer, args: &Map<String, Value>) -> R
 // =============================================================================
 pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let page = get_opt_u32(args, "page").unwrap_or(1);
@@ -488,7 +512,13 @@ pub async fn tool_render_thumbnails(
     args: &Map<String, Value>,
 ) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -678,7 +708,13 @@ pub async fn tool_export_reader_html(
     args: &Map<String, Value>,
 ) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
     let output_path = get_opt_str(args, "output_path");
 
     let opts = HtmlExportOptions {
@@ -723,7 +759,13 @@ pub async fn tool_export_reader_html(
 // =============================================================================
 pub async fn tool_get_outline(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
     let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(&source_args, &server.config, &server.engine, None).await?;
+    let loaded = load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        Some(&server.open_doc_cache),
+    )
+    .await?;
     let doc = loaded.doc.clone();
     let outline_tree = tokio::task::spawn_blocking(move || doc.outline()).await??;
     let total_items = count_outline_nodes(&outline_tree);
