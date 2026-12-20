@@ -36,6 +36,7 @@ mod flight;
 mod sound;
 
 mod app;
+mod idb;
 mod platform;
 
 #[cfg(not(target_arch = "wasm32"))]

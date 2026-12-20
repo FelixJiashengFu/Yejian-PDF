@@ -50,6 +50,8 @@ pub enum IconKind {
     Highlighter,
     Eraser,
     Undo,
+    Redo,
+    Alert,
 }
 
 /// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
@@ -562,6 +564,27 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
                 vec![pt(6.2, 3.8), pt(3.6, 6.4), pt(6.2, 9.0)],
                 thin,
             ));
+        }
+        IconKind::Redo => {
+            // Arrow pointing right that loops back down: ↷ (horizontal mirror of Undo)
+            let mut curve = vec![pt(12.4, 6.4)];
+            for k in 0..=12 {
+                let t = k as f32 / 12.0;
+                let ang = -std::f32::consts::FRAC_PI_2 - t * std::f32::consts::PI;
+                curve.push(pt(6.6 + ang.cos() * 3.6, 10.0 + ang.sin() * 3.6));
+            }
+            curve.push(pt(10.4, 13.6));
+            painter.add(egui::Shape::line(curve, thin));
+            painter.add(egui::Shape::line(
+                vec![pt(9.8, 3.8), pt(12.4, 6.4), pt(9.8, 9.0)],
+                thin,
+            ));
+        }
+        IconKind::Alert => {
+            // Rounded warning circle with exclamation mark
+            painter.circle_stroke(pt(8.0, 8.0), 5.8 * u, thin);
+            painter.line_segment([pt(8.0, 4.8), pt(8.0, 8.8)], stroke);
+            painter.circle_filled(pt(8.0, 11.1), 0.85 * u, color);
         }
     }
 }

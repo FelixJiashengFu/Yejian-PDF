@@ -9,8 +9,9 @@ use std::time::Instant;
 use eframe::egui::TextureHandle;
 use image::RgbaImage;
 use yejian_core::{
-    BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations, HighlightColor, ImageOutputFormat, NormRect,
-    OutlineNode, PageLink, PageRotation, PageSizePt, PageTextData, Polarity, ResolvedPaperInk,
+    BACKGROUNDS, BookmarkEntry, DetailedPdfInfo, DocumentAnnotations, HighlightColor,
+    HighlightEntry, ImageOutputFormat, InkHistory, InkStroke, NormRect, OutlineNode, PageLink,
+    PageNoteEntry, PageRotation, PageSizePt, PageTextData, Polarity, ResolvedPaperInk,
     SearchPdfResult, ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
 };
 
@@ -283,6 +284,8 @@ pub struct DocumentTab {
     pub annotations: DocumentAnnotations,
     /// Handwriting tool state for this tab.
     pub ink: crate::ink::InkState,
+    /// Bounded page-scoped handwriting undo/redo command stack.
+    pub ink_history: InkHistory,
 
     pub current_page: u32,
     pub scroll_ratio: f64,
@@ -354,6 +357,7 @@ impl DocumentTab {
             outline,
             annotations,
             ink: crate::ink::InkState::default(),
+            ink_history: InkHistory::default(),
             current_page: 1,
             scroll_ratio: 0.0,
             last_scroll_offset: egui::Vec2::ZERO,
@@ -542,6 +546,98 @@ pub struct ToastNotice {
     pub message: String,
     pub is_error: bool,
     pub created_at: Instant,
+}
+
+/// A deleted sidebar annotation held in the undo queue so the user can restore it in one click.
+#[derive(Debug, Clone)]
+pub enum DeletedAnnotation {
+    Bookmark(BookmarkEntry),
+    Highlight(HighlightEntry),
+    PageNote(PageNoteEntry),
+}
+
+impl DeletedAnnotation {
+    pub fn removed_label(&self) -> &'static str {
+        match self {
+            Self::Bookmark(_) => crate::i18n::tr("书签已删除", "Bookmark removed"),
+            Self::Highlight(_) => crate::i18n::tr("高亮已删除", "Highlight removed"),
+            Self::PageNote(_) => crate::i18n::tr("笔记已删除", "Page note removed"),
+        }
+    }
+
+    pub fn restored_label(&self) -> &'static str {
+        match self {
+            Self::Bookmark(_) => crate::i18n::tr("已恢复书签", "Bookmark restored"),
+            Self::Highlight(_) => crate::i18n::tr("已恢复高亮", "Highlight restored"),
+            Self::PageNote(_) => crate::i18n::tr("已恢复笔记", "Page note restored"),
+        }
+    }
+}
+
+/// One undoable sidebar deletion waiting in the floating undo toast queue.
+#[derive(Debug, Clone)]
+pub struct PendingAnnotationUndo {
+    pub doc_key: String,
+    pub item: DeletedAnnotation,
+    pub deleted_at: Instant,
+}
+
+/// A failed `AnnotationStore` persistence operation queued for Retry.
+#[derive(Debug, Clone)]
+pub enum PendingAnnotationOp {
+    AddInk {
+        doc_key: String,
+        stroke: InkStroke,
+    },
+    AddInkBatch {
+        doc_key: String,
+        strokes: Vec<InkStroke>,
+    },
+    RemoveInk {
+        doc_key: String,
+        ids: Vec<String>,
+    },
+    SaveBookmark {
+        doc_key: String,
+        entry: BookmarkEntry,
+    },
+    RemoveBookmark {
+        doc_key: String,
+        bookmark_id: String,
+    },
+    SaveHighlight {
+        doc_key: String,
+        entry: HighlightEntry,
+    },
+    UpdateHighlightNote {
+        doc_key: String,
+        highlight_id: String,
+        note: Option<String>,
+    },
+    RemoveHighlight {
+        doc_key: String,
+        highlight_id: String,
+    },
+    SaveNote {
+        doc_key: String,
+        entry: PageNoteEntry,
+    },
+    UpdateNote {
+        doc_key: String,
+        note_id: String,
+        content: String,
+    },
+    RemoveNote {
+        doc_key: String,
+        note_id: String,
+    },
+}
+
+/// Persistent top-right error notice shown whenever `AnnotationStore` fails to write or delete.
+#[derive(Debug, Clone, Default)]
+pub struct StorageErrorNotice {
+    pub last_error: String,
+    pub pending_ops: Vec<PendingAnnotationOp>,
 }
 
 /// Cached background swatch texture map (`preset_id -> TextureHandle`).

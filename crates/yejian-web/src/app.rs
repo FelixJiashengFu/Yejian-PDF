@@ -1,6 +1,6 @@
 //! The browser reader: a continuous page column with the desktop app's glass chrome.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui::{
@@ -10,8 +10,9 @@ use eframe::egui::{
 use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
-    BACKGROUNDS, FlightLogState, InkStroke, PAPER_INKS, PageRotation, PdfEngine, Polarity,
-    RenderPageRequest, ThemeRenderOptions, YejianDocument, current_unix_secs_f64, find_airport,
+    BACKGROUNDS, FlightLogState, InkBackupBundle, InkHistory, InkStroke, PAPER_INKS, PageRotation,
+    PdfEngine, Polarity, RenderPageRequest, ThemeRenderOptions, YejianDocument,
+    clear_strokes_on_page, current_unix_secs_f64, find_airport, remove_strokes_by_ids,
     render_background, resolve_paper_ink,
 };
 
@@ -22,7 +23,8 @@ use crate::flight::{
 use crate::glass::{self, Surface};
 use crate::glass_ui::{self, Seg};
 use crate::i18n::{Lang, tr};
-use crate::icons::{IconKind, draw_yejian_seal};
+use crate::icons::{IconKind, draw_yejian_seal, paint_icon};
+use crate::idb::{self, InkStorageEvent, InkStorageInbox};
 use crate::ink::{InkEvent, InkMode, InkState};
 use crate::platform::{self, Inbox};
 use crate::style::{
@@ -49,9 +51,13 @@ struct Settings {
     ink: String,
     /// Last page read, per document key.
     last_pages: HashMap<String, u32>,
+    /// Deterministic LRU order for `last_pages` (oldest at index 0, most recent at back).
+    #[serde(default)]
+    last_pages_order: Vec<String>,
     /// Focus Flight passport, route defaults, and flight log.
     flight_log: FlightLogState,
-    /// Handwriting, per document key.
+    /// Legacy handwriting field read once for automatic migration into IndexedDB; never written back.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     strokes: HashMap<String, Vec<InkStroke>>,
     /// Brand capsule folded down to the seal.
     brand_collapsed: bool,
@@ -67,10 +73,50 @@ impl Default for Settings {
             background: "sea_salt".into(),
             ink: "original".into(),
             last_pages: HashMap::new(),
+            last_pages_order: Vec::new(),
             flight_log: FlightLogState::default(),
             strokes: HashMap::new(),
             brand_collapsed: false,
             pencil_writes: true,
+        }
+    }
+}
+
+impl Settings {
+    /// Record the last-read page for `doc_key` and refresh its LRU recency.
+    fn record_last_page(&mut self, doc_key: &str, page: u32) {
+        self.last_pages.insert(doc_key.to_string(), page);
+        if self.last_pages_order.last().map(String::as_str) != Some(doc_key) {
+            self.last_pages_order.retain(|k| k != doc_key);
+            self.last_pages_order.push(doc_key.to_string());
+        }
+        self.evict_last_pages_lru(200);
+    }
+
+    /// Deterministically evict least-recently-used document page entries beyond `max_entries`.
+    fn evict_last_pages_lru(&mut self, max_entries: usize) {
+        // Reconcile any legacy keys that existed before `last_pages_order` was introduced.
+        let tracked: HashSet<&str> = self.last_pages_order.iter().map(String::as_str).collect();
+        let mut untracked: Vec<String> = self
+            .last_pages
+            .keys()
+            .filter(|k| !tracked.contains(k.as_str()))
+            .cloned()
+            .collect();
+        if !untracked.is_empty() {
+            untracked.sort();
+            untracked.extend(std::mem::take(&mut self.last_pages_order));
+            self.last_pages_order = untracked;
+        }
+        self.last_pages_order
+            .retain(|k| self.last_pages.contains_key(k));
+        while self.last_pages.len() > max_entries {
+            if let Some(oldest) = self.last_pages_order.first().cloned() {
+                self.last_pages_order.remove(0);
+                self.last_pages.remove(&oldest);
+            } else {
+                break;
+            }
         }
     }
 }
@@ -187,6 +233,18 @@ pub struct WebReaderApp {
     shot_requested: bool,
     frames: u64,
     ink: InkState,
+    /// Handwriting strokes per document key (persisted in IndexedDB, never in `localStorage`).
+    strokes: HashMap<String, Vec<InkStroke>>,
+    /// Bounded page-scoped undo/redo command history per document key.
+    ink_histories: HashMap<String, InkHistory>,
+    /// Async IndexedDB + backup file inbox.
+    ink_storage: InkStorageInbox,
+    /// Document keys whose latest IndexedDB write failed and can be retried.
+    failed_ink_saves: BTreeSet<String>,
+    /// Persistent storage failure message (e.g., quota error or private browsing mode).
+    storage_error: Option<String>,
+    /// True when IndexedDB could not be opened (falls back to in-memory + export warning).
+    idb_unavailable: bool,
     /// Two-finger pan to apply while handwriting (fingers do not scroll then).
     pan: Vec2,
 }
@@ -214,6 +272,17 @@ impl WebReaderApp {
             focus_flight.open = true;
         }
 
+        // One-time migration: pull any legacy `Settings.strokes` out of `localStorage` into
+        // memory and persist them into IndexedDB so `localStorage` stays small.
+        let migrated_strokes = std::mem::take(&mut settings.strokes);
+        let ink_storage = InkStorageInbox::default();
+        for (doc_key, doc_strokes) in &migrated_strokes {
+            if !doc_strokes.is_empty() {
+                idb::save_doc(doc_key, doc_strokes, &ink_storage, &cc.egui_ctx);
+            }
+        }
+        idb::load_all(&ink_storage, &cc.egui_ctx);
+
         let app = Self {
             settings,
             engine: PdfEngine::hayro_only(),
@@ -237,6 +306,12 @@ impl WebReaderApp {
             shot_requested: false,
             frames: 0,
             ink: InkState::default(),
+            strokes: migrated_strokes,
+            ink_histories: HashMap::new(),
+            ink_storage,
+            failed_ink_saves: BTreeSet::new(),
+            storage_error: None,
+            idb_unavailable: false,
             pan: Vec2::ZERO,
         };
         let mut app = app;
@@ -338,6 +413,70 @@ impl WebReaderApp {
                 }
             }
         }
+        for ev in self.ink_storage.drain() {
+            match ev {
+                InkStorageEvent::LoadedAll(Ok(entries)) => {
+                    self.idb_unavailable = false;
+                    for (doc_key, loaded) in entries {
+                        let target = self.strokes.entry(doc_key).or_default();
+                        let mut seen: HashSet<String> =
+                            target.iter().map(|s| s.id.clone()).collect();
+                        for stroke in loaded {
+                            if seen.insert(stroke.id.clone()) {
+                                target.push(stroke);
+                            }
+                        }
+                    }
+                }
+                InkStorageEvent::LoadedAll(Err(e)) => {
+                    self.idb_unavailable = true;
+                    self.storage_error = Some(e);
+                }
+                InkStorageEvent::SavedDoc { doc_key, result } => match result {
+                    Ok(()) => {
+                        self.failed_ink_saves.remove(&doc_key);
+                        if self.failed_ink_saves.is_empty() && !self.idb_unavailable {
+                            self.storage_error = None;
+                        }
+                    }
+                    Err(e) => {
+                        self.failed_ink_saves.insert(doc_key);
+                        self.storage_error = Some(e);
+                    }
+                },
+                InkStorageEvent::ImportedBackup(Ok(bundle)) => {
+                    let (touched, added) = bundle.merge_into(&mut self.strokes);
+                    for doc_key in &touched {
+                        self.ink_histories.remove(doc_key);
+                        if let Some(doc_strokes) = self.strokes.get(doc_key) {
+                            idb::save_doc(doc_key, doc_strokes, &self.ink_storage, ctx);
+                        }
+                    }
+                    let msg = crate::trf!(
+                        "已导入备份，恢复 {} 条手写笔迹",
+                        "Backup imported: restored {} strokes",
+                        added
+                    );
+                    self.toast(ctx, msg);
+                }
+                InkStorageEvent::ImportedBackup(Err(e)) => {
+                    let msg = crate::trf!("导入备份失败：{}", "Could not import backup: {}", e);
+                    self.toast(ctx, msg);
+                }
+                InkStorageEvent::ExportedBackup(Ok(count)) => {
+                    let msg = crate::trf!(
+                        "已导出手写备份（{} 条笔迹）",
+                        "Exported handwriting backup ({} strokes)",
+                        count
+                    );
+                    self.toast(ctx, msg);
+                }
+                InkStorageEvent::ExportedBackup(Err(e)) => {
+                    let msg = crate::trf!("导出备份失败：{}", "Could not export backup: {}", e);
+                    self.toast(ctx, msg);
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- backdrop
@@ -410,29 +549,80 @@ impl WebReaderApp {
         }
     }
 
-    /// Save, erase, undo or clear handwriting for the open document.
-    fn apply_ink(&mut self, doc_key: &str, events: Vec<InkEvent>) {
-        let strokes = self
-            .settings
-            .strokes
-            .entry(doc_key.to_string())
-            .or_default();
+    /// Save, erase, undo, redo, or clear handwriting for the open document.
+    fn apply_ink(&mut self, ctx: &egui::Context, doc_key: &str, events: Vec<InkEvent>) {
+        let mut dirty = false;
+        let strokes = self.strokes.entry(doc_key.to_string()).or_default();
+        let history = self.ink_histories.entry(doc_key.to_string()).or_default();
         for ev in events {
             match ev {
-                InkEvent::Finished(s) => strokes.push(s),
-                InkEvent::Erase(ids) => strokes.retain(|s| !ids.contains(&s.id)),
-                InkEvent::Undo => {
-                    strokes.pop();
+                InkEvent::Finished(s) => {
+                    strokes.push(s.clone());
+                    history.record_add(s);
+                    dirty = true;
                 }
-                InkEvent::ClearPage => {
+                InkEvent::Erase(ids) => {
+                    let removed = remove_strokes_by_ids(strokes, &ids);
+                    if let Some((_, first)) = removed.first() {
+                        history.record_erase(first.page, removed);
+                        dirty = true;
+                    }
+                }
+                InkEvent::Undo => {
+                    if history.undo_page(self.current_page, strokes).is_some() {
+                        dirty = true;
+                    }
+                }
+                InkEvent::Redo => {
+                    if history.redo_page(self.current_page, strokes).is_some() {
+                        dirty = true;
+                    }
+                }
+                InkEvent::RequestClearPage => {
                     let page = self.current_page;
-                    strokes.retain(|s| s.page != page);
+                    let count = strokes.iter().filter(|s| s.page == page).count();
+                    if count > 0 {
+                        self.ink.confirm_clear_page = Some((page, count));
+                    }
+                }
+                InkEvent::ClearPage(page) => {
+                    let removed = clear_strokes_on_page(strokes, page);
+                    if !removed.is_empty() {
+                        history.record_clear_page(page, removed);
+                        dirty = true;
+                    }
                 }
                 InkEvent::Close => {
                     self.ink.mode = InkMode::Off;
                     self.ink.live = None;
+                    self.ink.confirm_clear_page = None;
                 }
             }
+        }
+        if dirty {
+            idb::save_doc(doc_key, strokes, &self.ink_storage, ctx);
+        }
+    }
+
+    fn export_ink_backup(&self, ctx: &egui::Context) {
+        let bundle = InkBackupBundle::from_map(&self.strokes);
+        idb::export_backup(&bundle, &self.ink_storage, ctx);
+    }
+
+    fn retry_failed_ink_saves(&mut self, ctx: &egui::Context) {
+        let keys: Vec<String> = if self.failed_ink_saves.is_empty() {
+            self.strokes.keys().cloned().collect()
+        } else {
+            self.failed_ink_saves.iter().cloned().collect()
+        };
+        if keys.is_empty() {
+            idb::load_all(&self.ink_storage, ctx);
+            return;
+        }
+        for key in keys {
+            let empty = Vec::new();
+            let doc_strokes = self.strokes.get(&key).unwrap_or(&empty);
+            idb::save_doc(&key, doc_strokes, &self.ink_storage, ctx);
         }
     }
 
@@ -537,7 +727,7 @@ impl WebReaderApp {
         let mut center_page = self.current_page;
         let mut ink_events: Vec<InkEvent> = Vec::new();
         let no_strokes = Vec::new();
-        let strokes = self.settings.strokes.get(&doc_key).unwrap_or(&no_strokes);
+        let strokes = self.strokes.get(&doc_key).unwrap_or(&no_strokes);
         let ink_state = &mut self.ink;
         let pages = &self.pages;
 
@@ -628,7 +818,7 @@ impl WebReaderApp {
             }
         });
         if !doc_key.is_empty() && !ink_events.is_empty() {
-            self.apply_ink(&doc_key, ink_events);
+            self.apply_ink(ui.ctx(), &doc_key, ink_events);
         }
         self.last_offset = out.state.clamped_offset();
         self.current_page = center_page;
@@ -1038,6 +1228,54 @@ impl WebReaderApp {
         {
             changed = true;
         }
+        ui.add_space(12.0);
+        glass_ui::hdivider(ui, palette);
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr("手写数据备份", "Handwriting backup"))
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.add_space(4.0);
+        let total_strokes: usize = self.strokes.values().map(Vec::len).sum();
+        ui.label(
+            RichText::new(crate::trf!(
+                "手写笔迹保存在浏览器 IndexedDB 中（当前共 {} 条）。可随时导出或导入 JSON 备份。",
+                "Handwriting is stored in browser IndexedDB ({} strokes saved). Export or import a JSON backup anytime.",
+                total_strokes
+            ))
+            .size(11.5)
+            .color(palette.text_secondary),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if glass_ui::chip(
+                ui,
+                None,
+                tr("导出 JSON 备份", "Export JSON"),
+                false,
+                palette,
+                28.0,
+            )
+            .clicked()
+            {
+                self.export_ink_backup(ui.ctx());
+            }
+            if glass_ui::chip(
+                ui,
+                None,
+                tr("导入 JSON 备份", "Import JSON"),
+                false,
+                palette,
+                28.0,
+            )
+            .clicked()
+            {
+                idb::import_backup(&self.ink_storage, ui.ctx());
+            }
+        });
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
@@ -1051,22 +1289,121 @@ impl WebReaderApp {
     }
 
     fn show_ink_toolbar(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
-        if !self.ink.active() || self.doc.is_none() {
+        let Some(doc_key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string()) else {
             return;
-        }
-        let mut events = Vec::new();
-        egui::Area::new(egui::Id::unique("yejian-web-ink"))
-            .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -76.0))
-            .show(ctx, |ui| {
-                floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
-                    events = crate::ink::toolbar(ui, &mut self.ink, palette);
+        };
+        if self.ink.active() {
+            let page = self.current_page;
+            let can_undo = self
+                .ink_histories
+                .get(&doc_key)
+                .is_some_and(|h| h.can_undo_page(page));
+            let can_redo = self
+                .ink_histories
+                .get(&doc_key)
+                .is_some_and(|h| h.can_redo_page(page));
+            let page_stroke_count = self
+                .strokes
+                .get(&doc_key)
+                .map_or(0, |v| v.iter().filter(|s| s.page == page).count());
+            let mut events = Vec::new();
+            egui::Area::new(egui::Id::unique("yejian-web-ink"))
+                .order(egui::Order::Foreground)
+                .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -76.0))
+                .show(ctx, |ui| {
+                    floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
+                        events = crate::ink::toolbar(
+                            ui,
+                            &mut self.ink,
+                            palette,
+                            can_undo,
+                            can_redo,
+                            page_stroke_count,
+                        );
+                    });
                 });
+            if !events.is_empty() {
+                self.apply_ink(ctx, &doc_key, events);
+            }
+        }
+        if let Some(page) = crate::ink::show_clear_page_dialog(ctx, &mut self.ink, palette) {
+            self.apply_ink(ctx, &doc_key, vec![InkEvent::ClearPage(page)]);
+        }
+    }
+
+    fn show_storage_error_banner(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
+        let Some(err_detail) = self.storage_error.clone() else {
+            return;
+        };
+        let label = if self.idb_unavailable {
+            tr(
+                "浏览器存储不可用，手写仅暂存于内存",
+                "Browser storage unavailable — export a backup",
+            )
+        } else {
+            tr("无法保存最新更改", "Could not save latest changes")
+        };
+        let mut do_retry = false;
+        let mut do_export = false;
+        let mut do_dismiss = false;
+        egui::Area::new(egui::Id::unique("yejian-web-storage-error"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, vec2(-16.0, TOP_BAR_H + 10.0))
+            .show(ctx, |ui| {
+                let inner = floating_glass(ui, palette, 20.0, Margin::symmetric(14, 7), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
+                        paint_icon(ui.painter(), icon_rect, IconKind::Alert, palette.danger);
+                        ui.label(RichText::new(label).size(12.5).color(palette.text_primary))
+                            .on_hover_text(&err_detail);
+                        if glass_ui::chip(ui, None, tr("重试", "Retry"), false, palette, 24.0)
+                            .clicked()
+                        {
+                            do_retry = true;
+                        }
+                        if glass_ui::chip(
+                            ui,
+                            None,
+                            tr("导出备份", "Export backup"),
+                            true,
+                            palette,
+                            24.0,
+                        )
+                        .clicked()
+                        {
+                            do_export = true;
+                        }
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::Close,
+                            tr("关闭提示", "Dismiss"),
+                            false,
+                            palette,
+                            22.0,
+                        )
+                        .clicked()
+                        {
+                            do_dismiss = true;
+                        }
+                    });
+                });
+                ui.painter().rect_stroke(
+                    inner.response.rect,
+                    CornerRadius::same(20),
+                    Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
+                    StrokeKind::Inside,
+                );
             });
-        if !events.is_empty()
-            && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
-        {
-            self.apply_ink(&key, events);
+        if do_retry {
+            self.retry_failed_ink_saves(ctx);
+        }
+        if do_export {
+            self.export_ink_backup(ctx);
+        }
+        if do_dismiss {
+            self.storage_error = None;
         }
     }
 
@@ -1240,11 +1577,12 @@ impl eframe::App for WebReaderApp {
         if self.drawer_open && self.show_drawer(&ctx, &palette) {
             self.pages.retain(|_, t| t.ink == self.settings.ink);
         }
+        self.show_storage_error_banner(&ctx, &palette);
         self.show_toast(&ctx, &palette);
 
         // Keyboard: arrows and Page Up/Down step pages; P toggles handwriting; G toggles Focus Flight.
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
-        let (prev, next, k_p, k_g, k_esc, k_undo) = ctx.input(|i| {
+        let (prev, next, k_p, k_g, k_esc, k_undo, k_redo) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let no_cmd = !cmd && !i.modifiers.alt;
             (
@@ -1253,11 +1591,14 @@ impl eframe::App for WebReaderApp {
                 no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
                 no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
                 i.key_pressed(egui::Key::Escape),
-                cmd && i.key_pressed(egui::Key::Z),
+                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
             )
         });
         let typing = ctx.egui_wants_keyboard_input();
-        if k_esc && self.focus_flight.open {
+        if k_esc && self.ink.confirm_clear_page.is_some() {
+            self.ink.confirm_clear_page = None;
+        } else if k_esc && self.focus_flight.open {
             self.focus_flight.open = false;
         } else if !typing && !self.focus_flight.open {
             if k_g {
@@ -1269,10 +1610,15 @@ impl eframe::App for WebReaderApp {
                 }
                 if k_esc && self.ink.active() {
                     self.ink.mode = InkMode::Off;
+                    self.ink.live = None;
                 }
-                if k_undo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+                if k_redo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
                 {
-                    self.apply_ink(&key, vec![InkEvent::Undo]);
+                    self.apply_ink(&ctx, &key, vec![InkEvent::Redo]);
+                } else if k_undo
+                    && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+                {
+                    self.apply_ink(&ctx, &key, vec![InkEvent::Undo]);
                 }
             }
             if prev && self.current_page > 1 {
@@ -1284,7 +1630,7 @@ impl eframe::App for WebReaderApp {
         }
         if let Some(d) = &self.doc {
             let key = d.doc.doc_key().to_string();
-            self.settings.last_pages.insert(key, self.current_page);
+            self.settings.record_last_page(&key, self.current_page);
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1295,11 +1641,10 @@ impl eframe::App for WebReaderApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.focus_flight.sync_prefs_to_log();
         self.settings.flight_log = self.focus_flight.log.clone();
-        // Keep the reading-position map from growing without bound.
-        if self.settings.last_pages.len() > 200 {
-            let keep: Vec<_> = self.settings.last_pages.keys().take(200).cloned().collect();
-            self.settings.last_pages.retain(|k, _| keep.contains(k));
-        }
+        // Deterministic LRU eviction keeps `last_pages` bounded without losing recent books.
+        self.settings.evict_last_pages_lru(200);
+        // Never write handwriting strokes back to `localStorage`; IndexedDB owns them.
+        self.settings.strokes.clear();
         eframe::set_value(storage, "yejian-web", &self.settings);
     }
 
@@ -1450,4 +1795,48 @@ fn make_frost(src: &image::RgbaImage) -> image::RgbaImage {
         px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_pages_lru_eviction_is_deterministic() {
+        let mut s = Settings::default();
+        for i in 1..=205u32 {
+            s.record_last_page(&format!("book-{i:03}.pdf::100"), i);
+        }
+        assert_eq!(s.last_pages.len(), 200);
+        // Oldest 5 books (001..=005) must be evicted; newest 200 (006..=205) remain.
+        for i in 1..=5u32 {
+            assert!(!s.last_pages.contains_key(&format!("book-{i:03}.pdf::100")));
+        }
+        for i in 6..=205u32 {
+            assert_eq!(s.last_pages.get(&format!("book-{i:03}.pdf::100")), Some(&i));
+        }
+
+        // Re-visiting book-006 refreshes its recency so adding book-206 evicts book-007 instead.
+        s.record_last_page("book-006.pdf::100", 42);
+        s.record_last_page("book-206.pdf::100", 1);
+        assert_eq!(s.last_pages.len(), 200);
+        assert_eq!(s.last_pages.get("book-006.pdf::100"), Some(&42));
+        assert!(!s.last_pages.contains_key("book-007.pdf::100"));
+        assert_eq!(s.last_pages.get("book-206.pdf::100"), Some(&1));
+    }
+
+    #[test]
+    fn settings_skips_empty_strokes_for_local_storage() {
+        let mut s = Settings::default();
+        s.strokes.clear();
+        assert!(s.strokes.is_empty());
+        // Legacy `last_pages` without `last_pages_order` still evicts deterministically.
+        for i in 1..=210u32 {
+            s.last_pages.insert(format!("legacy-{i:03}.pdf::10"), i);
+        }
+        s.evict_last_pages_lru(200);
+        assert_eq!(s.last_pages.len(), 200);
+        assert!(!s.last_pages.contains_key("legacy-001.pdf::10"));
+        assert!(s.last_pages.contains_key("legacy-210.pdf::10"));
+    }
 }

@@ -6,6 +6,7 @@ pub mod backend;
 pub mod error;
 pub mod focus_flight;
 pub mod html_export;
+pub mod ink_history;
 pub mod presets;
 pub mod product;
 pub mod search;
@@ -33,6 +34,10 @@ pub use focus_flight::{
     suggest_destination_for_duration,
 };
 pub use html_export::{HtmlExportOptions, HtmlExportResult, export_interactive_reader_html};
+pub use ink_history::{
+    DEFAULT_MAX_INK_HISTORY, InkBackupBundle, InkCommand, InkHistory, InkHistoryDelta,
+    clear_strokes_on_page, deserialize_ink_strokes, remove_strokes_by_ids, serialize_ink_strokes,
+};
 pub use presets::{
     AtmosphereKind, BACKGROUNDS, BackgroundGroup, BackgroundPreset, CustomBackgroundConfig,
     PAPER_INKS, PRESET_COMBINATIONS_COUNT, PaperInkMode, PaperInkPreset, Polarity,
@@ -60,7 +65,7 @@ pub use storage::{
     DocumentMemoryPatch, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
     InkStroke, InkTool, NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore,
     ReadingSession, ReadingStatsStore, ReadingStatsSummary, default_data_dir,
-    export_annotations_to_markdown, make_doc_key, now_iso8601,
+    export_annotations_to_markdown, make_doc_key, new_annotation_id, now_iso8601,
 };
 pub use theme::{
     EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,

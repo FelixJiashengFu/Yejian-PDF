@@ -42,6 +42,11 @@ pub fn now_iso8601() -> String {
     Timestamp::now().to_string()
 }
 
+/// Generate a fresh unique annotation ID (UUID v4).
+pub fn new_annotation_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
 /// Platform default Yejian data directory matching v1.1.0 paths:
 /// - macOS: `~/Library/Application Support/Yejian-PDF-MCP`
 /// - Windows: `%LOCALAPPDATA%\Yejian-PDF-MCP`
@@ -840,9 +845,93 @@ impl AnnotationStore {
                 doc_key: doc_key.to_string(),
                 ..Default::default()
             });
-        doc_ann.ink.push(stroke.clone());
+        if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+            doc_ann.ink.push(stroke.clone());
+        }
         self.save_file(&state)?;
         Ok(stroke)
+    }
+
+    /// Save multiple handwriting strokes in a single atomic write, deduplicating by ID.
+    pub fn add_ink_batch(&self, doc_key: &str, strokes: &[InkStroke]) -> Result<usize> {
+        if strokes.is_empty() {
+            return Ok(0);
+        }
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        let mut added = 0usize;
+        for stroke in strokes {
+            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+                doc_ann.ink.push(stroke.clone());
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.save_file(&state)?;
+        }
+        Ok(added)
+    }
+
+    /// Persist or restore an existing bookmark entry (preserving its ID and timestamp).
+    pub fn restore_bookmark(&self, doc_key: &str, entry: BookmarkEntry) -> Result<()> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        if !doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
+            doc_ann.bookmarks.push(entry);
+            doc_ann.bookmarks.sort_by_key(|b| b.page);
+        }
+        self.save_file(&state)?;
+        Ok(())
+    }
+
+    /// Persist or restore an existing highlight entry (preserving its ID, quote, color, and note).
+    pub fn restore_highlight(&self, doc_key: &str, entry: HighlightEntry) -> Result<()> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        if !doc_ann.highlights.iter().any(|h| h.id == entry.id) {
+            doc_ann.highlights.push(entry);
+        }
+        self.save_file(&state)?;
+        Ok(())
+    }
+
+    /// Persist or restore an existing page note entry (preserving its ID, content, and anchor).
+    pub fn restore_note(&self, doc_key: &str, entry: PageNoteEntry) -> Result<()> {
+        let _lock = lock_store(&self.file_path)?;
+        let mut state = self.load_file();
+        let doc_ann = state
+            .documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            });
+        if !doc_ann.notes.iter().any(|n| n.id == entry.id) {
+            doc_ann.notes.push(entry);
+        }
+        self.save_file(&state)?;
+        Ok(())
     }
 
     /// Delete handwriting strokes by id; returns how many were removed.
@@ -1282,3 +1371,81 @@ impl ReadingStatsStore {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_ink_and_annotation_restore_preserve_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "notes.pdf::1024";
+
+        let s1 = InkStroke::new(4, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+        let s2 = InkStroke::new(4, InkTool::Pen, "#C8463A", 0.0026, vec![[0.3, 0.4, 0.5]]);
+        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 2);
+        // Deduplicates on repeat batch restore.
+        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 0);
+        assert_eq!(store.get_document_annotations(doc).ink.len(), 2);
+
+        // Remove and restore bookmark, highlight, and page note with original metadata.
+        let bm = store.add_bookmark(doc, 4, "Stationary States").unwrap();
+        assert!(store.remove_bookmark(doc, &bm.id).unwrap());
+        assert!(store.get_document_annotations(doc).bookmarks.is_empty());
+        store.restore_bookmark(doc, bm.clone()).unwrap();
+        assert_eq!(store.get_document_annotations(doc).bookmarks, vec![bm]);
+
+        let hl = store
+            .add_highlight(
+                doc,
+                4,
+                HighlightColor::Yellow,
+                "discrete spectrum",
+                Some("key theorem".into()),
+                vec![NormRect {
+                    x: 0.1,
+                    y: 0.2,
+                    width: 0.4,
+                    height: 0.05,
+                }],
+            )
+            .unwrap();
+        assert!(store.remove_highlight(doc, &hl.id).unwrap());
+        store.restore_highlight(doc, hl.clone()).unwrap();
+        assert_eq!(store.get_document_annotations(doc).highlights, vec![hl]);
+
+        let note = store.add_note(doc, 4, "Verify Hermiticity proof", None).unwrap();
+        assert!(store.remove_note(doc, &note.id).unwrap());
+        store.restore_note(doc, note.clone()).unwrap();
+        assert_eq!(store.get_document_annotations(doc).notes, vec![note]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_directory_surfaces_error_on_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "readonly.pdf::512";
+        let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+        store.add_ink(doc, s1).unwrap();
+
+        // Make directory read-only so atomic write / lock fails.
+        let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+        perms.set_mode(0o555);
+        fs::set_permissions(dir.path(), perms).unwrap();
+
+        let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.5, 0.6, 0.5]]);
+        let write_result = store.add_ink(doc, s2);
+
+        // Restore permissions so tempdir cleans up cleanly.
+        let mut restore = fs::metadata(dir.path()).unwrap().permissions();
+        restore.set_mode(0o755);
+        fs::set_permissions(dir.path(), restore).unwrap();
+
+        assert!(write_result.is_err(), "writing to a read-only store must return Err");
+    }
+}
+
