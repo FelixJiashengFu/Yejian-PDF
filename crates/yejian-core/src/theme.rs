@@ -1191,51 +1191,57 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, radius: usize) {
 }
 
 fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
+    if w == 0 || h == 0 {
+        return;
+    }
     if radius == 0 {
         dst.copy_from_slice(src);
         return;
     }
-    let diam = (2 * radius + 1) as f32;
-    let inv = 1.0 / diam;
 
-    for x in 0..w {
-        let first_idx = x * 4;
-        let mut acc = [
-            f32::from(src[first_idx]) * (radius + 1) as f32,
-            f32::from(src[first_idx + 1]) * (radius + 1) as f32,
-            f32::from(src[first_idx + 2]) * (radius + 1) as f32,
-            f32::from(src[first_idx + 3]) * (radius + 1) as f32,
-        ];
-        for j in 0..radius {
-            let idx = (j.min(h - 1) * w + x) * 4;
-            for c in 0..4 {
-                acc[c] += f32::from(src[idx + c]);
-            }
-        }
-        for y in 0..h {
-            let ri = (y + radius).min(h - 1);
-            let r_idx = (ri * w + x) * 4;
-            let l_idx = if y > radius {
-                ((y - radius - 1) * w + x) * 4
-            } else {
-                first_idx
-            };
-            if y > 0 {
-                for c in 0..4 {
-                    acc[c] += f32::from(src[r_idx + c]) - f32::from(src[l_idx + c]);
-                }
-            } else {
-                let r0_idx = (radius.min(h - 1) * w + x) * 4;
-                for c in 0..4 {
-                    acc[c] += f32::from(src[r0_idx + c]) - f32::from(src[first_idx + c]);
+    let row_bytes = w * 4;
+    let band_rows = h.div_ceil(rayon::current_num_threads().max(1)).max(1);
+    let band_bytes = band_rows * row_bytes;
+    let diam = (2 * radius + 1) as u32;
+    let half = radius as u32;
+    let r_isize = radius as isize;
+    let max_y = (h - 1) as isize;
+
+    dst.par_chunks_mut(band_bytes)
+        .enumerate()
+        .for_each(|(band_idx, dst_band)| {
+            let y_start = band_idx * band_rows;
+            let rows_in_band = dst_band.len() / row_bytes;
+            let mut acc = vec![0u32; row_bytes];
+
+            for dy in -r_isize..=r_isize {
+                let sy = (y_start as isize + dy).clamp(0, max_y) as usize;
+                let src_row = &src[sy * row_bytes..(sy + 1) * row_bytes];
+                for (a, &s) in acc.iter_mut().zip(src_row.iter()) {
+                    *a += u32::from(s);
                 }
             }
-            let out_idx = (y * w + x) * 4;
-            for c in 0..4 {
-                dst[out_idx + c] = (acc[c] * inv).round().clamp(0.0, 255.0) as u8;
+
+            for local_y in 0..rows_in_band {
+                let y = y_start + local_y;
+                let dst_row = &mut dst_band[local_y * row_bytes..(local_y + 1) * row_bytes];
+                for (d, &a) in dst_row.iter_mut().zip(acc.iter()) {
+                    *d = ((a + half) / diam) as u8;
+                }
+
+                if local_y + 1 < rows_in_band {
+                    let add_y = (y + radius + 1).min(h - 1);
+                    let sub_y = y.saturating_sub(radius);
+                    let add_row = &src[add_y * row_bytes..(add_y + 1) * row_bytes];
+                    let sub_row = &src[sub_y * row_bytes..(sub_y + 1) * row_bytes];
+                    for ((a, &add_v), &sub_v) in
+                        acc.iter_mut().zip(add_row.iter()).zip(sub_row.iter())
+                    {
+                        *a = *a + u32::from(add_v) - u32::from(sub_v);
+                    }
+                }
             }
-        }
-    }
+        });
 }
 
 /// Apply real separable 3-pass Gaussian blur (`blur_px` clamped to `0.0..=16.0`).
@@ -1268,12 +1274,32 @@ pub fn apply_dim_overlay(img: &mut RgbaImage, dim_percent: f32) {
     if dim <= 1e-3 {
         return;
     }
+    let w = img.width() as usize;
+    let h = img.height() as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+
     let keep = 1.0 - (dim / 100.0);
-    img.as_mut().par_chunks_mut(4).for_each(|px| {
-        px[0] = (f32::from(px[0]) * keep).round().clamp(0.0, 255.0) as u8;
-        px[1] = (f32::from(px[1]) * keep).round().clamp(0.0, 255.0) as u8;
-        px[2] = (f32::from(px[2]) * keep).round().clamp(0.0, 255.0) as u8;
-    });
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        *slot = (i as f32 * keep).round().clamp(0.0, 255.0) as u8;
+    }
+
+    let row_bytes = w * 4;
+    let process_row = |row: &mut [u8]| {
+        for px in row.as_chunks_mut::<4>().0 {
+            px[0] = lut[usize::from(px[0])];
+            px[1] = lut[usize::from(px[1])];
+            px[2] = lut[usize::from(px[2])];
+        }
+    };
+
+    if w * h >= 262_144 {
+        img.as_mut().par_chunks_mut(row_bytes).for_each(process_row);
+    } else {
+        img.as_mut().chunks_mut(row_bytes).for_each(process_row);
+    }
 }
 
 /// Estimate automatic UI polarity (`Light` or `Dark`) from an image's average luminance.

@@ -644,6 +644,27 @@ fn real_gaussian_blur_and_all_24_backgrounds() {
         "real Gaussian blur must produce smooth transition across edge: left={mid_left}, right={mid_right}"
     );
 
+    // Vertical step edge: top half black, bottom half white (exercises box_blur_v)
+    let mut v_edge = RgbaImage::new(37, 63);
+    for y in 0..63 {
+        for x in 0..37 {
+            let v = if y < 31 { 0 } else { 255 };
+            v_edge.put_pixel(x, y, Rgba([v, v, v, 210]));
+        }
+    }
+    let v_blurred = apply_gaussian_blur(&v_edge, 6.0);
+    let top_near = v_blurred.get_pixel(18, 29)[0];
+    let bot_near = v_blurred.get_pixel(18, 33)[0];
+    assert!(
+        top_near > 20 && top_near < 180 && bot_near > 100 && bot_near < 245,
+        "vertical Gaussian blur must smooth across vertical step edge: top={top_near}, bot={bot_near}"
+    );
+    assert_eq!(
+        v_blurred.get_pixel(18, 29)[3],
+        210,
+        "constant alpha must be preserved across Gaussian blur"
+    );
+
     // Render all 24 backgrounds cleanly
     for bg in BACKGROUNDS {
         let rendered = render_background(160, 120, bg, 10.0, 2.0);
@@ -1378,10 +1399,239 @@ fn all_24_backgrounds_and_15_paper_inks_resolve_zh_en_and_render_cleanly() {
         assert!((i16::from(px[2]) - 64).abs() <= 1, "drift in B: {px:?}");
     }
 
-    // Dim overlay dims by exact percentage
-    let mut dim_img = RgbaImage::from_pixel(16, 16, Rgba([200, 100, 50, 255]));
+    // Dim overlay dims by exact percentage and preserves non-255 alpha
+    let mut dim_img = RgbaImage::from_pixel(17, 19, Rgba([200, 100, 50, 173]));
     apply_dim_overlay(&mut dim_img, 50.0);
-    assert_eq!(*dim_img.get_pixel(8, 8), Rgba([100, 50, 25, 255]));
+    assert_eq!(*dim_img.get_pixel(8, 8), Rgba([100, 50, 25, 173]));
+}
+
+#[test]
+fn gaussian_blur_and_dim_overlay_match_reference_and_edge_cases() {
+    fn ref_gaussian_box_radii(sigma: f32) -> [usize; 3] {
+        let n = 3.0f32;
+        let w_ideal = ((12.0 * sigma * sigma / n) + 1.0).sqrt();
+        let mut wl = w_ideal.floor() as usize;
+        if wl.is_multiple_of(2) {
+            wl = wl.saturating_sub(1);
+        }
+        let wl = wl.max(1);
+        let wu = wl + 2;
+        let m_ideal = (12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n)
+            / (-4.0 * wl as f32 - 4.0);
+        let m = m_ideal.round().clamp(0.0, n) as usize;
+        let mut out = [0usize; 3];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let width = if i < m { wl } else { wu };
+            *slot = (width.saturating_sub(1)) / 2;
+        }
+        out
+    }
+
+    fn ref_box_blur_h(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+        if radius == 0 || w == 0 || h == 0 {
+            return src.to_vec();
+        }
+        let mut dst = vec![0u8; src.len()];
+        let diam = (2 * radius + 1) as f32;
+        let r = radius as isize;
+        let max_x = (w - 1) as isize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0u32; 4];
+                for dx in -r..=r {
+                    let sx = (x as isize + dx).clamp(0, max_x) as usize;
+                    let idx = (y * w + sx) * 4;
+                    for c in 0..4 {
+                        acc[c] += u32::from(src[idx + c]);
+                    }
+                }
+                let out_idx = (y * w + x) * 4;
+                for c in 0..4 {
+                    dst[out_idx + c] = (acc[c] as f32 / diam).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        dst
+    }
+
+    fn ref_box_blur_v(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+        if radius == 0 || w == 0 || h == 0 {
+            return src.to_vec();
+        }
+        let mut dst = vec![0u8; src.len()];
+        let diam = (2 * radius + 1) as f32;
+        let r = radius as isize;
+        let max_y = (h - 1) as isize;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0u32; 4];
+                for dy in -r..=r {
+                    let sy = (y as isize + dy).clamp(0, max_y) as usize;
+                    let idx = (sy * w + x) * 4;
+                    for c in 0..4 {
+                        acc[c] += u32::from(src[idx + c]);
+                    }
+                }
+                let out_idx = (y * w + x) * 4;
+                for c in 0..4 {
+                    dst[out_idx + c] = (acc[c] as f32 / diam).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        dst
+    }
+
+    fn ref_gaussian_blur(src: &RgbaImage, blur_px: f32) -> RgbaImage {
+        let sigma = blur_px.clamp(0.0, 16.0);
+        let w = src.width() as usize;
+        let h = src.height() as usize;
+        if sigma < 0.25 || w < 2 || h < 2 {
+            return src.clone();
+        }
+        let mut buf = src.as_raw().clone();
+        for r in ref_gaussian_box_radii(sigma) {
+            if r == 0 {
+                continue;
+            }
+            let h_pass = ref_box_blur_h(&buf, w, h, r);
+            buf = ref_box_blur_v(&h_pass, w, h, r);
+        }
+        RgbaImage::from_raw(src.width(), src.height(), buf).unwrap()
+    }
+
+    fn ref_dim_overlay(src: &RgbaImage, dim_percent: f32) -> RgbaImage {
+        let mut out = src.clone();
+        let dim = dim_percent.clamp(0.0, 60.0);
+        if dim <= 1e-3 {
+            return out;
+        }
+        let keep = 1.0 - (dim / 100.0);
+        for px in out.pixels_mut() {
+            px[0] = (f32::from(px[0]) * keep).round().clamp(0.0, 255.0) as u8;
+            px[1] = (f32::from(px[1]) * keep).round().clamp(0.0, 255.0) as u8;
+            px[2] = (f32::from(px[2]) * keep).round().clamp(0.0, 255.0) as u8;
+        }
+        out
+    }
+
+    fn make_gradient(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let r = ((x * 7 + y * 13) % 256) as u8;
+            let g = ((x * 19 + y * 5 + 37) % 256) as u8;
+            let b = ((x * 3 + y * 29 + 111) % 256) as u8;
+            let a = ((x * 11 + y * 17 + 64) % 256) as u8;
+            Rgba([r, g, b, a])
+        })
+    }
+
+    // 1. Edge-case dimensions: 0x0, 1x1, h < thread_count, h <= radius, odd dimensions
+    let empty = RgbaImage::new(0, 0);
+    assert_eq!(apply_gaussian_blur(&empty, 12.0).dimensions(), (0, 0));
+    let mut empty_dim = RgbaImage::new(0, 0);
+    apply_dim_overlay(&mut empty_dim, 25.0);
+    assert_eq!(empty_dim.dimensions(), (0, 0));
+
+    let single = RgbaImage::from_pixel(1, 1, Rgba([123, 45, 67, 89]));
+    assert_eq!(apply_gaussian_blur(&single, 12.0), single);
+
+    let blur_cases = [
+        (37u32, 53u32, 12.0f32),
+        (29, 5, 12.0),  // h <= radius
+        (17, 2, 6.0),   // h < thread_count
+        (65, 33, 2.5),  // odd dimensions
+        (41, 43, 20.0), // clamped to 16.0
+    ];
+    for (w, h, blur_px) in blur_cases {
+        let img = make_gradient(w, h);
+        let actual = apply_gaussian_blur(&img, blur_px);
+        let expected = ref_gaussian_blur(&img, blur_px);
+        assert_eq!(actual.dimensions(), expected.dimensions());
+        for (i, (&a, &e)) in actual
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw().iter())
+            .enumerate()
+        {
+            let diff = (i16::from(a) - i16::from(e)).abs();
+            assert!(
+                diff <= 1,
+                "blur drift > 1 LSB for {w}x{h} blur={blur_px} at byte {i}: actual={a}, expected={e}"
+            );
+        }
+    }
+
+    // 2. Dim overlay exact 0-drift parity + alpha preservation across small (sequential)
+    //    and large (>= 262_144 px, parallel) buffers and clamping boundaries.
+    let dim_cases = [
+        (37u32, 53u32, 0.0f32),
+        (37, 53, -10.0),
+        (37, 53, 12.5),
+        (37, 53, 37.3),
+        (37, 53, 80.0),   // clamped to 60.0
+        (640, 480, 20.0), // >= 262_144 px (parallel row path)
+    ];
+    for (w, h, dim_pct) in dim_cases {
+        let img = make_gradient(w, h);
+        let expected = ref_dim_overlay(&img, dim_pct);
+        let mut actual = img.clone();
+        apply_dim_overlay(&mut actual, dim_pct);
+        assert_eq!(
+            actual.as_raw(),
+            expected.as_raw(),
+            "dim overlay must have zero pixel drift for {w}x{h} dim={dim_pct}"
+        );
+        for (orig_px, dimmed_px) in img.pixels().zip(actual.pixels()) {
+            assert_eq!(
+                dimmed_px[3], orig_px[3],
+                "dim overlay must preserve alpha channel"
+            );
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn blur_and_dim_1080p_night_voyage_release_perf() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let bg = resolve_background(Some("night_voyage"))
+        .expect("resolve_background")
+        .expect("night_voyage preset");
+    let base = render_background(1920, 1080, bg, 0.0, 0.0);
+
+    // Warm up Rayon pool
+    let mut warm = apply_gaussian_blur(&base, 12.0);
+    apply_dim_overlay(&mut warm, 20.0);
+    black_box(&warm);
+
+    let mut blur_times = Vec::with_capacity(5);
+    let mut dim_times = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let t_blur = Instant::now();
+        let mut blurred = apply_gaussian_blur(&base, 12.0);
+        blur_times.push(t_blur.elapsed().as_secs_f64() * 1000.0);
+        black_box(&blurred);
+
+        let t_dim = Instant::now();
+        apply_dim_overlay(&mut blurred, 20.0);
+        dim_times.push(t_dim.elapsed().as_secs_f64() * 1000.0);
+        black_box(&blurred);
+    }
+
+    blur_times.sort_by(|a, b| a.total_cmp(b));
+    dim_times.sort_by(|a, b| a.total_cmp(b));
+    let blur_median_ms = blur_times[blur_times.len() / 2];
+    let dim_median_ms = dim_times[dim_times.len() / 2];
+
+    assert!(
+        blur_median_ms <= 100.0,
+        "1080p night_voyage Gaussian blur median {blur_median_ms:.2} ms exceeded 100 ms budget (samples: {blur_times:?})"
+    );
+    assert!(
+        dim_median_ms <= 4.0,
+        "1080p night_voyage dim overlay median {dim_median_ms:.2} ms exceeded 4 ms budget (samples: {dim_times:?})"
+    );
 }
 
 #[test]
