@@ -1448,7 +1448,23 @@ pub fn show_ink_toolbar(
         )
         .show(ctx, |ui| {
             floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
-                events = crate::ink::toolbar(ui, &mut tab.ink, palette);
+                let page = tab.current_page;
+                let can_undo = tab.ink_history.can_undo_page(page);
+                let can_redo = tab.ink_history.can_redo_page(page);
+                let page_stroke_count = tab
+                    .annotations
+                    .ink
+                    .iter()
+                    .filter(|s| s.page == page)
+                    .count();
+                events = crate::ink::toolbar(
+                    ui,
+                    &mut tab.ink,
+                    palette,
+                    can_undo,
+                    can_redo,
+                    page_stroke_count,
+                );
             });
         });
     if events.is_empty() {

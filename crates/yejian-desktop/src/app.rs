@@ -13,10 +13,11 @@ use eframe::egui::{
 };
 use image::RgbaImage;
 use yejian_core::{
-    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, DocumentMemory,
-    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, NewReadingSession,
-    NormRect, PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions, YejianError,
-    current_unix_secs_f64, export_annotations_to_markdown, find_airport, now_iso8601,
+    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, BookmarkEntry, DocumentMemory,
+    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
+    NewReadingSession, NormRect, PageNoteEntry, PdfEngine, ReadingMemoryStore, ReadingStatsStore,
+    SearchOptions, YejianError, clear_strokes_on_page, current_unix_secs_f64,
+    export_annotations_to_markdown, find_airport, now_iso8601, remove_strokes_by_ids,
     resolve_background, resolve_paper_ink, sanitize_pdf_link_uri, suggest_ui_polarity_for_image,
 };
 
@@ -37,16 +38,20 @@ use crate::panels::{
         ChromeAction, TopBarAnchors, paint_bottom_progress_bar, show_bottom_floating_pill,
         show_focus_popover, show_focus_timer_hud, show_more_tools_popover, show_top_bar,
     },
-    modals::{PasswordModalAction, show_password_modal, show_toast_overlay},
+    modals::{
+        PasswordModalAction, StorageBannerAction, UndoToastAction, show_password_modal,
+        show_storage_error_banner, show_toast_overlay, show_undo_toast,
+    },
     search::{SearchAction, show_floating_search_bar},
     sidebar::{SidebarAction, show_sidebar_drawer},
     toolkit::{ToolkitUiAction, show_toolkit_modal},
     welcome::{WelcomeAction, show_welcome_shelf},
 };
 use crate::state::{
-    AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusModeChoice, FocusTimerState,
-    InterfacePreferences, OutlineExpandedSet, PasswordModalState, PersistenceDebouncer,
-    PointerTool, SidebarTab, SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode,
+    AppearanceState, AppearanceTab, BgGroupFilter, DeletedAnnotation, DocumentTab, FocusModeChoice,
+    FocusTimerState, InterfacePreferences, OutlineExpandedSet, PasswordModalState,
+    PendingAnnotationOp, PendingAnnotationUndo, PersistenceDebouncer, PointerTool, SidebarTab,
+    StorageErrorNotice, SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode,
     collect_document_metadata,
 };
 use crate::style::{
@@ -119,6 +124,8 @@ pub struct YejianDesktopApp {
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
     toast: Option<ToastNotice>,
+    pending_annotation_undos: Vec<PendingAnnotationUndo>,
+    storage_error: Option<StorageErrorNotice>,
 
     // Cached welcome shelf data
     recent_books: Vec<BookReadingStats>,
@@ -361,6 +368,8 @@ impl YejianDesktopApp {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            pending_annotation_undos: Vec::new(),
+            storage_error: None,
             recent_books,
             recent_memories,
             page_cache: LruCache::new(36),
@@ -1159,6 +1168,166 @@ impl YejianDesktopApp {
             .submit_search(tab.id, tab.doc.clone(), opts, req_id);
     }
 
+    fn run_annotation_op(&self, op: &PendingAnnotationOp) -> yejian_core::Result<()> {
+        match op {
+            PendingAnnotationOp::AddInk { doc_key, stroke } => {
+                self.annotation_store.add_ink(doc_key, stroke.clone())?;
+            }
+            PendingAnnotationOp::AddInkBatch { doc_key, strokes } => {
+                self.annotation_store.add_ink_batch(doc_key, strokes)?;
+            }
+            PendingAnnotationOp::RemoveInk { doc_key, ids } => {
+                self.annotation_store.remove_ink(doc_key, ids)?;
+            }
+            PendingAnnotationOp::SaveBookmark { doc_key, entry } => {
+                self.annotation_store
+                    .restore_bookmark(doc_key, entry.clone())?;
+            }
+            PendingAnnotationOp::RemoveBookmark {
+                doc_key,
+                bookmark_id,
+            } => {
+                self.annotation_store.remove_bookmark(doc_key, bookmark_id)?;
+            }
+            PendingAnnotationOp::SaveHighlight { doc_key, entry } => {
+                self.annotation_store
+                    .restore_highlight(doc_key, entry.clone())?;
+            }
+            PendingAnnotationOp::UpdateHighlightNote {
+                doc_key,
+                highlight_id,
+                note,
+            } => {
+                self.annotation_store.update_highlight_note(
+                    doc_key,
+                    highlight_id,
+                    note.clone(),
+                )?;
+            }
+            PendingAnnotationOp::RemoveHighlight {
+                doc_key,
+                highlight_id,
+            } => {
+                self.annotation_store
+                    .remove_highlight(doc_key, highlight_id)?;
+            }
+            PendingAnnotationOp::SaveNote { doc_key, entry } => {
+                self.annotation_store.restore_note(doc_key, entry.clone())?;
+            }
+            PendingAnnotationOp::UpdateNote {
+                doc_key,
+                note_id,
+                content,
+            } => {
+                self.annotation_store
+                    .update_note(doc_key, note_id, content.clone())?;
+            }
+            PendingAnnotationOp::RemoveNote { doc_key, note_id } => {
+                self.annotation_store.remove_note(doc_key, note_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_annotation_op(&mut self, op: PendingAnnotationOp) -> bool {
+        match self.run_annotation_op(&op) {
+            Ok(()) => true,
+            Err(e) => {
+                let err_str = e.to_string();
+                let notice = self
+                    .storage_error
+                    .get_or_insert_with(StorageErrorNotice::default);
+                notice.last_error = err_str;
+                notice.pending_ops.push(op);
+                false
+            }
+        }
+    }
+
+    fn retry_failed_annotation_ops(&mut self) {
+        let Some(notice) = self.storage_error.take() else {
+            return;
+        };
+        let mut remaining = Vec::new();
+        let mut last_error = String::new();
+        for op in notice.pending_ops {
+            if let Err(e) = self.run_annotation_op(&op) {
+                last_error = e.to_string();
+                remaining.push(op);
+            }
+        }
+        if remaining.is_empty() {
+            self.push_toast(
+                crate::i18n::tr("已保存全部挂起更改", "All pending changes saved"),
+                false,
+            );
+        } else {
+            self.storage_error = Some(StorageErrorNotice {
+                last_error,
+                pending_ops: remaining,
+            });
+        }
+    }
+
+    fn push_annotation_undo(&mut self, doc_key: String, item: DeletedAnnotation) {
+        self.pending_annotation_undos.push(PendingAnnotationUndo {
+            doc_key,
+            item,
+            deleted_at: Instant::now(),
+        });
+        if self.pending_annotation_undos.len() > 20 {
+            self.pending_annotation_undos.remove(0);
+        }
+    }
+
+    fn undo_last_annotation_deletion(&mut self) {
+        let Some(pending) = self.pending_annotation_undos.pop() else {
+            return;
+        };
+        let restored_msg = pending.item.restored_label();
+        let doc_key = pending.doc_key;
+        let tab_opt = self.tabs.iter_mut().find(|t| t.doc.doc_key() == doc_key);
+        let op = match pending.item {
+            DeletedAnnotation::Bookmark(bm) => {
+                if let Some(tab) = tab_opt
+                    && !tab.annotations.bookmarks.iter().any(|b| b.id == bm.id)
+                {
+                    tab.annotations.bookmarks.push(bm.clone());
+                    tab.annotations.bookmarks.sort_by_key(|b| b.page);
+                }
+                PendingAnnotationOp::SaveBookmark {
+                    doc_key,
+                    entry: bm,
+                }
+            }
+            DeletedAnnotation::Highlight(hl) => {
+                if let Some(tab) = tab_opt
+                    && !tab.annotations.highlights.iter().any(|h| h.id == hl.id)
+                {
+                    tab.annotations.highlights.push(hl.clone());
+                }
+                PendingAnnotationOp::SaveHighlight {
+                    doc_key,
+                    entry: hl,
+                }
+            }
+            DeletedAnnotation::PageNote(note) => {
+                if let Some(tab) = tab_opt
+                    && !tab.annotations.notes.iter().any(|n| n.id == note.id)
+                {
+                    tab.annotations.notes.push(note.clone());
+                }
+                PendingAnnotationOp::SaveNote {
+                    doc_key,
+                    entry: note,
+                }
+            }
+        };
+        if self.execute_annotation_op(op) {
+            self.push_toast(restored_msg, false);
+        }
+    }
+
     fn toggle_bookmark_current_page(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
@@ -1172,24 +1341,26 @@ impl YejianDesktopApp {
             .find(|b| b.page == page)
             .cloned()
         {
-            if let Ok(true) = self
-                .annotation_store
-                .remove_bookmark(&doc_key, &existing.id)
-            {
-                tab.annotations.bookmarks.retain(|b| b.id != existing.id);
-                if self.focus_flight.log.sound.reading {
-                    self.sound.play(crate::sound::Cue::Bookmark);
-                }
-                self.push_toast(
-                    crate::trf!("已取消第 {page} 页书签", "Removed bookmark on page {page}"),
-                    false,
-                );
+            tab.annotations.bookmarks.retain(|b| b.id != existing.id);
+            let ok = self.execute_annotation_op(PendingAnnotationOp::RemoveBookmark {
+                doc_key: doc_key.clone(),
+                bookmark_id: existing.id.clone(),
+            });
+            self.push_annotation_undo(doc_key, DeletedAnnotation::Bookmark(existing));
+            if ok && self.focus_flight.log.sound.reading {
+                self.sound.play(crate::sound::Cue::Bookmark);
             }
         } else {
-            let title = crate::trf!("第 {page} 页", "Page {page}");
-            if let Ok(entry) = self.annotation_store.add_bookmark(&doc_key, page, title) {
-                tab.annotations.bookmarks.push(entry);
-                tab.annotations.bookmarks.sort_by_key(|b| b.page);
+            let entry = BookmarkEntry {
+                id: yejian_core::new_annotation_id(),
+                doc_key: doc_key.clone(),
+                page: page.max(1),
+                title: crate::trf!("第 {page} 页", "Page {page}"),
+                created_at: now_iso8601(),
+            };
+            tab.annotations.bookmarks.push(entry.clone());
+            tab.annotations.bookmarks.sort_by_key(|b| b.page);
+            if self.execute_annotation_op(PendingAnnotationOp::SaveBookmark { doc_key, entry }) {
                 if self.focus_flight.log.sound.reading {
                     self.sound.play(crate::sound::Cue::Bookmark);
                 }
@@ -1531,10 +1702,11 @@ impl YejianDesktopApp {
             return;
         }
 
-        let (cmd_z, k_p) = ctx.input(|i| {
+        let (cmd_z, cmd_shift_z, k_p) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             (
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 !cmd && !i.modifiers.alt && i.key_pressed(egui::Key::P),
             )
         });
@@ -1542,9 +1714,23 @@ impl YejianDesktopApp {
             .tabs
             .get(self.active_tab)
             .is_some_and(|t| t.ink.active());
-        if cmd_z && inking && !wants_kb {
-            self.apply_ink_events(vec![crate::ink::InkEvent::Undo]);
+        let clear_dialog_open = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.ink.confirm_clear_page.is_some());
+        if cmd_shift_z && inking && !wants_kb {
+            self.apply_ink_events(vec![crate::ink::InkEvent::Redo]);
             return;
+        }
+        if cmd_z && !wants_kb {
+            if inking {
+                self.apply_ink_events(vec![crate::ink::InkEvent::Undo]);
+                return;
+            }
+            if !self.pending_annotation_undos.is_empty() {
+                self.undo_last_annotation_deletion();
+                return;
+            }
         }
         let dark = self.paper_is_dark();
         if k_p
@@ -1558,10 +1744,17 @@ impl YejianDesktopApp {
             tab.selection = None;
             return;
         }
+        if esc && clear_dialog_open {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.ink.confirm_clear_page = None;
+            }
+            return;
+        }
         if esc && inking && !self.focus_flight.open {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.ink.mode = crate::ink::InkMode::Off;
                 tab.ink.live = None;
+                tab.ink.confirm_clear_page = None;
             }
             return;
         }
@@ -2035,9 +2228,20 @@ impl YejianDesktopApp {
                 SidebarAction::RemoveBookmark(id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(removed) = self.annotation_store.remove_bookmark(&key, &id) {
-                            tab.annotations.bookmarks.retain(|b| b.id != id);
-                            if removed && self.focus_flight.log.sound.reading {
+                        if let Some(pos) = tab.annotations.bookmarks.iter().position(|b| b.id == id)
+                        {
+                            let removed_entry = tab.annotations.bookmarks.remove(pos);
+                            let ok = self.execute_annotation_op(
+                                PendingAnnotationOp::RemoveBookmark {
+                                    doc_key: key.clone(),
+                                    bookmark_id: id,
+                                },
+                            );
+                            self.push_annotation_undo(
+                                key,
+                                DeletedAnnotation::Bookmark(removed_entry),
+                            );
+                            if ok && self.focus_flight.log.sound.reading {
                                 self.sound.play(crate::sound::Cue::Bookmark);
                             }
                         }
@@ -2046,9 +2250,21 @@ impl YejianDesktopApp {
                 SidebarAction::AddPageNote { page, content } => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(entry) = self.annotation_store.add_note(&key, page, content, None)
-                        {
-                            tab.annotations.notes.push(entry);
+                        let now = now_iso8601();
+                        let entry = PageNoteEntry {
+                            id: yejian_core::new_annotation_id(),
+                            doc_key: key.clone(),
+                            page: page.max(1),
+                            anchor: None,
+                            content,
+                            created_at: now.clone(),
+                            updated_at: now,
+                        };
+                        tab.annotations.notes.push(entry.clone());
+                        if self.execute_annotation_op(PendingAnnotationOp::SaveNote {
+                            doc_key: key,
+                            entry,
+                        }) {
                             self.push_toast(
                                 crate::trf!("已保存第 {page} 页笔记", "Saved note on page {page}"),
                                 false,
@@ -2059,44 +2275,70 @@ impl YejianDesktopApp {
                 SidebarAction::UpdatePageNote { note_id, content } => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(Some(updated)) =
-                            self.annotation_store.update_note(&key, &note_id, content)
-                            && let Some(item) =
-                                tab.annotations.notes.iter_mut().find(|n| n.id == note_id)
+                        if let Some(item) =
+                            tab.annotations.notes.iter_mut().find(|n| n.id == note_id)
                         {
-                            *item = updated;
+                            item.content = content.clone();
+                            item.updated_at = now_iso8601();
                         }
+                        self.execute_annotation_op(PendingAnnotationOp::UpdateNote {
+                            doc_key: key,
+                            note_id,
+                            content,
+                        });
                     }
                 }
                 SidebarAction::RemovePageNote(note_id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if self.annotation_store.remove_note(&key, &note_id).is_ok() {
-                            tab.annotations.notes.retain(|n| n.id != note_id);
+                        if let Some(pos) = tab.annotations.notes.iter().position(|n| n.id == note_id)
+                        {
+                            let removed_entry = tab.annotations.notes.remove(pos);
+                            self.execute_annotation_op(PendingAnnotationOp::RemoveNote {
+                                doc_key: key.clone(),
+                                note_id,
+                            });
+                            self.push_annotation_undo(
+                                key,
+                                DeletedAnnotation::PageNote(removed_entry),
+                            );
                         }
                     }
                 }
                 SidebarAction::UpdateHighlightNote { highlight_id, note } => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(Some(updated)) =
-                            self.annotation_store
-                                .update_highlight_note(&key, &highlight_id, note)
-                            && let Some(item) = tab
-                                .annotations
-                                .highlights
-                                .iter_mut()
-                                .find(|h| h.id == highlight_id)
+                        if let Some(item) = tab
+                            .annotations
+                            .highlights
+                            .iter_mut()
+                            .find(|h| h.id == highlight_id)
                         {
-                            *item = updated;
+                            item.note = note.clone();
+                            item.updated_at = now_iso8601();
                         }
+                        self.execute_annotation_op(PendingAnnotationOp::UpdateHighlightNote {
+                            doc_key: key,
+                            highlight_id,
+                            note,
+                        });
                     }
                 }
                 SidebarAction::RemoveHighlight(hl_id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if self.annotation_store.remove_highlight(&key, &hl_id).is_ok() {
-                            tab.annotations.highlights.retain(|h| h.id != hl_id);
+                        if let Some(pos) =
+                            tab.annotations.highlights.iter().position(|h| h.id == hl_id)
+                        {
+                            let removed_entry = tab.annotations.highlights.remove(pos);
+                            self.execute_annotation_op(PendingAnnotationOp::RemoveHighlight {
+                                doc_key: key.clone(),
+                                highlight_id: hl_id,
+                            });
+                            self.push_annotation_undo(
+                                key,
+                                DeletedAnnotation::Highlight(removed_entry),
+                            );
                         }
                     }
                 }
@@ -2111,47 +2353,116 @@ impl YejianDesktopApp {
         0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * (p[2] as f32) < 110.0
     }
 
-    /// Save, erase, undo or clear handwriting on the active tab.
+    /// Save, erase, undo, redo, or clear handwriting on the active tab.
     fn apply_ink_events(&mut self, events: Vec<crate::ink::InkEvent>) {
         use crate::ink::InkEvent;
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+        let Some(key) = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| t.doc.doc_key().to_string())
+        else {
             return;
         };
-        let key = tab.doc.doc_key().to_string();
-        for ev in events {
-            match ev {
-                InkEvent::Finished(stroke) => {
-                    tab.annotations.ink.push(stroke.clone());
-                    if let Err(e) = self.annotation_store.add_ink(&key, stroke) {
-                        eprintln!("[yejian] could not save handwriting: {e}");
+        let mut ops_to_persist = Vec::new();
+        {
+            let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+                return;
+            };
+            for ev in events {
+                match ev {
+                    InkEvent::Finished(stroke) => {
+                        tab.annotations.ink.push(stroke.clone());
+                        tab.ink_history.record_add(stroke.clone());
+                        ops_to_persist.push(PendingAnnotationOp::AddInk {
+                            doc_key: key.clone(),
+                            stroke,
+                        });
                     }
-                }
-                InkEvent::Erase(ids) => {
-                    tab.annotations.ink.retain(|s| !ids.contains(&s.id));
-                    let _ = self.annotation_store.remove_ink(&key, &ids);
-                }
-                InkEvent::Undo => {
-                    if let Some(last) = tab.annotations.ink.pop() {
-                        let _ = self.annotation_store.remove_ink(&key, &[last.id]);
+                    InkEvent::Erase(ids) => {
+                        let removed = remove_strokes_by_ids(&mut tab.annotations.ink, &ids);
+                        if let Some((_, first)) = removed.first() {
+                            let page = first.page;
+                            let removed_ids: Vec<String> =
+                                removed.iter().map(|(_, s)| s.id.clone()).collect();
+                            tab.ink_history.record_erase(page, removed);
+                            ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                doc_key: key.clone(),
+                                ids: removed_ids,
+                            });
+                        }
                     }
-                }
-                InkEvent::ClearPage => {
-                    let page = tab.current_page;
-                    let ids: Vec<String> = tab
-                        .annotations
-                        .ink
-                        .iter()
-                        .filter(|s| s.page == page)
-                        .map(|s| s.id.clone())
-                        .collect();
-                    tab.annotations.ink.retain(|s| s.page != page);
-                    let _ = self.annotation_store.remove_ink(&key, &ids);
-                }
-                InkEvent::Close => {
-                    tab.ink.mode = crate::ink::InkMode::Off;
-                    tab.ink.live = None;
+                    InkEvent::Undo => {
+                        let page = tab.current_page;
+                        if let Some(delta) =
+                            tab.ink_history.undo_page(page, &mut tab.annotations.ink)
+                        {
+                            if !delta.added.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
+                                    doc_key: key.clone(),
+                                    strokes: delta.added,
+                                });
+                            }
+                            if !delta.removed_ids.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                    doc_key: key.clone(),
+                                    ids: delta.removed_ids,
+                                });
+                            }
+                        }
+                    }
+                    InkEvent::Redo => {
+                        let page = tab.current_page;
+                        if let Some(delta) =
+                            tab.ink_history.redo_page(page, &mut tab.annotations.ink)
+                        {
+                            if !delta.added.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
+                                    doc_key: key.clone(),
+                                    strokes: delta.added,
+                                });
+                            }
+                            if !delta.removed_ids.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                    doc_key: key.clone(),
+                                    ids: delta.removed_ids,
+                                });
+                            }
+                        }
+                    }
+                    InkEvent::RequestClearPage => {
+                        let page = tab.current_page;
+                        let count = tab
+                            .annotations
+                            .ink
+                            .iter()
+                            .filter(|s| s.page == page)
+                            .count();
+                        if count > 0 {
+                            tab.ink.confirm_clear_page = Some((page, count));
+                        }
+                    }
+                    InkEvent::ClearPage(page) => {
+                        let removed = clear_strokes_on_page(&mut tab.annotations.ink, page);
+                        if !removed.is_empty() {
+                            let ids: Vec<String> =
+                                removed.iter().map(|(_, s)| s.id.clone()).collect();
+                            tab.ink_history.record_clear_page(page, removed);
+                            ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                doc_key: key.clone(),
+                                ids,
+                            });
+                        }
+                    }
+                    InkEvent::Close => {
+                        tab.ink.mode = crate::ink::InkMode::Off;
+                        tab.ink.live = None;
+                        tab.ink.confirm_clear_page = None;
+                    }
                 }
             }
+        }
+        for op in ops_to_persist {
+            self.execute_annotation_op(op);
         }
     }
 
@@ -2223,11 +2534,23 @@ impl YejianDesktopApp {
     ) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let key = tab.doc.doc_key().to_string();
-            if let Ok(entry) = self
-                .annotation_store
-                .add_highlight(&key, page, color, quote, None, rects)
-            {
-                tab.annotations.highlights.push(entry);
+            let now = now_iso8601();
+            let entry = HighlightEntry {
+                id: yejian_core::new_annotation_id(),
+                doc_key: key.clone(),
+                page: page.max(1),
+                color,
+                quote,
+                note: None,
+                rects,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            tab.annotations.highlights.push(entry.clone());
+            if self.execute_annotation_op(PendingAnnotationOp::SaveHighlight {
+                doc_key: key,
+                entry,
+            }) {
                 self.push_toast(
                     crate::trf!(
                         "已添加{}高亮",
@@ -2797,7 +3120,11 @@ impl eframe::App for YejianDesktopApp {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let ink_actions =
                 crate::panels::hud::show_ink_toolbar(&ctx, tab, central_viewport_rect, &palette);
+            let confirmed_clear = crate::ink::show_clear_page_dialog(&ctx, &mut tab.ink, &palette);
             self.apply_chrome_actions(&ctx, ink_actions);
+            if let Some(page) = confirmed_clear {
+                self.apply_ink_events(vec![crate::ink::InkEvent::ClearPage(page)]);
+            }
         }
 
         show_flight_mini_hud(
@@ -2924,6 +3251,24 @@ impl eframe::App for YejianDesktopApp {
                 egui::FontId::proportional(20.0),
                 Color32::WHITE,
             );
+        }
+
+        if let Some(notice) = &self.storage_error {
+            match show_storage_error_banner(&ctx, notice, right_panel_width, top_bar_h, &palette) {
+                StorageBannerAction::Retry => self.retry_failed_annotation_ops(),
+                StorageBannerAction::Dismiss => self.storage_error = None,
+                StorageBannerAction::None => {}
+            }
+        }
+
+        if let Some(pending) = self.pending_annotation_undos.last() {
+            match show_undo_toast(&ctx, pending, right_panel_width, &palette) {
+                UndoToastAction::Undo => self.undo_last_annotation_deletion(),
+                UndoToastAction::Dismiss => {
+                    self.pending_annotation_undos.pop();
+                }
+                UndoToastAction::None => {}
+            }
         }
 
         if self.worker.has_pending_opens() {
@@ -3226,6 +3571,8 @@ mod tests {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            storage_error: None,
+            pending_annotation_undos: Vec::new(),
             recent_books: Vec::new(),
             recent_memories: Vec::new(),
             page_cache: LruCache::new(8),

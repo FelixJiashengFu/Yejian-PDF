@@ -96,6 +96,8 @@ pub struct InkState {
     pub live: Option<LiveStroke>,
     /// The reader picked a brush; stop choosing one to suit the paper.
     pub brush_chosen: bool,
+    /// When `Some((page, stroke_count))`, the Clear Page confirmation dialog is open.
+    pub confirm_clear_page: Option<(u32, usize)>,
 }
 
 impl Default for InkState {
@@ -106,6 +108,7 @@ impl Default for InkState {
             size: 1,
             live: None,
             brush_chosen: false,
+            confirm_clear_page: None,
         }
     }
 }
@@ -143,10 +146,14 @@ pub enum InkEvent {
     Finished(InkStroke),
     /// Delete these strokes (eraser).
     Erase(Vec<String>),
-    /// Remove the most recent stroke.
+    /// Undo the most recent handwriting command on the current page.
     Undo,
-    /// Remove every stroke on the current page.
-    ClearPage,
+    /// Redo the most recently undone handwriting command on the current page.
+    Redo,
+    /// Ask for confirmation before clearing the current page.
+    RequestClearPage,
+    /// Remove every stroke on the given page (emitted only after confirmation).
+    ClearPage(u32),
     /// Leave handwriting mode.
     Close,
 }
@@ -473,10 +480,17 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 // ------------------------------------------------------------------ toolbar
 
-/// The floating ink toolbar: brushes, eraser, size, undo, clear page, close.
-pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette) -> Vec<InkEvent> {
+/// The floating ink toolbar: brushes, eraser, size, undo/redo, clear page (with divider gap), close.
+pub fn toolbar(
+    ui: &mut egui::Ui,
+    state: &mut InkState,
+    palette: &YejianPalette,
+    can_undo: bool,
+    can_redo: bool,
+    page_stroke_count: usize,
+) -> Vec<InkEvent> {
     let mut out = Vec::new();
-    let compact = ui.ctx().content_rect().width() < 544.0;
+    let compact = ui.ctx().content_rect().width() < 596.0;
     let brushes = |ui: &mut egui::Ui, state: &mut InkState| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, b) in BRUSHES.iter().enumerate() {
@@ -509,7 +523,7 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette)
         }
     };
     let mut tools = |ui: &mut egui::Ui, state: &mut InkState| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let sizes = [tr("细", "S"), tr("中", "M"), tr("粗", "L")].map(glass_ui::Seg::text);
         if let Some(i) = glass_ui::segmented(
             ui,
@@ -524,29 +538,63 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette)
             state.mode = InkMode::Draw;
         }
         glass_ui::vdivider(ui, palette, 18.0);
-        if glass_ui::icon_button(
-            ui,
-            IconKind::Undo,
-            tr("撤销上一笔 (⌘Z / Ctrl+Z)", "Undo last stroke (⌘Z / Ctrl+Z)"),
-            false,
-            palette,
-            30.0,
-        )
-        .clicked()
+
+        // Grouped Undo and Redo buttons (scoped to the active page).
+        if ui
+            .add_enabled_ui(can_undo, |ui| {
+                glass_ui::icon_button(
+                    ui,
+                    IconKind::Undo,
+                    tr("撤销本页操作 (⌘Z / Ctrl+Z)", "Undo on this page (⌘Z / Ctrl+Z)"),
+                    false,
+                    palette,
+                    30.0,
+                )
+            })
+            .inner
+            .clicked()
         {
             out.push(InkEvent::Undo);
         }
-        if glass_ui::icon_button(
-            ui,
-            IconKind::Trash,
-            tr("清除本页手写", "Clear handwriting on this page"),
-            false,
-            palette,
-            30.0,
-        )
-        .clicked()
+        if ui
+            .add_enabled_ui(can_redo, |ui| {
+                glass_ui::icon_button(
+                    ui,
+                    IconKind::Redo,
+                    tr(
+                        "重做本页操作 (⇧⌘Z / Ctrl+Shift+Z)",
+                        "Redo on this page (⇧⌘Z / Ctrl+Shift+Z)",
+                    ),
+                    false,
+                    palette,
+                    30.0,
+                )
+            })
+            .inner
+            .clicked()
         {
-            out.push(InkEvent::ClearPage);
+            out.push(InkEvent::Redo);
+        }
+
+        // Wider divider gap separating Undo/Redo from destructive Clear Page.
+        ui.add_space(6.0);
+        glass_ui::vdivider(ui, palette, 18.0);
+        ui.add_space(6.0);
+
+        if ui
+            .add_enabled_ui(page_stroke_count > 0, |ui| {
+                danger_icon_button(
+                    ui,
+                    IconKind::Trash,
+                    tr("清除本页手写…", "Clear handwriting on this page…"),
+                    palette,
+                    30.0,
+                )
+            })
+            .inner
+            .clicked()
+        {
+            out.push(InkEvent::RequestClearPage);
         }
         if glass_ui::icon_button(
             ui,
@@ -572,6 +620,205 @@ pub fn toolbar(ui: &mut egui::Ui, state: &mut InkState, palette: &YejianPalette)
         });
     }
     out
+}
+
+/// Coral-tinted icon button used for destructive Clear Page action in the ink toolbar.
+fn danger_icon_button(
+    ui: &mut egui::Ui,
+    icon: IconKind,
+    tooltip: &str,
+    palette: &YejianPalette,
+    size: f32,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let hovered = enabled && resp.hovered();
+        if hovered {
+            ui.painter().rect_filled(
+                rect.shrink(1.0),
+                CornerRadius::same((size * 0.5).round() as u8),
+                palette.danger.gamma_multiply(0.18),
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let fg = if !enabled {
+            palette.text_muted.gamma_multiply(0.45)
+        } else if hovered {
+            palette.danger
+        } else {
+            palette.danger.gamma_multiply(0.88)
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(size * 0.5));
+        crate::icons::paint_icon(ui.painter(), icon_rect, icon, fg);
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Centered frosted confirmation dialog shown before clearing handwriting on a page.
+/// Returns `Some(page)` if the user confirms clearing, `None` otherwise.
+pub fn show_clear_page_dialog(
+    ctx: &egui::Context,
+    state: &mut InkState,
+    palette: &YejianPalette,
+) -> Option<u32> {
+    let (page, count) = state.confirm_clear_page?;
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.confirm_clear_page = None;
+        return None;
+    }
+
+    let screen = ctx.content_rect();
+    let scrim = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Middle,
+        egui::Id::unique("yejian_clear_page_scrim"),
+    ));
+    scrim.rect_filled(
+        screen,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(6, 12, 16, if palette.is_dark { 115 } else { 70 }),
+    );
+
+    let mut confirmed = false;
+    let mut cancelled = false;
+    egui::Area::new(egui::Id::unique("yejian_clear_page_dialog"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            crate::style::floating_glass(ui, palette, 18.0, egui::Margin::same(20), |ui| {
+                ui.set_width((screen.width() - 48.0).clamp(260.0, 352.0));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (badge, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(36.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        badge,
+                        CornerRadius::same(10),
+                        palette.danger.gamma_multiply(0.16),
+                    );
+                    ui.painter().rect_stroke(
+                        badge,
+                        CornerRadius::same(10),
+                        Stroke::new(1.0, palette.danger.gamma_multiply(0.35)),
+                        egui::StrokeKind::Inside,
+                    );
+                    crate::icons::paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(badge.center(), egui::Vec2::splat(18.0)),
+                        IconKind::Eraser,
+                        palette.danger,
+                    );
+
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(crate::trf!(
+                                "清除第 {} 页的手写笔记？",
+                                "Clear handwriting on page {}?",
+                                page
+                            ))
+                            .size(15.0)
+                            .strong()
+                            .color(palette.text_primary),
+                        );
+                        ui.add_space(4.0);
+                        let body = if count == 1 {
+                            crate::trf!(
+                                "将移除本页的 1 条手写笔迹。你仍可通过撤销恢复它。",
+                                "1 handwritten stroke will be removed. You can restore it with Undo."
+                            )
+                        } else {
+                            crate::trf!(
+                                "将移除本页的 {} 条手写笔迹。你仍可通过撤销恢复它们。",
+                                "{} handwritten strokes will be removed. You can restore them with Undo.",
+                                count
+                            )
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(body)
+                                    .size(12.5)
+                                    .color(palette.text_secondary),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+
+                ui.add_space(16.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 32.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if danger_button(
+                            ui,
+                            tr("清除本页", "Clear page"),
+                            palette,
+                        )
+                        .clicked()
+                        {
+                            confirmed = true;
+                        }
+                        if glass_ui::button(ui, tr("取消", "Cancel"), false, palette).clicked() {
+                            cancelled = true;
+                        }
+                    },
+                );
+            });
+        });
+
+    if confirmed {
+        state.confirm_clear_page = None;
+        Some(page)
+    } else {
+        if cancelled {
+            state.confirm_clear_page = None;
+        }
+        None
+    }
+}
+
+/// Coral-tinted confirmation button for destructive actions.
+fn danger_button(ui: &mut egui::Ui, label: &str, palette: &YejianPalette) -> Response {
+    let font = egui::FontId::proportional(13.0);
+    let fg = Color32::from_rgb(255, 240, 238);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let size = vec2(galley.size().x + 28.0, 32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let base = if palette.is_dark {
+            Color32::from_rgb(168, 28, 34)
+        } else {
+            Color32::from_rgb(204, 44, 42)
+        };
+        let fill = if resp.is_pointer_button_down_on() {
+            base.gamma_multiply(0.85)
+        } else if resp.hovered() {
+            Color32::from_rgb(
+                base.r().saturating_add(18),
+                base.g().saturating_add(8),
+                base.b().saturating_add(8),
+            )
+        } else {
+            base
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            rect.center() - galley.size() * 0.5,
+            galley,
+            fg,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 fn brush_swatch(
