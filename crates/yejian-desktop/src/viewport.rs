@@ -7,8 +7,8 @@
 //!   clickable internal/external PDF hyperlinks, and Reading Focus Ruler (`R`).
 
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
-    TextureHandle, Ui, Vec2, pos2, vec2,
+    self, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    Vec2, pos2, vec2,
 };
 use eframe::emath::GuiRounding as _;
 use yejian_core::{
@@ -59,8 +59,6 @@ pub enum ViewportAction {
 pub struct ViewportResources<'a> {
     pub palette: &'a YejianPalette,
     pub theme_opts: &'a ThemeRenderOptions,
-    pub bg_texture: Option<&'a TextureHandle>,
-    pub bg_fallback_color: Color32,
     pub page_cache: &'a mut LruCache<PageCacheKey, CachedTexture>,
     pub tile_cache: &'a mut LruCache<TileCacheKey, CachedTexture>,
     pub worker: &'a mut RenderWorkerPool,
@@ -163,7 +161,6 @@ pub fn show_pdf_viewport(
 
     // 1. The scene backdrop is painted once across the whole window by the app, so glass
     //    shadows that spill onto the canvas stay visible.
-    let _ = (res.bg_texture, res.bg_fallback_color);
 
     // 2. Zoom gestures over the viewport, on every platform:
     //    - Ctrl/Cmd + mouse wheel (Windows, Linux, macOS)

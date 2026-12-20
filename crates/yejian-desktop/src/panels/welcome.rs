@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, TextureHandle, Ui, vec2};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Sense, Ui, vec2};
 use yejian_core::{BookReadingStats, DocumentMemory};
 
 use crate::glass::Surface;
@@ -18,20 +18,15 @@ pub enum WelcomeAction {
     OpenRecentPath(PathBuf),
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn show_welcome_shelf(
     ui: &mut Ui,
     recent_books: &[BookReadingStats],
     recent_memories: &[DocumentMemory],
-    bg_texture: Option<&TextureHandle>,
-    bg_fallback_color: Color32,
     palette: &YejianPalette,
     backend_name: &str,
 ) -> Vec<WelcomeAction> {
     let mut actions = Vec::new();
     let full_rect = ui.available_rect_before_wrap();
-    // The window-wide backdrop is already painted behind the shelf.
-    let _ = (bg_texture, bg_fallback_color);
 
     egui::ScrollArea::vertical()
         .id_salt("yejian_welcome_scroll")
