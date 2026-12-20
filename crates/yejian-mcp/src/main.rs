@@ -72,6 +72,7 @@ async fn main() -> Result<()> {
                 running.url,
                 config.http_mode.as_str()
             );
+            eprintln!("  Reader UI       : {}/reader", running.url);
             eprintln!("  Legacy SSE      : {}/sse", running.url);
             eprintln!("  Health check    : {}/health", running.url);
             eprintln!("  Discovery card  : {}/.well-known/mcp.json", running.url);

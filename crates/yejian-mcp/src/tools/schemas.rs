@@ -1189,6 +1189,7 @@ pub fn build_tools_list() -> Value {
             ("gamma", json!({ "type": "number", "minimum": 0.7, "maximum": 1.4, "description": "Gamma curve 0.7-1.4" })),
             ("sharpen", json!({ "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Sharpen strength 0.0-1.0" })),
             ("rotation", json!({ "type": "integer", "enum": [0, 90, 180, 270], "description": "View rotation in degrees" })),
+            ("language", json!({ "type": "string", "description": "Interface language preference (zh-CN or en)" })),
             ("note", json!({ "type": "string", "description": "Optional short note" })),
         ], &[]),
         "_meta": app_only_meta()

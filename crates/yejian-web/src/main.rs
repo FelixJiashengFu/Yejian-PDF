@@ -37,6 +37,7 @@ mod sound;
 
 mod a11y;
 mod app;
+mod idb;
 mod platform;
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -18,7 +18,7 @@ use image::RgbaImage;
 use crate::backend::{
     BackendKind, OutlineNode, PageLink, PageRotation, PageSizePt, PageTextData, PdfBackendImpl,
     PdfMetadata, RenderPageRequest, RenderTileRequest, RenderedBitmap, compute_render_dimensions,
-    rotate_rgba_image,
+    compute_tile_geometry, rotate_rgba_image,
 };
 use crate::error::{Result, YejianError};
 use crate::theme::PixelRect;
@@ -119,7 +119,8 @@ fn decode_pdf_bytes(bytes: &[u8]) -> Option<String> {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
+            .copied()
+            .map(u16::from_be_bytes)
             .collect();
         let s = String::from_utf16_lossy(&u16s).trim().to_string();
         (!s.is_empty()).then_some(s)
@@ -258,44 +259,17 @@ impl PdfBackendImpl for HayroDocument {
                 total_pages: self.page_count,
             })?;
         let (w_pt, h_pt) = p.render_dimensions();
-        let scale = req.scale.max(0.25);
+        let geom = compute_tile_geometry(w_pt, h_pt, req);
 
-        let unrot_full_w = (w_pt * scale).round().max(1.0) as u32;
-        let unrot_full_h = (h_pt * scale).round().max(1.0) as u32;
-        let (rot_full_w, rot_full_h) = if req.rotation.swaps_axes() {
-            (unrot_full_h, unrot_full_w)
-        } else {
-            (unrot_full_w, unrot_full_h)
-        };
-
-        let rx0 = req.tile_x.min(rot_full_w.saturating_sub(1));
-        let ry0 = req.tile_y.min(rot_full_h.saturating_sub(1));
-        let rw = req.tile_width.min(rot_full_w.saturating_sub(rx0)).max(1);
-        let rh = req.tile_height.min(rot_full_h.saturating_sub(ry0)).max(1);
-        let rx1 = rx0 + rw;
-        let ry1 = ry0 + rh;
-
-        let (ux, uy, uw, uh) = match req.rotation {
-            PageRotation::Deg0 => (rx0, ry0, rw, rh),
-            PageRotation::Deg90 => (ry0, unrot_full_h.saturating_sub(rx1), rh, rw),
-            PageRotation::Deg180 => (
-                unrot_full_w.saturating_sub(rx1),
-                unrot_full_h.saturating_sub(ry1),
-                rw,
-                rh,
-            ),
-            PageRotation::Deg270 => (unrot_full_w.saturating_sub(ry1), rx0, rh, rw),
-        };
-
-        let tw_u16 = uw.min(u32::from(u16::MAX)) as u16;
-        let th_u16 = uh.min(u32::from(u16::MAX)) as u16;
+        let tw_u16 = geom.uw.min(u32::from(u16::MAX)) as u16;
+        let th_u16 = geom.uh.min(u32::from(u16::MAX)) as u16;
         let mut ctx = RenderContext::new(tw_u16, th_u16);
         let cache = hayro::RenderCache::new();
         let interp_settings = InterpreterSettings::default();
         let render_settings = hayro::RenderSettings::default();
 
-        let transform = Affine::translate((-(ux as f64), -(uy as f64)))
-            * Affine::scale(f64::from(scale))
+        let transform = Affine::translate((-(geom.ux as f64), -(geom.uy as f64)))
+            * Affine::scale(f64::from(geom.scale))
             * p.initial_transform(true).to_kurbo();
 
         hayro::render_into(
@@ -324,8 +298,8 @@ impl PdfBackendImpl for HayroDocument {
         Ok(RenderedBitmap {
             width: image.width(),
             height: image.height(),
-            full_width: rot_full_w,
-            full_height: rot_full_h,
+            full_width: geom.rot_full_w,
+            full_height: geom.rot_full_h,
             image,
             image_rects: Vec::new(),
             backend: BackendKind::HayroFallback,

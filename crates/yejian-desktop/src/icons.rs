@@ -27,6 +27,8 @@ pub enum IconKind {
     DualPage,
     RotateCw,
     FocusRuler,
+    Focus,
+    MoreHoriz,
     Timer,
     Airplane,
     Sound,
@@ -50,8 +52,10 @@ pub enum IconKind {
     Highlighter,
     Eraser,
     Undo,
-    Warning,
     DockCorner,
+    Warning,
+    Redo,
+    Alert,
 }
 
 /// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
@@ -306,6 +310,25 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.line_segment([pt(2.0, 10.6), pt(14.0, 10.6)], stroke);
             let band = Rect::from_min_max(pt(2.0, 5.6), pt(14.0, 10.4));
             painter.rect_filled(band, CornerRadius::ZERO, color.linear_multiply(0.22));
+        }
+        IconKind::Focus => {
+            // Four corner viewfinder brackets + center focus dot (center_focus_strong).
+            let corners = [
+                (pt(2.4, 5.6), pt(2.4, 2.4), pt(5.6, 2.4)),
+                (pt(10.4, 2.4), pt(13.6, 2.4), pt(13.6, 5.6)),
+                (pt(13.6, 10.4), pt(13.6, 13.6), pt(10.4, 13.6)),
+                (pt(5.6, 13.6), pt(2.4, 13.6), pt(2.4, 10.4)),
+            ];
+            for (a, b, d) in corners {
+                painter.add(egui::Shape::line(vec![a, b, d], stroke));
+            }
+            painter.circle_stroke(pt(8.0, 8.0), 2.5 * u, thin);
+            painter.circle_filled(pt(8.0, 8.0), 1.0 * u, color);
+        }
+        IconKind::MoreHoriz => {
+            for x in [3.8, 8.0, 12.2] {
+                painter.circle_filled(pt(x, 8.0), 1.35 * u, color);
+            }
         }
         IconKind::Timer => {
             painter.circle_stroke(pt(8.0, 8.6), 5.0 * u, stroke);
@@ -575,15 +598,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
                 thin,
             ));
         }
-        IconKind::Warning => {
-            // Rounded equilateral warning triangle with an exclamation mark inside.
-            painter.add(egui::Shape::closed_line(
-                vec![pt(8.0, 2.2), pt(14.0, 13.0), pt(2.0, 13.0)],
-                stroke,
-            ));
-            painter.line_segment([pt(8.0, 6.0), pt(8.0, 9.6)], stroke);
-            painter.circle_filled(pt(8.0, 11.4), 0.95 * u, color);
-        }
         IconKind::DockCorner => {
             // Viewport frame with a docked HUD block in one corner and a corner guide opposite.
             let frame = Rect::from_min_max(pt(2.4, 2.8), pt(13.6, 13.2));
@@ -594,6 +608,36 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
                 vec![pt(4.2, 9.2), pt(4.2, 11.4), pt(6.4, 11.4)],
                 thin,
             ));
+        }
+        IconKind::Warning => {
+            // Rounded equilateral warning triangle with an exclamation mark inside.
+            painter.add(egui::Shape::closed_line(
+                vec![pt(8.0, 2.2), pt(14.0, 13.0), pt(2.0, 13.0)],
+                stroke,
+            ));
+            painter.line_segment([pt(8.0, 6.0), pt(8.0, 9.6)], stroke);
+            painter.circle_filled(pt(8.0, 11.4), 0.95 * u, color);
+        }
+        IconKind::Redo => {
+            // Arrow pointing right that loops back down: ↷ (horizontal mirror of Undo)
+            let mut curve = vec![pt(12.4, 6.4)];
+            for k in 0..=12 {
+                let t = k as f32 / 12.0;
+                let ang = -std::f32::consts::FRAC_PI_2 - t * std::f32::consts::PI;
+                curve.push(pt(6.6 + ang.cos() * 3.6, 10.0 + ang.sin() * 3.6));
+            }
+            curve.push(pt(10.4, 13.6));
+            painter.add(egui::Shape::line(curve, thin));
+            painter.add(egui::Shape::line(
+                vec![pt(9.8, 3.8), pt(12.4, 6.4), pt(9.8, 9.0)],
+                thin,
+            ));
+        }
+        IconKind::Alert => {
+            // Rounded warning circle with exclamation mark
+            painter.circle_stroke(pt(8.0, 8.0), 5.8 * u, thin);
+            painter.line_segment([pt(8.0, 4.8), pt(8.0, 8.8)], stroke);
+            painter.circle_filled(pt(8.0, 11.1), 0.85 * u, color);
         }
     }
 }

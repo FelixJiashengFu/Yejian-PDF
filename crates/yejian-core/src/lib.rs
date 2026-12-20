@@ -6,6 +6,7 @@ pub mod backend;
 pub mod error;
 pub mod focus_flight;
 pub mod html_export;
+pub mod ink_history;
 pub mod presets;
 pub mod product;
 pub mod search;
@@ -25,14 +26,17 @@ pub use error::{Result, YejianError};
 pub use focus_flight::{
     AIRPORTS, Airport, CABIN_SEATS, CabinClass, CabinSeat, FlightLogState, FlightLogStore,
     FlightLogSummary, FlightRecord, FlightStage, FlightTelemetry, FlyerTier, FocusTag,
-    NewFlightRecord, PassportStamp, WORLD_CONTINENTS, cabin_for_seat, compute_flight_telemetry,
+    NewFlightRecord, PassportStamp, cabin_for_seat, compute_flight_telemetry,
     current_flight_timestamp, current_unix_secs_f64, default_arrival_airport,
     default_departure_airport, derive_gate_code, export_flight_log_markdown, find_airport,
     find_seat, generate_flight_number, great_circle_distance_km, interpolate_great_circle,
-    recommended_focus_minutes, sample_great_circle_segments, screen_heading_radians,
-    suggest_destination_for_duration,
+    recommended_focus_minutes, sample_great_circle_segments, suggest_destination_for_duration,
 };
 pub use html_export::{HtmlExportOptions, HtmlExportResult, export_interactive_reader_html};
+pub use ink_history::{
+    DEFAULT_MAX_INK_HISTORY, InkBackupBundle, InkCommand, InkHistory, InkHistoryDelta,
+    clear_strokes_on_page, deserialize_ink_strokes, remove_strokes_by_ids, serialize_ink_strokes,
+};
 pub use presets::{
     AtmosphereKind, BACKGROUNDS, BackgroundGroup, BackgroundPreset, CustomBackgroundConfig,
     PAPER_INKS, PRESET_COMBINATIONS_COUNT, PaperInkMode, PaperInkPreset, Polarity,
@@ -61,7 +65,7 @@ pub use storage::{
     DocumentMemoryPatch, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
     InkStroke, InkTool, MAX_TRACKED_VISITED_PAGES, NewReadingSession, PageNoteEntry,
     ReadingMemoryState, ReadingMemoryStore, ReadingSession, ReadingStatsStore, ReadingStatsSummary,
-    default_data_dir, export_annotations_to_markdown, make_doc_key, now_iso8601,
+    default_data_dir, export_annotations_to_markdown, make_doc_key, new_annotation_id, now_iso8601,
 };
 pub use theme::{
     EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,

@@ -4,7 +4,7 @@ use eframe::egui::{self, Align2, Margin, RichText, Sense, Stroke, Vec2, vec2};
 
 use crate::glass::Surface;
 use crate::icons::{IconKind, paint_icon};
-use crate::state::{PasswordModalState, ToastNotice};
+use crate::state::{PasswordModalState, PendingAnnotationUndo, StorageErrorNotice, ToastNotice};
 use crate::style::{YejianPalette, floating_glass};
 
 pub enum PasswordModalAction {
@@ -210,4 +210,166 @@ pub fn show_toast_overlay(
                 });
             });
         });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoToastAction {
+    None,
+    Undo,
+    Dismiss,
+}
+
+/// Interactive floating bottom-right undo toast for deleted sidebar bookmarks, highlights, and notes.
+pub fn show_undo_toast(
+    ctx: &egui::Context,
+    pending: &PendingAnnotationUndo,
+    right_panel_width: f32,
+    palette: &YejianPalette,
+) -> UndoToastAction {
+    const LIFETIME_SECS: f32 = 8.0;
+    let elapsed = pending.deleted_at.elapsed().as_secs_f32();
+    if elapsed >= LIFETIME_SECS {
+        return UndoToastAction::Dismiss;
+    }
+    let alpha = (elapsed / 0.14)
+        .min((LIFETIME_SECS - elapsed) / 0.24)
+        .clamp(0.0, 1.0);
+    if alpha < 1.0 {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+            (LIFETIME_SECS - 0.24 - elapsed).max(0.05),
+        ));
+    }
+
+    let screen = ctx.content_rect();
+    let width = (screen.width() - right_panel_width - 48.0).clamp(220.0, 310.0);
+    let right_margin = (right_panel_width + 16.0)
+        .min(screen.width() - width - 24.0)
+        .max(12.0);
+    let mut action = UndoToastAction::None;
+
+    egui::Area::new(egui::Id::unique("yejian_undo_toast"))
+        .anchor(
+            Align2::RIGHT_BOTTOM,
+            vec2(-right_margin, -24.0 + 6.0 * (1.0 - alpha)),
+        )
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(alpha);
+            floating_glass(ui, palette, 14.0, Margin::symmetric(14, 10), |ui| {
+                ui.set_min_width(210.0);
+                ui.set_max_width(width);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(pending.item.removed_label())
+                            .size(12.5)
+                            .color(palette.text_primary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let undo_btn = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(crate::i18n::tr("撤销", "Undo"))
+                                        .size(12.5)
+                                        .strong()
+                                        .color(palette.accent),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(crate::i18n::tr(
+                                "立即恢复刚才删除的标注",
+                                "Restore the removed annotation immediately",
+                            ));
+                        if undo_btn.clicked() {
+                            action = UndoToastAction::Undo;
+                        }
+                    });
+                });
+            });
+        });
+
+    action
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageBannerAction {
+    None,
+    Retry,
+    Dismiss,
+}
+
+/// Persistent top-right frosted error notice shown when `AnnotationStore` write/delete fails.
+pub fn show_storage_error_banner(
+    ctx: &egui::Context,
+    notice: &StorageErrorNotice,
+    right_panel_width: f32,
+    top_bar_h: f32,
+    palette: &YejianPalette,
+) -> StorageBannerAction {
+    let screen = ctx.content_rect();
+    let right_margin = (right_panel_width + 18.0).max(16.0);
+    let mut action = StorageBannerAction::None;
+
+    egui::Area::new(egui::Id::unique("yejian_storage_error_banner"))
+        .anchor(Align2::RIGHT_TOP, vec2(-right_margin, top_bar_h + 10.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let inner = floating_glass(ui, palette, 20.0, Margin::symmetric(14, 7), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
+                    paint_icon(ui.painter(), icon_rect, IconKind::Alert, palette.danger);
+                    ui.label(
+                        RichText::new(crate::i18n::tr(
+                            "无法保存最新更改",
+                            "Could not save latest changes",
+                        ))
+                        .size(12.5)
+                        .color(palette.text_primary),
+                    )
+                    .on_hover_text(&notice.last_error);
+
+                    if crate::glass_ui::chip(
+                        ui,
+                        None,
+                        crate::i18n::tr("重试", "Retry"),
+                        false,
+                        palette,
+                        24.0,
+                    )
+                    .on_hover_text(crate::trf!(
+                        "重试保存 {} 项待写入更改",
+                        "Retry saving {} pending changes",
+                        notice.pending_ops.len().max(1)
+                    ))
+                    .clicked()
+                    {
+                        action = StorageBannerAction::Retry;
+                    }
+                    if crate::glass_ui::icon_button(
+                        ui,
+                        IconKind::Close,
+                        crate::i18n::tr("忽略提示", "Dismiss"),
+                        false,
+                        palette,
+                        22.0,
+                    )
+                    .clicked()
+                    {
+                        action = StorageBannerAction::Dismiss;
+                    }
+                });
+            });
+            ui.painter().rect_stroke(
+                inner.response.rect,
+                egui::CornerRadius::same(20),
+                Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
+                egui::StrokeKind::Inside,
+            );
+        });
+
+    let _ = screen;
+    action
 }
