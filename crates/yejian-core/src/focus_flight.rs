@@ -6,15 +6,13 @@
 //! as well as `wasm32-unknown-unknown` for `yejian-web`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::Result;
-use crate::security::atomic_write_file;
-use crate::storage::{default_data_dir, now_iso8601};
+use crate::storage::{JsonFileStore, now_iso8601};
 
 /// Mean Earth radius in kilometers (WGS-84 spherical approximation).
 const EARTH_RADIUS_KM: f64 = 6_371.0;
@@ -855,31 +853,6 @@ pub fn sample_great_circle_segments(
     segments
 }
 
-/// Screen-space heading angle (radians, 0 = pointing right/+X, clockwise positive in screen coords)
-/// for drawing the rotated aircraft icon along the equirectangular map curve.
-pub fn screen_heading_radians(from: &Airport, to: &Airport, t: f64) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let eps = 0.015;
-    let t0 = (t - eps).max(0.0);
-    let t1 = (t + eps).min(1.0);
-    let (lat0, lon0) = interpolate_great_circle(from, to, t0);
-    let (lat1, lon1) = interpolate_great_circle(from, to, t1);
-    let mut dlon = lon1 - lon0;
-    if dlon > 180.0 {
-        dlon -= 360.0;
-    } else if dlon < -180.0 {
-        dlon += 360.0;
-    }
-    let dx = dlon;
-    // Latitude increases upward, screen Y increases downward.
-    let dy = -(lat1 - lat0);
-    if dx.abs() < 1e-9 && dy.abs() < 1e-9 {
-        0.0
-    } else {
-        (dy as f32).atan2(dx as f32)
-    }
-}
-
 /// Recommended focus flight duration (in minutes) matched to a route's great-circle distance.
 pub fn recommended_focus_minutes(distance_km: f64) -> u32 {
     if distance_km < 1_100.0 {
@@ -961,254 +934,6 @@ pub fn derive_gate_code(from_iata: &str, seat: &str) -> String {
     let gate_num = 1 + (b1 % 28);
     format!("{terminal}{gate_num:02}")
 }
-
-// ============================================================================
-// Simplified Offline Vector World Map Contours (lon, lat in degrees)
-// ============================================================================
-
-/// Compact equirectangular coastline polygons `(lon_deg, lat_deg)` for offline vector rendering.
-/// Covers all major landmasses without external assets or network map tiles.
-pub const WORLD_CONTINENTS: &[&[(f32, f32)]] = &[
-    // North America & Central America
-    &[
-        (-168.0, 65.5),
-        (-156.0, 71.2),
-        (-136.0, 69.0),
-        (-112.0, 69.5),
-        (-92.0, 66.0),
-        (-82.0, 63.0),
-        (-94.0, 58.0),
-        (-80.0, 52.0),
-        (-64.0, 60.0),
-        (-55.0, 52.0),
-        (-60.0, 45.0),
-        (-70.0, 42.0),
-        (-75.5, 35.5),
-        (-81.0, 25.2),
-        (-83.0, 30.0),
-        (-90.0, 29.0),
-        (-97.5, 26.0),
-        (-96.0, 19.0),
-        (-87.0, 21.0),
-        (-83.5, 10.5),
-        (-78.0, 8.5),
-        (-84.5, 8.5),
-        (-92.0, 14.5),
-        (-105.5, 20.0),
-        (-110.5, 24.0),
-        (-117.0, 32.5),
-        (-122.5, 37.8),
-        (-124.5, 48.0),
-        (-134.0, 57.0),
-        (-150.0, 60.5),
-        (-164.0, 55.0),
-    ],
-    // Greenland
-    &[
-        (-52.0, 60.0),
-        (-42.0, 60.5),
-        (-32.0, 68.5),
-        (-18.0, 76.0),
-        (-28.0, 82.5),
-        (-55.0, 81.5),
-        (-72.0, 77.0),
-        (-56.0, 68.0),
-    ],
-    // South America
-    &[
-        (-78.0, 9.0),
-        (-71.0, 12.0),
-        (-62.0, 10.5),
-        (-51.0, 4.0),
-        (-49.0, 0.0),
-        (-35.0, -6.0),
-        (-38.5, -13.0),
-        (-41.0, -22.5),
-        (-48.5, -26.5),
-        (-53.5, -34.0),
-        (-62.0, -39.0),
-        (-67.5, -52.0),
-        (-71.0, -55.0),
-        (-75.0, -46.0),
-        (-72.0, -34.0),
-        (-70.5, -18.0),
-        (-81.0, -5.0),
-        (-79.5, 2.0),
-    ],
-    // Europe + Asia (mainland Eurasia)
-    &[
-        (-9.5, 37.0),
-        (-9.0, 43.0),
-        (-1.5, 43.5),
-        (-4.5, 48.5),
-        (2.0, 51.0),
-        (8.5, 54.0),
-        (10.5, 57.5),
-        (5.5, 60.5),
-        (16.0, 69.0),
-        (28.0, 71.0),
-        (41.0, 67.5),
-        (60.0, 69.5),
-        (74.0, 73.0),
-        (104.0, 77.0),
-        (135.0, 72.0),
-        (166.0, 69.5),
-        (178.0, 65.5),
-        (162.0, 59.5),
-        (157.0, 51.5),
-        (142.0, 53.5),
-        (136.0, 44.5),
-        (129.0, 35.0),
-        (126.0, 37.5),
-        (121.0, 39.5),
-        (118.0, 38.0),
-        (122.0, 31.0),
-        (119.5, 25.0),
-        (114.0, 22.2),
-        (108.5, 21.5),
-        (109.2, 12.0),
-        (104.0, 9.0),
-        (100.5, 13.5),
-        (103.8, 1.3),
-        (98.5, 8.0),
-        (96.0, 16.5),
-        (90.0, 22.0),
-        (80.0, 13.0),
-        (77.5, 8.2),
-        (72.5, 19.0),
-        (67.0, 24.8),
-        (57.0, 25.5),
-        (50.0, 29.5),
-        (59.5, 22.5),
-        (44.0, 12.6),
-        (35.0, 29.5),
-        (36.0, 36.5),
-        (27.0, 37.0),
-        (29.0, 41.2),
-        (23.5, 37.8),
-        (19.0, 40.5),
-        (13.5, 45.5),
-        (16.0, 40.5),
-        (12.0, 42.0),
-        (8.0, 44.2),
-        (3.0, 42.5),
-        (-5.5, 36.0),
-    ],
-    // Great Britain & Ireland
-    &[
-        (-5.5, 50.2),
-        (1.6, 51.4),
-        (1.2, 53.0),
-        (-2.0, 57.6),
-        (-5.2, 58.6),
-        (-6.2, 55.0),
-        (-4.5, 51.6),
-    ],
-    // Iceland
-    &[
-        (-24.0, 64.0),
-        (-18.0, 63.4),
-        (-13.5, 65.0),
-        (-16.0, 66.4),
-        (-23.5, 66.0),
-    ],
-    // Japan
-    &[
-        (130.5, 31.5),
-        (135.5, 33.8),
-        (140.8, 35.8),
-        (141.6, 40.5),
-        (145.0, 43.3),
-        (141.5, 45.2),
-        (139.5, 41.2),
-        (136.5, 37.0),
-        (131.0, 34.2),
-    ],
-    // Taiwan
-    &[
-        (120.2, 22.0),
-        (121.6, 22.8),
-        (122.0, 25.2),
-        (120.8, 24.8),
-    ],
-    // Africa
-    &[
-        (-5.8, 35.8),
-        (10.5, 37.0),
-        (11.5, 33.0),
-        (20.0, 32.5),
-        (32.5, 31.2),
-        (38.0, 21.0),
-        (43.2, 12.2),
-        (51.2, 11.8),
-        (41.0, -2.0),
-        (40.5, -11.0),
-        (35.0, -20.0),
-        (32.8, -26.5),
-        (28.0, -33.0),
-        (18.5, -34.4),
-        (15.0, -26.0),
-        (12.0, -16.0),
-        (11.8, -5.0),
-        (9.2, 4.0),
-        (2.0, 6.2),
-        (-7.8, 4.5),
-        (-16.5, 12.5),
-        (-17.4, 14.8),
-        (-13.0, 27.5),
-        (-9.6, 30.5),
-    ],
-    // Madagascar
-    &[
-        (44.0, -25.0),
-        (47.2, -25.2),
-        (50.2, -15.5),
-        (49.2, -12.2),
-        (46.5, -16.0),
-        (43.6, -21.0),
-    ],
-    // Borneo / Sumatra / Java simplified
-    &[
-        (95.5, 5.5),
-        (105.5, -5.8),
-        (114.5, -8.3),
-        (106.0, -7.0),
-        (98.5, 1.5),
-    ],
-    &[
-        (109.5, 1.8),
-        (117.5, 6.5),
-        (118.8, 1.0),
-        (115.8, -3.6),
-        (110.5, -3.0),
-    ],
-    // Australia
-    &[
-        (114.0, -22.0),
-        (122.0, -17.5),
-        (131.0, -12.0),
-        (136.5, -12.5),
-        (142.5, -11.0),
-        (146.0, -18.0),
-        (153.5, -27.5),
-        (150.5, -37.5),
-        (141.0, -38.5),
-        (135.5, -34.5),
-        (128.0, -32.0),
-        (115.2, -34.2),
-        (113.5, -26.0),
-    ],
-    // New Zealand
-    &[
-        (167.5, -46.2),
-        (170.5, -45.5),
-        (174.2, -41.5),
-        (178.2, -37.8),
-        (174.5, -35.2),
-        (173.2, -39.5),
-        (170.0, -43.5),
-    ],
-];
 
 // ============================================================================
 // Persistent Flight Log & Passport (`flight-log.json`)
@@ -1616,77 +1341,52 @@ fn short_date(iso: &str) -> &str {
     iso.get(..10).unwrap_or(iso)
 }
 
-fn lock_store(file_path: &Path) -> Result<File> {
-    let lock_path = file_path.with_extension("lock");
-    if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.lock()?;
-    Ok(lock)
-}
-
 /// Atomic file-backed Focus Flight log & passport store (`<data_dir>/flight-log.json`).
 #[derive(Debug, Clone)]
 pub struct FlightLogStore {
-    file_path: PathBuf,
+    store: JsonFileStore<FlightLogState>,
 }
 
 impl FlightLogStore {
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         Self {
-            file_path: data_dir.as_ref().join("flight-log.json"),
+            store: JsonFileStore::new(data_dir, "flight-log.json"),
         }
     }
 
     pub fn default_store() -> Self {
-        Self::new(default_data_dir())
+        Self {
+            store: JsonFileStore::default_store("flight-log.json"),
+        }
     }
 
     pub fn storage_path(&self) -> &Path {
-        &self.file_path
+        self.store.path()
     }
 
     pub fn load_state(&self) -> FlightLogState {
-        let Ok(raw) = fs::read_to_string(&self.file_path) else {
-            return FlightLogState::default();
-        };
-        let mut parsed: FlightLogState = serde_json::from_str(&raw).unwrap_or_default();
+        let mut parsed = self.store.load();
         parsed.version = 1;
         parsed
     }
 
     pub fn save_state(&self, state: &FlightLogState) -> Result<()> {
-        let _lock = lock_store(&self.file_path)?;
-        let mut json = serde_json::to_string_pretty(state)?;
-        json.push('\n');
-        atomic_write_file(&self.file_path, json.as_bytes())
+        self.store.save(state)
     }
 
     pub fn record_flight(&self, input: NewFlightRecord) -> Result<FlightRecord> {
-        let _lock = lock_store(&self.file_path)?;
-        let mut state = self.load_state();
-        let rec = state.push_record(input);
-        let mut json = serde_json::to_string_pretty(&state)?;
-        json.push('\n');
-        atomic_write_file(&self.file_path, json.as_bytes())?;
-        Ok(rec)
+        self.store.update(|state| {
+            state.version = 1;
+            state.push_record(input)
+        })
     }
 
     pub fn remove_record(&self, id: &str) -> Result<bool> {
-        let _lock = lock_store(&self.file_path)?;
-        let mut state = self.load_state();
-        let removed = state.remove_record(id);
-        if removed {
-            let mut json = serde_json::to_string_pretty(&state)?;
-            json.push('\n');
-            atomic_write_file(&self.file_path, json.as_bytes())?;
-        }
-        Ok(removed)
+        self.store.update_if(|state| {
+            state.version = 1;
+            let removed = state.remove_record(id);
+            (removed, removed)
+        })
     }
 }
 
