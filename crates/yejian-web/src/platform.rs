@@ -7,8 +7,16 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-/// A PDF that finished loading: file name and bytes, or a message for the user.
-pub type Incoming = Result<(String, Vec<u8>), String>;
+/// Outcome of an asynchronous PDF load or file picker request.
+pub enum Incoming {
+    /// A PDF finished loading with its file name and raw bytes.
+    Loaded { name: String, bytes: Vec<u8> },
+    /// The user dismissed the file picker without choosing a file.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Cancelled,
+    /// Loading or reading the file failed with a user-facing message.
+    Error(String),
+}
 
 #[derive(Clone, Default)]
 pub struct Inbox(Arc<Mutex<Vec<Incoming>>>);
@@ -41,18 +49,23 @@ pub fn pick_pdf(inbox: &Inbox, ctx: &egui::Context) {
             .add_filter("PDF", &["pdf", "PDF"])
             .pick_file()
             .await;
-        if let Some(file) = picked {
-            let name = file.file_name();
-            let bytes = file.read().await;
-            inbox.push(Ok((name, bytes)));
-            ctx.request_repaint();
+        match picked {
+            Some(file) => {
+                let name = file.file_name();
+                let bytes = file.read().await;
+                inbox.push(Incoming::Loaded { name, bytes });
+            }
+            None => {
+                inbox.push(Incoming::Cancelled);
+            }
         }
+        ctx.request_repaint();
     });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn pick_pdf(inbox: &Inbox, _ctx: &egui::Context) {
-    inbox.push(Err(
+    inbox.push(Incoming::Error(
         "The native development build opens files from the command line.".into(),
     ));
 }
@@ -81,7 +94,13 @@ pub fn fetch_sample(inbox: &Inbox, ctx: &egui::Context) {
             Ok(js_sys::Uint8Array::new(&buf).to_vec())
         }
         .await;
-        inbox.push(result.map(|bytes| (SAMPLE_FILE.to_string(), bytes)));
+        inbox.push(match result {
+            Ok(bytes) => Incoming::Loaded {
+                name: SAMPLE_FILE.to_string(),
+                bytes,
+            },
+            Err(e) => Incoming::Error(e),
+        });
         ctx.request_repaint();
     });
 }
@@ -92,11 +111,13 @@ pub fn fetch_sample(inbox: &Inbox, _ctx: &egui::Context) {
         env!("CARGO_MANIFEST_DIR"),
         "/../../media/demo/nahan-luxun.pdf"
     );
-    inbox.push(
-        std::fs::read(path)
-            .map(|b| (SAMPLE_FILE.to_string(), b))
-            .map_err(|e| e.to_string()),
-    );
+    inbox.push(match std::fs::read(path) {
+        Ok(bytes) => Incoming::Loaded {
+            name: SAMPLE_FILE.to_string(),
+            bytes,
+        },
+        Err(e) => Incoming::Error(e.to_string()),
+    });
 }
 
 /// Read a file the user dropped onto the page (desktop browsers; on iPad, dragging a PDF in
@@ -110,7 +131,10 @@ pub fn read_dropped(file: egui::DroppedFileHandle, inbox: &Inbox, ctx: &egui::Co
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = ctx;
-        inbox.push(file.bytes().map(|b| (name, b)));
+        inbox.push(match file.bytes() {
+            Ok(bytes) => Incoming::Loaded { name, bytes },
+            Err(e) => Incoming::Error(e),
+        });
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -118,7 +142,10 @@ pub fn read_dropped(file: egui::DroppedFileHandle, inbox: &Inbox, ctx: &egui::Co
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let read = file.bytes_async().await;
-            inbox.push(read.map(|b| (name, b)));
+            inbox.push(match read {
+                Ok(bytes) => Incoming::Loaded { name, bytes },
+                Err(e) => Incoming::Error(e),
+            });
             ctx.request_repaint();
         });
     }

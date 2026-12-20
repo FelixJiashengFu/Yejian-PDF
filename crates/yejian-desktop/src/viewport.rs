@@ -20,7 +20,7 @@ use yejian_core::{
 };
 
 use crate::cache::{
-    BASE_BACKDROP_MAX_PX, CachedTexture, LruCache, PageCacheKey, TILE_SIZE_PX, TileCacheKey,
+    BASE_BACKDROP_MAX_PX, LruCache, PageCacheKey, PageRenderState, TILE_SIZE_PX, TileCacheKey,
     compute_physical_page_size, compute_visible_tiles, find_fallback_page_texture,
     snap_texture_rect_1to1, snap_tile_rect_1to1, theme_signature,
 };
@@ -214,14 +214,16 @@ pub enum ViewportAction {
         factor: f32,
         anchor: egui::Vec2,
     },
+    /// User clicked Retry on a failed page's inline recovery card.
+    RetryPageRender { doc_id: u64, page: u32 },
 }
 
 /// Shared references needed by the viewport during one frame.
 pub struct ViewportResources<'a> {
     pub palette: &'a YejianPalette,
     pub theme_opts: &'a ThemeRenderOptions,
-    pub page_cache: &'a mut LruCache<PageCacheKey, CachedTexture>,
-    pub tile_cache: &'a mut LruCache<TileCacheKey, CachedTexture>,
+    pub page_cache: &'a mut LruCache<PageCacheKey, PageRenderState>,
+    pub tile_cache: &'a mut LruCache<TileCacheKey, PageRenderState>,
     pub worker: &'a mut RenderWorkerPool,
     pub focus_ruler_enabled: bool,
     pub focus_ruler_y: &'a mut f32,
@@ -751,6 +753,8 @@ fn draw_single_page_with_overlays(
             .submit_page_text_and_links(tab.id, tab.doc.clone(), page);
     }
 
+    let mut page_failed: Option<(u8, String)> = None;
+
     if !metrics.needs_tiling {
         // ---- Exact 1:1 physical-pixel full-page mode ----
         let key = PageCacheKey {
@@ -761,49 +765,60 @@ fn draw_single_page_with_overlays(
             theme_sig,
         };
 
-        if let Some(tex) = res.page_cache.get(&key) {
-            let draw_rect = snap_texture_rect_1to1(
-                page_rect.min.x,
-                page_rect.min.y,
-                tex.phys_w as usize,
-                tex.phys_h as usize,
-                ppp,
-            );
-            painter.image(
-                tex.handle.id(),
-                draw_rect,
-                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else {
-            // Transient smooth preview while HiDPI bitmap renders asynchronously
-            if let Some(fallback) = find_fallback_page_texture(
-                res.page_cache,
-                tab.id,
-                page,
-                tab.rotation,
-                metrics.phys_w,
-                theme_sig,
-            ) {
+        match res.page_cache.get(&key).cloned() {
+            Some(PageRenderState::Ready(tex)) => {
+                let draw_rect = snap_texture_rect_1to1(
+                    page_rect.min.x,
+                    page_rect.min.y,
+                    tex.phys_w as usize,
+                    tex.phys_h as usize,
+                    ppp,
+                );
                 painter.image(
-                    fallback.handle.id(),
-                    page_rect,
+                    tex.handle.id(),
+                    draw_rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
             }
+            Some(PageRenderState::Failed { attempts, error }) => {
+                page_failed = Some((attempts, error));
+            }
+            None | Some(PageRenderState::Pending { .. }) => {
+                // Transient smooth preview while HiDPI bitmap renders asynchronously
+                if let Some(fallback) = find_fallback_page_texture(
+                    res.page_cache,
+                    tab.id,
+                    page,
+                    tab.rotation,
+                    metrics.phys_w,
+                    theme_sig,
+                ) {
+                    painter.image(
+                        fallback.handle.id(),
+                        page_rect,
+                        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
 
-            let req = RenderPageRequest::at_width(page, metrics.phys_w)
-                .with_rotation(tab.rotation)
-                .with_max_dimension(res.max_texture_dim.min(16_384));
-            res.worker.submit_page(
-                key,
-                tab.doc.clone(),
-                req,
-                res.theme_opts.clone(),
-                JobPriority::High,
-                true,
-            );
+                if res.page_cache.peek(&key).is_none() {
+                    res.page_cache
+                        .insert(key, PageRenderState::Pending { attempts: 0 });
+                }
+
+                let req = RenderPageRequest::at_width(page, metrics.phys_w)
+                    .with_rotation(tab.rotation)
+                    .with_max_dimension(res.max_texture_dim.min(16_384));
+                res.worker.submit_page(
+                    key,
+                    tab.doc.clone(),
+                    req,
+                    res.theme_opts.clone(),
+                    JobPriority::High,
+                    true,
+                );
+            }
         }
     } else {
         // ---- Automatic >250% (>3072px) 1024×1024 Tiled Rendering Mode ----
@@ -821,44 +836,58 @@ fn draw_single_page_with_overlays(
             rotation: tab.rotation,
             theme_sig,
         };
-        if let Some(base_tex) = res.page_cache.get(&base_key) {
-            painter.image(
-                base_tex.handle.id(),
-                page_rect,
-                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else {
-            if let Some(fallback) = find_fallback_page_texture(
-                res.page_cache,
-                tab.id,
-                page,
-                tab.rotation,
-                base_w,
-                theme_sig,
-            ) {
+        let mut base_failed: Option<(u8, String)> = None;
+        match res.page_cache.get(&base_key).cloned() {
+            Some(PageRenderState::Ready(base_tex)) => {
                 painter.image(
-                    fallback.handle.id(),
+                    base_tex.handle.id(),
                     page_rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
             }
-            let base_req = RenderPageRequest::at_width(page, base_w)
-                .with_rotation(tab.rotation)
-                .with_max_dimension(BASE_BACKDROP_MAX_PX);
-            res.worker.submit_page(
-                base_key,
-                tab.doc.clone(),
-                base_req,
-                res.theme_opts.clone(),
-                JobPriority::Normal,
-                false,
-            );
+            Some(PageRenderState::Failed { attempts, error }) => {
+                base_failed = Some((attempts, error));
+            }
+            None | Some(PageRenderState::Pending { .. }) => {
+                if let Some(fallback) = find_fallback_page_texture(
+                    res.page_cache,
+                    tab.id,
+                    page,
+                    tab.rotation,
+                    base_w,
+                    theme_sig,
+                ) {
+                    painter.image(
+                        fallback.handle.id(),
+                        page_rect,
+                        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if res.page_cache.peek(&base_key).is_none() {
+                    res.page_cache
+                        .insert(base_key, PageRenderState::Pending { attempts: 0 });
+                }
+                let base_req = RenderPageRequest::at_width(page, base_w)
+                    .with_rotation(tab.rotation)
+                    .with_max_dimension(BASE_BACKDROP_MAX_PX);
+                res.worker.submit_page(
+                    base_key,
+                    tab.doc.clone(),
+                    base_req,
+                    res.theme_opts.clone(),
+                    JobPriority::Normal,
+                    false,
+                );
+            }
         }
 
         // Compute visible intersection in page physical pixel coordinates
         let vis_clip = page_rect.intersect(viewport_rect);
+        let mut visible_tiles_total = 0usize;
+        let mut visible_tiles_failed = 0usize;
+        let mut tile_failed: Option<(u8, String)> = None;
         if vis_clip.is_positive() {
             let vx0 = ((vis_clip.min.x - page_rect.min.x) * ppp).max(0.0);
             let vy0 = ((vis_clip.min.y - page_rect.min.y) * ppp).max(0.0);
@@ -878,6 +907,9 @@ fn draw_single_page_with_overlays(
             let scale_milli = (metrics.scale * 1000.0).round() as u32;
 
             for spec in tiles {
+                if spec.is_visible {
+                    visible_tiles_total += 1;
+                }
                 let tile_key = TileCacheKey {
                     doc_id: tab.id,
                     page,
@@ -889,47 +921,70 @@ fn draw_single_page_with_overlays(
                     rotation: tab.rotation,
                     theme_sig,
                 };
-                if let Some(tile_tex) = res.tile_cache.get(&tile_key) {
-                    if spec.is_visible {
-                        let tile_rect = snap_tile_rect_1to1(
-                            page_rect.min,
+                match res.tile_cache.get(&tile_key).cloned() {
+                    Some(PageRenderState::Ready(tile_tex)) => {
+                        if spec.is_visible {
+                            let tile_rect = snap_tile_rect_1to1(
+                                page_rect.min,
+                                spec.tile_x,
+                                spec.tile_y,
+                                tile_tex.phys_w as usize,
+                                tile_tex.phys_h as usize,
+                                ppp,
+                            );
+                            painter.image(
+                                tile_tex.handle.id(),
+                                tile_rect,
+                                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                    Some(PageRenderState::Failed { attempts, error }) => {
+                        if spec.is_visible {
+                            visible_tiles_failed += 1;
+                            let prev_a = tile_failed.as_ref().map_or(0, |(a, _)| *a);
+                            if attempts >= prev_a {
+                                tile_failed = Some((attempts, error));
+                            }
+                        }
+                    }
+                    None | Some(PageRenderState::Pending { .. }) => {
+                        if res.tile_cache.peek(&tile_key).is_none() {
+                            res.tile_cache
+                                .insert(tile_key, PageRenderState::Pending { attempts: 0 });
+                        }
+                        let tile_req = RenderTileRequest::new(
+                            page,
+                            metrics.scale,
                             spec.tile_x,
                             spec.tile_y,
-                            tile_tex.phys_w as usize,
-                            tile_tex.phys_h as usize,
-                            ppp,
-                        );
-                        painter.image(
-                            tile_tex.handle.id(),
-                            tile_rect,
-                            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                            Color32::WHITE,
+                            spec.tile_w,
+                            spec.tile_h,
+                        )
+                        .with_rotation(tab.rotation);
+                        res.worker.submit_tile(
+                            tile_key,
+                            tab.doc.clone(),
+                            tile_req,
+                            res.theme_opts.clone(),
+                            if spec.is_visible {
+                                JobPriority::High
+                            } else {
+                                JobPriority::Low
+                            },
+                            spec.is_visible,
                         );
                     }
-                } else {
-                    let tile_req = RenderTileRequest::new(
-                        page,
-                        metrics.scale,
-                        spec.tile_x,
-                        spec.tile_y,
-                        spec.tile_w,
-                        spec.tile_h,
-                    )
-                    .with_rotation(tab.rotation);
-                    res.worker.submit_tile(
-                        tile_key,
-                        tab.doc.clone(),
-                        tile_req,
-                        res.theme_opts.clone(),
-                        if spec.is_visible {
-                            JobPriority::High
-                        } else {
-                            JobPriority::Low
-                        },
-                        spec.is_visible,
-                    );
                 }
             }
+        }
+        if base_failed.is_some()
+            && (visible_tiles_total == 0 || visible_tiles_failed == visible_tiles_total)
+        {
+            page_failed = base_failed.or(tile_failed);
+        } else if visible_tiles_total > 0 && visible_tiles_failed == visible_tiles_total {
+            page_failed = tile_failed;
         }
     }
 
@@ -940,6 +995,16 @@ fn draw_single_page_with_overlays(
         Stroke::new(1.0, res.palette.border_subtle),
         StrokeKind::Inside,
     );
+
+    if let Some((attempts, error)) = page_failed {
+        if glass_ui::page_render_error_card(ui, page_rect, page, attempts, &error, res.palette) {
+            actions.push(ViewportAction::RetryPageRender {
+                doc_id: tab.id,
+                page,
+            });
+        }
+        return;
+    }
 
     // ---- On-Page Overlays ----
     // 1. User multi-color highlights
