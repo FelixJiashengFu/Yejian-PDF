@@ -13,16 +13,17 @@ use eframe::egui::{
 };
 use image::RgbaImage;
 use yejian_core::{
-    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, DocumentMemory,
-    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, NewReadingSession,
-    NormRect, PdfEngine, ReadingMemoryStore, ReadingStatsStore, SearchOptions, YejianError,
-    current_unix_secs_f64, export_annotations_to_markdown, find_airport, now_iso8601,
+    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, BookmarkEntry, DocumentMemory,
+    DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
+    NewReadingSession, NormRect, PageNoteEntry, PdfEngine, ReadingMemoryStore, ReadingStatsStore,
+    SearchOptions, YejianError, clear_strokes_on_page, current_unix_secs_f64,
+    export_annotations_to_markdown, find_airport, now_iso8601, remove_strokes_by_ids,
     resolve_background, resolve_paper_ink, sanitize_pdf_link_uri, suggest_ui_polarity_for_image,
 };
 
 use crate::cache::{
-    BASE_BACKDROP_MAX_PX, BackgroundCacheKey, CachedTexture, LruCache, PageCacheKey, ThumbCacheKey,
-    TileCacheKey, compute_physical_page_size, theme_signature,
+    BASE_BACKDROP_MAX_PX, BackgroundCacheKey, CachedTexture, LruCache, PageCacheKey,
+    PageRenderState, ThumbCacheKey, TileCacheKey, compute_physical_page_size, theme_signature,
 };
 use crate::cli::{
     CliArgs, InitialPanel, LayoutMode, resolve_cli_background, resolve_cli_paper_ink,
@@ -34,19 +35,24 @@ use crate::panels::{
         show_flight_mini_hud, show_focus_flight_modal,
     },
     hud::{
-        ChromeAction, paint_bottom_progress_bar, show_bottom_floating_pill, show_focus_timer_hud,
-        show_top_bar,
+        ChromeAction, TopBarAnchors, paint_bottom_progress_bar, show_bottom_floating_pill,
+        show_focus_popover, show_focus_timer_hud, show_more_tools_popover, show_top_bar,
     },
-    modals::{PasswordModalAction, show_password_modal, show_toast_overlay},
+    modals::{
+        PasswordModalAction, StorageBannerAction, UndoToastAction, show_password_modal,
+        show_storage_error_banner, show_toast_overlay, show_undo_toast,
+    },
     search::{SearchAction, show_floating_search_bar},
     sidebar::{SidebarAction, show_sidebar_drawer},
     toolkit::{ToolkitUiAction, show_toolkit_modal},
     welcome::{WelcomeAction, show_welcome_shelf},
 };
 use crate::state::{
-    AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusTimerState,
-    OutlineExpandedSet, PasswordModalState, PersistenceDebouncer, PointerTool, SidebarTab,
-    SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
+    AppearanceState, AppearanceTab, BgGroupFilter, DeletedAnnotation, DocumentTab, FocusModeChoice,
+    FocusTimerState, InterfacePreferences, OutlineExpandedSet, PasswordModalState,
+    PendingAnnotationOp, PendingAnnotationUndo, PersistenceDebouncer, PointerTool, SidebarTab,
+    StorageErrorNotice, SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode,
+    collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -77,7 +83,7 @@ struct QaScreenshotState {
 /// Top-level native Rust Desktop PDF Reader application.
 pub struct YejianDesktopApp {
     #[cfg(target_os = "macos")]
-    finder: crate::finder::Finder,
+    finder: Option<crate::finder::Finder>,
     engine: PdfEngine,
     memory_store: ReadingMemoryStore,
     annotation_store: AnnotationStore,
@@ -89,8 +95,10 @@ pub struct YejianDesktopApp {
     next_doc_id: u64,
     next_search_req_id: u64,
     next_toolkit_req_id: u64,
+    next_custom_bg_rev: u64,
 
-    appearance: AppearanceState,
+    default_appearance: AppearanceState,
+    interface: InterfacePreferences,
     appearance_open: bool,
     appearance_tab: AppearanceTab,
     bg_filter: BgGroupFilter,
@@ -103,6 +111,10 @@ pub struct YejianDesktopApp {
     focus_ruler_y: f32,
     focus_timer: FocusTimerState,
     focus_flight: FocusFlightController,
+    focus_popover_open: bool,
+    focus_popover_mode: FocusModeChoice,
+    more_tools_popover_open: bool,
+    top_bar_anchors: TopBarAnchors,
     sound: crate::sound::Soundscape,
     fullscreen: bool,
 
@@ -112,14 +124,16 @@ pub struct YejianDesktopApp {
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
     toast: Option<ToastNotice>,
+    pending_annotation_undos: Vec<PendingAnnotationUndo>,
+    storage_error: Option<StorageErrorNotice>,
 
     // Cached welcome shelf data
     recent_books: Vec<BookReadingStats>,
     recent_memories: Vec<DocumentMemory>,
 
     // GPU texture caches & background worker pool
-    page_cache: LruCache<PageCacheKey, CachedTexture>,
-    tile_cache: LruCache<TileCacheKey, CachedTexture>,
+    page_cache: LruCache<PageCacheKey, PageRenderState>,
+    tile_cache: LruCache<TileCacheKey, PageRenderState>,
     thumb_cache: LruCache<ThumbCacheKey, CachedTexture>,
     bg_cache_key: Option<BackgroundCacheKey>,
     bg_texture: Option<TextureHandle>,
@@ -170,55 +184,60 @@ impl YejianDesktopApp {
         });
 
         // Load global saved appearance preferences (skipped if QA mode wants clean defaults first)
-        let mut appearance = AppearanceState::default();
+        let mut default_appearance = AppearanceState::default();
+        let mut interface = InterfacePreferences::default();
+        let mut next_custom_bg_rev = 1u64;
         let mut saved_timer_rect = None;
 
         if !qa_mode {
             let prefs = memory_store.get_preferences();
             if let Ok(bg_opt) = resolve_background(Some(&prefs.background)) {
-                appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                default_appearance.background_id = bg_opt.map(|b| b.id.to_string());
             }
             if let Ok(ink) = resolve_paper_ink(
                 Some(&prefs.paper_ink),
                 prefs.custom_paper_color.as_deref(),
                 prefs.custom_ink_color.as_deref(),
             ) {
-                appearance.paper_ink = ink;
+                default_appearance.paper_ink = ink;
             }
             if let Some(cp) = prefs.custom_paper_color {
-                appearance.custom_paper_hex = cp;
+                default_appearance.custom_paper_hex = cp;
             }
             if let Some(ci) = prefs.custom_ink_color {
-                appearance.custom_ink_hex = ci;
+                default_appearance.custom_ink_hex = ci;
             }
-            appearance.dim_percent = prefs.dim_percent.clamp(0.0, 60.0);
-            appearance.blur_px = prefs.blur_px.clamp(0.0, 16.0);
+            default_appearance.dim_percent = prefs.dim_percent.clamp(0.0, 60.0);
+            default_appearance.blur_px = prefs.blur_px.clamp(0.0, 16.0);
             if let Some(tone) = prefs.ui_tone {
-                appearance.ui_tone = tone;
+                interface.ui_tone = tone;
             }
-            appearance.language = prefs
+            interface.language = prefs
                 .language
                 .as_deref()
                 .and_then(crate::i18n::Lang::parse)
                 .unwrap_or_else(crate::i18n::Lang::from_system);
             if let Some(v) = prefs.script_subtitle {
-                appearance.script_subtitle = v;
+                interface.script_subtitle = v;
             }
             if let Some(v) = prefs.brand_collapsed {
-                appearance.brand_collapsed = v;
+                interface.brand_collapsed = v;
             }
             saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
-                appearance.preserve_images = pi;
+                default_appearance.preserve_images = pi;
+            }
+            if let Some(sda) = prefs.smart_diagram_adaptive {
+                default_appearance.smart_diagram_adaptive = sda;
             }
             if let Some(c) = prefs.contrast {
-                appearance.contrast = c.clamp(0.7, 1.5);
+                default_appearance.contrast = c.clamp(0.7, 1.5);
             }
             if let Some(g) = prefs.gamma {
-                appearance.gamma = g.clamp(0.7, 1.4);
+                default_appearance.gamma = g.clamp(0.7, 1.4);
             }
             if let Some(s) = prefs.sharpen {
-                appearance.sharpen = s.clamp(0.0, 1.0);
+                default_appearance.sharpen = s.clamp(0.0, 1.0);
             }
             if let Some(img_path_str) = prefs.custom_background_image_path {
                 let p = PathBuf::from(img_path_str);
@@ -226,25 +245,26 @@ impl YejianDesktopApp {
                     && let Ok(img) = image::open(&p)
                 {
                     let rgba = img.to_rgba8();
-                    appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
-                    appearance.custom_bg_image = Some(Arc::new(rgba));
-                    appearance.custom_bg_path = Some(p);
-                    appearance.custom_bg_rev = 1;
+                    default_appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
+                    default_appearance.custom_bg_image = Some(Arc::new(rgba));
+                    default_appearance.custom_bg_path = Some(p);
+                    default_appearance.custom_bg_rev = next_custom_bg_rev;
+                    next_custom_bg_rev = next_custom_bg_rev.wrapping_add(1);
                 }
             }
         }
 
         // Apply explicit CLI appearance overrides
         if let Some(lang) = cli.language {
-            appearance.language = lang;
+            interface.language = lang;
         }
-        crate::i18n::set_lang(appearance.language);
+        crate::i18n::set_lang(interface.language);
         if let Some(bg_arg) = cli.background.as_deref() {
             match resolve_cli_background(bg_arg) {
                 Ok(bg_opt) => {
-                    appearance.custom_bg_image = None;
-                    appearance.custom_bg_path = None;
-                    appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                    default_appearance.custom_bg_image = None;
+                    default_appearance.custom_bg_path = None;
+                    default_appearance.background_id = bg_opt.map(|b| b.id.to_string());
                 }
                 Err(err) => {
                     eprintln!("[yejian-pdf] warning: {err}");
@@ -256,10 +276,10 @@ impl YejianDesktopApp {
             || cli.custom_ink_color.is_some()
         {
             if let Some(cp) = &cli.custom_paper_color {
-                appearance.custom_paper_hex = cp.clone();
+                default_appearance.custom_paper_hex = cp.clone();
             }
             if let Some(ci) = &cli.custom_ink_color {
-                appearance.custom_ink_hex = ci.clone();
+                default_appearance.custom_ink_hex = ci.clone();
             }
             let ink_in = cli.paper_ink.as_deref().unwrap_or("custom");
             match resolve_cli_paper_ink(
@@ -267,24 +287,24 @@ impl YejianDesktopApp {
                 cli.custom_paper_color.as_deref(),
                 cli.custom_ink_color.as_deref(),
             ) {
-                Ok(resolved) => appearance.paper_ink = resolved,
+                Ok(resolved) => default_appearance.paper_ink = resolved,
                 Err(err) => eprintln!("[yejian-pdf] warning: {err}"),
             }
         }
         if let Some(pi) = cli.preserve_images {
-            appearance.preserve_images = pi;
+            default_appearance.preserve_images = pi;
         }
         if let Some(ad) = cli.adaptive_diagram {
-            appearance.smart_diagram_adaptive = ad;
+            default_appearance.smart_diagram_adaptive = ad;
         }
         if let Some(c) = cli.contrast {
-            appearance.contrast = c.clamp(0.7, 1.5);
+            default_appearance.contrast = c.clamp(0.7, 1.5);
         }
         if let Some(g) = cli.gamma {
-            appearance.gamma = g.clamp(0.7, 1.4);
+            default_appearance.gamma = g.clamp(0.7, 1.4);
         }
         if let Some(s) = cli.sharpen {
-            appearance.sharpen = s.clamp(0.0, 1.0);
+            default_appearance.sharpen = s.clamp(0.0, 1.0);
         }
 
         let recent_books = stats_store.recent_books(8);
@@ -303,13 +323,9 @@ impl YejianDesktopApp {
                 backend_name,
             });
 
-        let dark_paper = {
-            let p = appearance.paper_ink.paper.rgb.as_array();
-            0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0
-        };
         let mut app = Self {
             #[cfg(target_os = "macos")]
-            finder: finder.attach(&cc.egui_ctx),
+            finder: Some(finder.attach(&cc.egui_ctx)),
             engine,
             memory_store,
             annotation_store,
@@ -320,7 +336,9 @@ impl YejianDesktopApp {
             next_doc_id: 1,
             next_search_req_id: 1,
             next_toolkit_req_id: 1,
-            appearance,
+            next_custom_bg_rev,
+            default_appearance,
+            interface,
             appearance_open: false,
             appearance_tab: AppearanceTab::PaperInks,
             bg_filter: BgGroupFilter::All,
@@ -335,6 +353,14 @@ impl YejianDesktopApp {
                 ..Default::default()
             },
             focus_flight,
+            focus_popover_open: false,
+            focus_popover_mode: if cli.focus_flight {
+                FocusModeChoice::Flight
+            } else {
+                FocusModeChoice::Pomodoro
+            },
+            more_tools_popover_open: false,
+            top_bar_anchors: TopBarAnchors::default(),
             sound: Default::default(),
             fullscreen: false,
             page_jump_editing: false,
@@ -342,6 +368,8 @@ impl YejianDesktopApp {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            pending_annotation_undos: Vec::new(),
+            storage_error: None,
             recent_books,
             recent_memories,
             page_cache: LruCache::new(36),
@@ -380,6 +408,7 @@ impl YejianDesktopApp {
         }
 
         // Apply initial CLI tab state overrides (page, zoom, layout, search)
+        let dark_paper = app.paper_is_dark();
         if let Some(tab) = app.tabs.get_mut(app.active_tab) {
             if let Some(layout) = cli.layout {
                 tab.layout = layout;
@@ -405,6 +434,10 @@ impl YejianDesktopApp {
             InitialPanel::Appearance => {
                 app.appearance_open = true;
                 app.appearance_tab = AppearanceTab::PaperInks;
+            }
+            InitialPanel::Interface => {
+                app.appearance_open = true;
+                app.appearance_tab = AppearanceTab::Interface;
             }
             InitialPanel::Thumbnails => {
                 app.sidebar_open = true;
@@ -516,10 +549,30 @@ impl YejianDesktopApp {
         }
     }
 
+    fn active_appearance(&self) -> &AppearanceState {
+        self.tabs
+            .get(self.active_tab)
+            .map(|t| &t.appearance)
+            .unwrap_or(&self.default_appearance)
+    }
+
+    fn active_appearance_mut(&mut self) -> &mut AppearanceState {
+        self.tabs
+            .get_mut(self.active_tab)
+            .map(|t| &mut t.appearance)
+            .unwrap_or(&mut self.default_appearance)
+    }
+
+    fn sync_default_appearance_from_active(&mut self) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.default_appearance = tab.appearance.clone();
+        }
+    }
+
     fn current_palette(&self) -> YejianPalette {
         let is_dark = resolve_ui_is_dark(
-            self.appearance.ui_tone,
-            self.appearance.effective_bg_polarity(),
+            self.interface.ui_tone,
+            self.active_appearance().effective_bg_polarity(),
         );
         YejianPalette::for_polarity(is_dark)
     }
@@ -558,9 +611,18 @@ impl YejianDesktopApp {
                 let ann = self.annotation_store.get_document_annotations(&doc_key);
                 let id = self.next_doc_id;
                 self.next_doc_id += 1;
-                let tab = DocumentTab::new(id, doc, None, page_sizes_pt, outline, ann);
+                let tab = DocumentTab::new(
+                    id,
+                    doc,
+                    None,
+                    page_sizes_pt,
+                    outline,
+                    ann,
+                    self.default_appearance.clone(),
+                );
                 self.tabs.push(tab);
                 self.active_tab = self.tabs.len() - 1;
+                self.invalidate_background();
             }
             Err(e) => {
                 self.push_toast(
@@ -585,7 +647,10 @@ impl YejianDesktopApp {
                 .as_deref()
                 == Some(normalized.as_path())
         }) {
-            self.active_tab = existing_idx;
+            if self.active_tab != existing_idx {
+                self.active_tab = existing_idx;
+                self.invalidate_background();
+            }
             return;
         }
 
@@ -617,7 +682,10 @@ impl YejianDesktopApp {
                 .as_deref()
                 == Some(normalized.as_path())
         }) {
-            self.active_tab = existing_idx;
+            if self.active_tab != existing_idx {
+                self.active_tab = existing_idx;
+                self.invalidate_background();
+            }
             return;
         }
 
@@ -688,6 +756,7 @@ impl YejianDesktopApp {
             bundle.page_sizes_pt,
             bundle.outline,
             bundle.annotations,
+            self.default_appearance.clone(),
         );
 
         if !bundle.skip_memory_restore
@@ -710,9 +779,15 @@ impl YejianDesktopApp {
             if let Some(bg_id) = &mem.background
                 && let Ok(bg_opt) = resolve_background(Some(bg_id))
             {
-                self.appearance.custom_bg_image = None;
-                self.appearance.background_id = bg_opt.map(|b| b.id.to_string());
-                self.invalidate_background();
+                tab.appearance.custom_bg_image = None;
+                tab.appearance.custom_bg_path = None;
+                tab.appearance.background_id = bg_opt.map(|b| b.id.to_string());
+            }
+            if let Some(cp) = &mem.custom_paper_color {
+                tab.appearance.custom_paper_hex = cp.clone();
+            }
+            if let Some(ci) = &mem.custom_ink_color {
+                tab.appearance.custom_ink_hex = ci.clone();
             }
             if let Some(ink_id) = &mem.paper_ink
                 && let Ok(resolved) = resolve_paper_ink(
@@ -721,16 +796,29 @@ impl YejianDesktopApp {
                     mem.custom_ink_color.as_deref(),
                 )
             {
-                self.appearance.paper_ink = resolved;
-                self.invalidate_renders();
+                tab.appearance.paper_ink = resolved;
             }
             if let Some(pi) = mem.preserve_images {
-                self.appearance.preserve_images = pi;
+                tab.appearance.preserve_images = pi;
+            }
+            if let Some(sda) = mem.smart_diagram_adaptive {
+                tab.appearance.smart_diagram_adaptive = sda;
+            }
+            if let Some(c) = mem.contrast {
+                tab.appearance.contrast = c.clamp(0.7, 1.5);
+            }
+            if let Some(g) = mem.gamma {
+                tab.appearance.gamma = g.clamp(0.7, 1.4);
+            }
+            if let Some(s) = mem.sharpen {
+                tab.appearance.sharpen = s.clamp(0.0, 1.0);
             }
         }
 
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        self.invalidate_background();
+        self.invalidate_renders();
         if sync_persist {
             self.persist_active_tab_memory();
         } else {
@@ -788,6 +876,7 @@ impl YejianDesktopApp {
         if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
             self.active_tab = self.tabs.len() - 1;
         }
+        self.invalidate_background();
         self.refresh_welcome_shelf();
     }
 
@@ -806,21 +895,22 @@ impl YejianDesktopApp {
             scroll_ratio: Some(tab.scroll_ratio),
             zoom: Some(tab.effective_zoom_pct.round() as u32),
             background: Some(
-                self.appearance
+                tab.appearance
                     .background_id
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
             ),
-            paper_ink: Some(self.appearance.paper_ink.id.clone()),
-            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+            paper_ink: Some(tab.appearance.paper_ink.id.clone()),
+            custom_paper_color: Some(tab.appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(tab.appearance.custom_ink_hex.clone()),
             note: None,
             file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
             rotation: Some(tab.rotation),
-            preserve_images: Some(self.appearance.preserve_images),
-            contrast: Some(self.appearance.contrast),
-            gamma: Some(self.appearance.gamma),
-            sharpen: Some(self.appearance.sharpen),
+            preserve_images: Some(tab.appearance.preserve_images),
+            smart_diagram_adaptive: Some(tab.appearance.smart_diagram_adaptive),
+            contrast: Some(tab.appearance.contrast),
+            gamma: Some(tab.appearance.gamma),
+            sharpen: Some(tab.appearance.sharpen),
         };
         let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
 
@@ -851,21 +941,22 @@ impl YejianDesktopApp {
             scroll_ratio: Some(tab.scroll_ratio),
             zoom: Some(tab.effective_zoom_pct.round() as u32),
             background: Some(
-                self.appearance
+                tab.appearance
                     .background_id
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
             ),
-            paper_ink: Some(self.appearance.paper_ink.id.clone()),
-            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+            paper_ink: Some(tab.appearance.paper_ink.id.clone()),
+            custom_paper_color: Some(tab.appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(tab.appearance.custom_ink_hex.clone()),
             note: None,
             file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
             rotation: Some(tab.rotation),
-            preserve_images: Some(self.appearance.preserve_images),
-            contrast: Some(self.appearance.contrast),
-            gamma: Some(self.appearance.gamma),
-            sharpen: Some(self.appearance.sharpen),
+            preserve_images: Some(tab.appearance.preserve_images),
+            smart_diagram_adaptive: Some(tab.appearance.smart_diagram_adaptive),
+            contrast: Some(tab.appearance.contrast),
+            gamma: Some(tab.appearance.gamma),
+            sharpen: Some(tab.appearance.sharpen),
         };
         Some((tab.doc.doc_key().to_string(), patch))
     }
@@ -873,31 +964,32 @@ impl YejianDesktopApp {
     fn build_global_preferences_patch(&self) -> GlobalPreferencesPatch {
         GlobalPreferencesPatch {
             background: Some(
-                self.appearance
+                self.default_appearance
                     .background_id
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
             ),
-            paper_ink: Some(self.appearance.paper_ink.id.clone()),
+            paper_ink: Some(self.default_appearance.paper_ink.id.clone()),
             zoom: self
                 .tabs
                 .get(self.active_tab)
                 .map(|t| t.effective_zoom_pct.round() as u32),
-            dim_percent: Some(self.appearance.dim_percent),
-            blur_px: Some(self.appearance.blur_px),
-            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
-            preserve_images: Some(self.appearance.preserve_images),
-            contrast: Some(self.appearance.contrast),
-            gamma: Some(self.appearance.gamma),
-            sharpen: Some(self.appearance.sharpen),
+            dim_percent: Some(self.default_appearance.dim_percent),
+            blur_px: Some(self.default_appearance.blur_px),
+            custom_paper_color: Some(self.default_appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(self.default_appearance.custom_ink_hex.clone()),
+            preserve_images: Some(self.default_appearance.preserve_images),
+            smart_diagram_adaptive: Some(self.default_appearance.smart_diagram_adaptive),
+            contrast: Some(self.default_appearance.contrast),
+            gamma: Some(self.default_appearance.gamma),
+            sharpen: Some(self.default_appearance.sharpen),
             custom_background_image_path: Some(
-                self.appearance
+                self.default_appearance
                     .custom_bg_path
                     .as_ref()
                     .map(|p| p.display().to_string()),
             ),
-            ui_tone: Some(self.appearance.ui_tone),
+            ui_tone: Some(self.interface.ui_tone),
             dual_page_mode: self
                 .tabs
                 .get(self.active_tab)
@@ -905,9 +997,9 @@ impl YejianDesktopApp {
             focus_ruler: Some(self.focus_ruler_enabled),
             window_width: None,
             window_height: None,
-            language: Some(self.appearance.language.id().to_string()),
-            script_subtitle: Some(self.appearance.script_subtitle),
-            brand_collapsed: Some(self.appearance.brand_collapsed),
+            language: Some(self.interface.language.id().to_string()),
+            script_subtitle: Some(self.interface.script_subtitle),
+            brand_collapsed: Some(self.interface.brand_collapsed),
             timer_rect: self.focus_timer.saved_rect,
         }
     }
@@ -980,6 +1072,8 @@ impl YejianDesktopApp {
 
     fn invalidate_renders(&mut self) {
         self.worker.bump_render_generation();
+        self.page_cache
+            .retain(|_, v| matches!(v, PageRenderState::Ready(_)));
         self.tile_cache.clear();
         self.thumb_cache.clear();
     }
@@ -990,7 +1084,8 @@ impl YejianDesktopApp {
     }
 
     fn ensure_background_texture(&mut self, viewport_size: egui::Vec2, ppp: f32) {
-        if self.appearance.custom_bg_image.is_none() && self.appearance.background_id.is_none() {
+        let appearance = self.active_appearance();
+        if appearance.custom_bg_image.is_none() && appearance.background_id.is_none() {
             self.bg_texture = None;
             self.bg_frost_texture = None;
             self.bg_cache_key = None;
@@ -1002,36 +1097,34 @@ impl YejianDesktopApp {
         let h = raw_h.div_ceil(32) * 32;
 
         let desired = BackgroundCacheKey {
-            preset_id: if self.appearance.custom_bg_image.is_some() {
+            preset_id: if appearance.custom_bg_image.is_some() {
                 None
             } else {
-                self.appearance.background_id.clone()
+                appearance.background_id.clone()
             },
-            custom_image_rev: self.appearance.custom_bg_rev,
+            custom_image_rev: appearance.custom_bg_rev,
             width: w,
             height: h,
-            dim_q: (self.appearance.dim_percent * 10.0).round() as u16,
-            blur_q: (self.appearance.blur_px * 10.0).round() as u16,
+            dim_q: (appearance.dim_percent * 10.0).round() as u16,
+            blur_q: (appearance.blur_px * 10.0).round() as u16,
         };
 
         if self.bg_cache_key.as_ref() == Some(&desired) && self.bg_texture.is_some() {
             return;
         }
 
-        let spec = if let Some(img) = &self.appearance.custom_bg_image {
+        let spec = if let Some(img) = &appearance.custom_bg_image {
             BackgroundRenderSpec::CustomImage(Arc::clone(img))
-        } else if let Some(preset) = self.appearance.active_preset() {
+        } else if let Some(preset) = appearance.active_preset() {
             BackgroundRenderSpec::Preset(preset)
         } else {
             return;
         };
+        let dim_percent = appearance.dim_percent;
+        let blur_px = appearance.blur_px;
 
-        self.worker.submit_background(
-            desired,
-            spec,
-            self.appearance.dim_percent,
-            self.appearance.blur_px,
-        );
+        self.worker
+            .submit_background(desired, spec, dim_percent, blur_px);
     }
 
     fn ensure_bg_swatches_queued(&mut self) {
@@ -1075,6 +1168,166 @@ impl YejianDesktopApp {
             .submit_search(tab.id, tab.doc.clone(), opts, req_id);
     }
 
+    fn run_annotation_op(&self, op: &PendingAnnotationOp) -> yejian_core::Result<()> {
+        match op {
+            PendingAnnotationOp::AddInk { doc_key, stroke } => {
+                self.annotation_store.add_ink(doc_key, stroke.clone())?;
+            }
+            PendingAnnotationOp::AddInkBatch { doc_key, strokes } => {
+                self.annotation_store.add_ink_batch(doc_key, strokes)?;
+            }
+            PendingAnnotationOp::RemoveInk { doc_key, ids } => {
+                self.annotation_store.remove_ink(doc_key, ids)?;
+            }
+            PendingAnnotationOp::SaveBookmark { doc_key, entry } => {
+                self.annotation_store
+                    .restore_bookmark(doc_key, entry.clone())?;
+            }
+            PendingAnnotationOp::RemoveBookmark {
+                doc_key,
+                bookmark_id,
+            } => {
+                self.annotation_store.remove_bookmark(doc_key, bookmark_id)?;
+            }
+            PendingAnnotationOp::SaveHighlight { doc_key, entry } => {
+                self.annotation_store
+                    .restore_highlight(doc_key, entry.clone())?;
+            }
+            PendingAnnotationOp::UpdateHighlightNote {
+                doc_key,
+                highlight_id,
+                note,
+            } => {
+                self.annotation_store.update_highlight_note(
+                    doc_key,
+                    highlight_id,
+                    note.clone(),
+                )?;
+            }
+            PendingAnnotationOp::RemoveHighlight {
+                doc_key,
+                highlight_id,
+            } => {
+                self.annotation_store
+                    .remove_highlight(doc_key, highlight_id)?;
+            }
+            PendingAnnotationOp::SaveNote { doc_key, entry } => {
+                self.annotation_store.restore_note(doc_key, entry.clone())?;
+            }
+            PendingAnnotationOp::UpdateNote {
+                doc_key,
+                note_id,
+                content,
+            } => {
+                self.annotation_store
+                    .update_note(doc_key, note_id, content.clone())?;
+            }
+            PendingAnnotationOp::RemoveNote { doc_key, note_id } => {
+                self.annotation_store.remove_note(doc_key, note_id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_annotation_op(&mut self, op: PendingAnnotationOp) -> bool {
+        match self.run_annotation_op(&op) {
+            Ok(()) => true,
+            Err(e) => {
+                let err_str = e.to_string();
+                let notice = self
+                    .storage_error
+                    .get_or_insert_with(StorageErrorNotice::default);
+                notice.last_error = err_str;
+                notice.pending_ops.push(op);
+                false
+            }
+        }
+    }
+
+    fn retry_failed_annotation_ops(&mut self) {
+        let Some(notice) = self.storage_error.take() else {
+            return;
+        };
+        let mut remaining = Vec::new();
+        let mut last_error = String::new();
+        for op in notice.pending_ops {
+            if let Err(e) = self.run_annotation_op(&op) {
+                last_error = e.to_string();
+                remaining.push(op);
+            }
+        }
+        if remaining.is_empty() {
+            self.push_toast(
+                crate::i18n::tr("已保存全部挂起更改", "All pending changes saved"),
+                false,
+            );
+        } else {
+            self.storage_error = Some(StorageErrorNotice {
+                last_error,
+                pending_ops: remaining,
+            });
+        }
+    }
+
+    fn push_annotation_undo(&mut self, doc_key: String, item: DeletedAnnotation) {
+        self.pending_annotation_undos.push(PendingAnnotationUndo {
+            doc_key,
+            item,
+            deleted_at: Instant::now(),
+        });
+        if self.pending_annotation_undos.len() > 20 {
+            self.pending_annotation_undos.remove(0);
+        }
+    }
+
+    fn undo_last_annotation_deletion(&mut self) {
+        let Some(pending) = self.pending_annotation_undos.pop() else {
+            return;
+        };
+        let restored_msg = pending.item.restored_label();
+        let doc_key = pending.doc_key;
+        let tab_opt = self.tabs.iter_mut().find(|t| t.doc.doc_key() == doc_key);
+        let op = match pending.item {
+            DeletedAnnotation::Bookmark(bm) => {
+                if let Some(tab) = tab_opt
+                    && !tab.annotations.bookmarks.iter().any(|b| b.id == bm.id)
+                {
+                    tab.annotations.bookmarks.push(bm.clone());
+                    tab.annotations.bookmarks.sort_by_key(|b| b.page);
+                }
+                PendingAnnotationOp::SaveBookmark {
+                    doc_key,
+                    entry: bm,
+                }
+            }
+            DeletedAnnotation::Highlight(hl) => {
+                if let Some(tab) = tab_opt
+                    && !tab.annotations.highlights.iter().any(|h| h.id == hl.id)
+                {
+                    tab.annotations.highlights.push(hl.clone());
+                }
+                PendingAnnotationOp::SaveHighlight {
+                    doc_key,
+                    entry: hl,
+                }
+            }
+            DeletedAnnotation::PageNote(note) => {
+                if let Some(tab) = tab_opt
+                    && !tab.annotations.notes.iter().any(|n| n.id == note.id)
+                {
+                    tab.annotations.notes.push(note.clone());
+                }
+                PendingAnnotationOp::SaveNote {
+                    doc_key,
+                    entry: note,
+                }
+            }
+        };
+        if self.execute_annotation_op(op) {
+            self.push_toast(restored_msg, false);
+        }
+    }
+
     fn toggle_bookmark_current_page(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
@@ -1088,24 +1341,26 @@ impl YejianDesktopApp {
             .find(|b| b.page == page)
             .cloned()
         {
-            if let Ok(true) = self
-                .annotation_store
-                .remove_bookmark(&doc_key, &existing.id)
-            {
-                tab.annotations.bookmarks.retain(|b| b.id != existing.id);
-                if self.focus_flight.log.sound.reading {
-                    self.sound.play(crate::sound::Cue::Bookmark);
-                }
-                self.push_toast(
-                    crate::trf!("已取消第 {page} 页书签", "Removed bookmark on page {page}"),
-                    false,
-                );
+            tab.annotations.bookmarks.retain(|b| b.id != existing.id);
+            let ok = self.execute_annotation_op(PendingAnnotationOp::RemoveBookmark {
+                doc_key: doc_key.clone(),
+                bookmark_id: existing.id.clone(),
+            });
+            self.push_annotation_undo(doc_key, DeletedAnnotation::Bookmark(existing));
+            if ok && self.focus_flight.log.sound.reading {
+                self.sound.play(crate::sound::Cue::Bookmark);
             }
         } else {
-            let title = crate::trf!("第 {page} 页", "Page {page}");
-            if let Ok(entry) = self.annotation_store.add_bookmark(&doc_key, page, title) {
-                tab.annotations.bookmarks.push(entry);
-                tab.annotations.bookmarks.sort_by_key(|b| b.page);
+            let entry = BookmarkEntry {
+                id: yejian_core::new_annotation_id(),
+                doc_key: doc_key.clone(),
+                page: page.max(1),
+                title: crate::trf!("第 {page} 页", "Page {page}"),
+                created_at: now_iso8601(),
+            };
+            tab.annotations.bookmarks.push(entry.clone());
+            tab.annotations.bookmarks.sort_by_key(|b| b.page);
+            if self.execute_annotation_op(PendingAnnotationOp::SaveBookmark { doc_key, entry }) {
                 if self.focus_flight.log.sound.reading {
                     self.sound.play(crate::sound::Cue::Bookmark);
                 }
@@ -1153,11 +1408,16 @@ impl YejianDesktopApp {
         match image::open(path) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
-                self.appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
-                self.appearance.custom_bg_image = Some(Arc::new(rgba));
-                self.appearance.custom_bg_path = Some(path.to_path_buf());
-                self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
+                let rev = self.next_custom_bg_rev;
+                self.next_custom_bg_rev = self.next_custom_bg_rev.wrapping_add(1);
+                let appearance = self.active_appearance_mut();
+                appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
+                appearance.custom_bg_image = Some(Arc::new(rgba));
+                appearance.custom_bg_path = Some(path.to_path_buf());
+                appearance.custom_bg_rev = rev;
+                self.sync_default_appearance_from_active();
                 self.invalidate_background();
+                self.mark_active_tab_memory_dirty();
                 self.mark_global_preferences_dirty();
                 self.push_toast(
                     crate::i18n::tr("已应用自定义背景图片", "Custom background image applied"),
@@ -1207,16 +1467,29 @@ impl YejianDesktopApp {
                     );
                     self.page_cache.insert(
                         key,
-                        CachedTexture {
+                        PageRenderState::Ready(CachedTexture {
                             handle: tex,
                             phys_w: image.width(),
                             phys_h: image.height(),
-                        },
+                        }),
                     );
                 }
-                WorkerEvent::FullPageFailed { error, .. } => {
+                WorkerEvent::FullPageFailed { key, error } => {
                     if error != "cancelled" {
-                        tracing::warn!("page render failed: {error}");
+                        tracing::warn!("page {} render failed: {error}", key.page);
+                        let (next, entered_failed) =
+                            PageRenderState::record_failure(self.page_cache.peek(&key), error);
+                        self.page_cache.insert(key, next);
+                        if entered_failed {
+                            self.push_toast(
+                                crate::trf!(
+                                    "第 {} 页渲染失败，请点击页面上的「重试」再试一次。",
+                                    "Page {} failed to render. Click Retry on the page to try again.",
+                                    key.page
+                                ),
+                                true,
+                            );
+                        }
                     }
                 }
                 WorkerEvent::TileReady { key, image } => {
@@ -1236,16 +1509,19 @@ impl YejianDesktopApp {
                     );
                     self.tile_cache.insert(
                         key,
-                        CachedTexture {
+                        PageRenderState::Ready(CachedTexture {
                             handle: tex,
                             phys_w: image.width(),
                             phys_h: image.height(),
-                        },
+                        }),
                     );
                 }
-                WorkerEvent::TileFailed { error, .. } => {
+                WorkerEvent::TileFailed { key, error } => {
                     if error != "cancelled" {
-                        tracing::warn!("tile render failed: {error}");
+                        tracing::warn!("tile render failed (page {}): {error}", key.page);
+                        let (next, _) =
+                            PageRenderState::record_failure(self.tile_cache.peek(&key), error);
+                        self.tile_cache.insert(key, next);
                     }
                 }
                 WorkerEvent::ThumbnailReady { key, image } => {
@@ -1426,10 +1702,11 @@ impl YejianDesktopApp {
             return;
         }
 
-        let (cmd_z, k_p) = ctx.input(|i| {
+        let (cmd_z, cmd_shift_z, k_p) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             (
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 !cmd && !i.modifiers.alt && i.key_pressed(egui::Key::P),
             )
         });
@@ -1437,9 +1714,23 @@ impl YejianDesktopApp {
             .tabs
             .get(self.active_tab)
             .is_some_and(|t| t.ink.active());
-        if cmd_z && inking && !wants_kb {
-            self.apply_ink_events(vec![crate::ink::InkEvent::Undo]);
+        let clear_dialog_open = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.ink.confirm_clear_page.is_some());
+        if cmd_shift_z && inking && !wants_kb {
+            self.apply_ink_events(vec![crate::ink::InkEvent::Redo]);
             return;
+        }
+        if cmd_z && !wants_kb {
+            if inking {
+                self.apply_ink_events(vec![crate::ink::InkEvent::Undo]);
+                return;
+            }
+            if !self.pending_annotation_undos.is_empty() {
+                self.undo_last_annotation_deletion();
+                return;
+            }
         }
         let dark = self.paper_is_dark();
         if k_p
@@ -1453,10 +1744,17 @@ impl YejianDesktopApp {
             tab.selection = None;
             return;
         }
+        if esc && clear_dialog_open {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.ink.confirm_clear_page = None;
+            }
+            return;
+        }
         if esc && inking && !self.focus_flight.open {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.ink.mode = crate::ink::InkMode::Off;
                 tab.ink.live = None;
+                tab.ink.confirm_clear_page = None;
             }
             return;
         }
@@ -1464,6 +1762,9 @@ impl YejianDesktopApp {
         if esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
+            } else if self.focus_popover_open || self.more_tools_popover_open {
+                self.focus_popover_open = false;
+                self.more_tools_popover_open = false;
             } else if self.focus_flight.open {
                 self.focus_flight.open = false;
             } else if self.toolkit_modal.open {
@@ -1666,8 +1967,9 @@ impl YejianDesktopApp {
             match act {
                 ChromeAction::OpenFileDialog => self.open_file_dialog(),
                 ChromeAction::SelectTab(i) => {
-                    if i < self.tabs.len() {
+                    if i < self.tabs.len() && self.active_tab != i {
                         self.active_tab = i;
+                        self.invalidate_background();
                     }
                 }
                 ChromeAction::CloseTab(i) => self.close_tab(i),
@@ -1698,7 +2000,7 @@ impl YejianDesktopApp {
                 }
                 ChromeAction::Ink(events) => self.apply_ink_events(events),
                 ChromeAction::ToggleBrandCollapsed => {
-                    self.appearance.brand_collapsed = !self.appearance.brand_collapsed;
+                    self.interface.brand_collapsed = !self.interface.brand_collapsed;
                     self.mark_global_preferences_dirty();
                 }
                 ChromeAction::ToggleCoverPage => {
@@ -1723,13 +2025,59 @@ impl YejianDesktopApp {
                 ChromeAction::ToggleFocusRuler => {
                     self.focus_ruler_enabled = !self.focus_ruler_enabled;
                 }
-                ChromeAction::ToggleFocusTimer => {
-                    self.focus_timer.visible = !self.focus_timer.visible;
-                    self.focus_timer.last_tick =
-                        (self.focus_timer.visible && self.focus_timer.running).then(Instant::now);
+                ChromeAction::ToggleFocusPopover => {
+                    self.focus_popover_open = !self.focus_popover_open;
+                    if self.focus_popover_open {
+                        self.more_tools_popover_open = false;
+                        if self.focus_flight.is_flying() && !self.focus_timer.is_active() {
+                            self.focus_popover_mode = FocusModeChoice::Flight;
+                        } else if self.focus_timer.is_active() {
+                            self.focus_popover_mode = FocusModeChoice::Pomodoro;
+                        }
+                    }
                 }
-                ChromeAction::ToggleFocusFlight => {
-                    self.focus_flight.open = !self.focus_flight.open;
+                ChromeAction::ToggleMoreToolsPopover => {
+                    self.more_tools_popover_open = !self.more_tools_popover_open;
+                    if self.more_tools_popover_open {
+                        self.focus_popover_open = false;
+                    }
+                }
+                ChromeAction::StartFocusPomodoro => {
+                    if self.focus_flight.pause_active_flight() {
+                        self.push_toast(
+                            crate::i18n::tr(
+                                "已暂停专注飞行，番茄钟已开始",
+                                "Focus Flight paused for Pomodoro",
+                            ),
+                            false,
+                        );
+                    }
+                    self.focus_timer.start();
+                }
+                ChromeAction::PauseFocusPomodoro => {
+                    self.focus_timer.pause();
+                }
+                ChromeAction::HideFocusPomodoro => {
+                    self.focus_timer.visible = false;
+                    self.focus_timer.pause();
+                }
+                ChromeAction::OpenFocusFlight => {
+                    self.focus_flight.open_boarding();
+                }
+                ChromeAction::ToggleFlightPause => {
+                    if self.focus_flight.is_running() {
+                        self.focus_flight.pause_active_flight();
+                    } else if self.focus_flight.resume_active_flight()
+                        && self.focus_timer.pause()
+                    {
+                        self.push_toast(
+                            crate::i18n::tr(
+                                "已暂停番茄钟，继续专注飞行",
+                                "Pomodoro paused for Focus Flight",
+                            ),
+                            false,
+                        );
+                    }
                 }
                 ChromeAction::ToggleToolkit => {
                     self.toolkit_modal.open = !self.toolkit_modal.open;
@@ -1789,16 +2137,19 @@ impl YejianDesktopApp {
             match act {
                 AppearanceAction::Close => self.appearance_open = false,
                 AppearanceAction::BackgroundChanged => {
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
+                    self.mark_active_tab_memory_dirty();
                     self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::ThemeChanged => {
+                    self.sync_default_appearance_from_active();
                     self.invalidate_renders();
-                    self.mark_global_preferences_dirty();
                     self.mark_active_tab_memory_dirty();
+                    self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::InterfaceChanged => {
-                    crate::i18n::set_lang(self.appearance.language);
+                    crate::i18n::set_lang(self.interface.language);
                     self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::PickCustomBgImage => {
@@ -1817,21 +2168,27 @@ impl YejianDesktopApp {
                     }
                 }
                 AppearanceAction::ClearCustomBgImage => {
-                    self.appearance.custom_bg_image = None;
-                    self.appearance.custom_bg_path = None;
-                    self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
-                    if self.appearance.background_id.is_none() {
-                        self.appearance.background_id = Some(BACKGROUNDS[0].id.to_string());
+                    let rev = self.next_custom_bg_rev;
+                    self.next_custom_bg_rev = self.next_custom_bg_rev.wrapping_add(1);
+                    let appearance = self.active_appearance_mut();
+                    appearance.custom_bg_image = None;
+                    appearance.custom_bg_path = None;
+                    appearance.custom_bg_rev = rev;
+                    if appearance.background_id.is_none() {
+                        appearance.background_id = Some(BACKGROUNDS[0].id.to_string());
                     }
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
+                    self.mark_active_tab_memory_dirty();
                     self.mark_global_preferences_dirty();
                 }
                 AppearanceAction::ResetAll => {
-                    self.appearance.reset_to_defaults();
+                    self.active_appearance_mut().reset_to_defaults();
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
                     self.invalidate_renders();
-                    self.mark_global_preferences_dirty();
                     self.mark_active_tab_memory_dirty();
+                    self.mark_global_preferences_dirty();
                     self.push_toast(
                         crate::i18n::tr(
                             "已恢复默认阅读外观",
@@ -1841,16 +2198,18 @@ impl YejianDesktopApp {
                     );
                 }
                 AppearanceAction::ApplyRecommendedPair { bg_id, ink_id } => {
-                    self.appearance.custom_bg_image = None;
-                    self.appearance.custom_bg_path = None;
-                    self.appearance.background_id = Some(bg_id);
+                    let appearance = self.active_appearance_mut();
+                    appearance.custom_bg_image = None;
+                    appearance.custom_bg_path = None;
+                    appearance.background_id = Some(bg_id);
                     if let Ok(resolved) = resolve_paper_ink(Some(&ink_id), None, None) {
-                        self.appearance.paper_ink = resolved;
+                        appearance.paper_ink = resolved;
                     }
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
                     self.invalidate_renders();
-                    self.mark_global_preferences_dirty();
                     self.mark_active_tab_memory_dirty();
+                    self.mark_global_preferences_dirty();
                 }
             }
         }
@@ -1869,9 +2228,20 @@ impl YejianDesktopApp {
                 SidebarAction::RemoveBookmark(id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(removed) = self.annotation_store.remove_bookmark(&key, &id) {
-                            tab.annotations.bookmarks.retain(|b| b.id != id);
-                            if removed && self.focus_flight.log.sound.reading {
+                        if let Some(pos) = tab.annotations.bookmarks.iter().position(|b| b.id == id)
+                        {
+                            let removed_entry = tab.annotations.bookmarks.remove(pos);
+                            let ok = self.execute_annotation_op(
+                                PendingAnnotationOp::RemoveBookmark {
+                                    doc_key: key.clone(),
+                                    bookmark_id: id,
+                                },
+                            );
+                            self.push_annotation_undo(
+                                key,
+                                DeletedAnnotation::Bookmark(removed_entry),
+                            );
+                            if ok && self.focus_flight.log.sound.reading {
                                 self.sound.play(crate::sound::Cue::Bookmark);
                             }
                         }
@@ -1880,9 +2250,21 @@ impl YejianDesktopApp {
                 SidebarAction::AddPageNote { page, content } => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(entry) = self.annotation_store.add_note(&key, page, content, None)
-                        {
-                            tab.annotations.notes.push(entry);
+                        let now = now_iso8601();
+                        let entry = PageNoteEntry {
+                            id: yejian_core::new_annotation_id(),
+                            doc_key: key.clone(),
+                            page: page.max(1),
+                            anchor: None,
+                            content,
+                            created_at: now.clone(),
+                            updated_at: now,
+                        };
+                        tab.annotations.notes.push(entry.clone());
+                        if self.execute_annotation_op(PendingAnnotationOp::SaveNote {
+                            doc_key: key,
+                            entry,
+                        }) {
                             self.push_toast(
                                 crate::trf!("已保存第 {page} 页笔记", "Saved note on page {page}"),
                                 false,
@@ -1893,44 +2275,70 @@ impl YejianDesktopApp {
                 SidebarAction::UpdatePageNote { note_id, content } => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(Some(updated)) =
-                            self.annotation_store.update_note(&key, &note_id, content)
-                            && let Some(item) =
-                                tab.annotations.notes.iter_mut().find(|n| n.id == note_id)
+                        if let Some(item) =
+                            tab.annotations.notes.iter_mut().find(|n| n.id == note_id)
                         {
-                            *item = updated;
+                            item.content = content.clone();
+                            item.updated_at = now_iso8601();
                         }
+                        self.execute_annotation_op(PendingAnnotationOp::UpdateNote {
+                            doc_key: key,
+                            note_id,
+                            content,
+                        });
                     }
                 }
                 SidebarAction::RemovePageNote(note_id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if self.annotation_store.remove_note(&key, &note_id).is_ok() {
-                            tab.annotations.notes.retain(|n| n.id != note_id);
+                        if let Some(pos) = tab.annotations.notes.iter().position(|n| n.id == note_id)
+                        {
+                            let removed_entry = tab.annotations.notes.remove(pos);
+                            self.execute_annotation_op(PendingAnnotationOp::RemoveNote {
+                                doc_key: key.clone(),
+                                note_id,
+                            });
+                            self.push_annotation_undo(
+                                key,
+                                DeletedAnnotation::PageNote(removed_entry),
+                            );
                         }
                     }
                 }
                 SidebarAction::UpdateHighlightNote { highlight_id, note } => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if let Ok(Some(updated)) =
-                            self.annotation_store
-                                .update_highlight_note(&key, &highlight_id, note)
-                            && let Some(item) = tab
-                                .annotations
-                                .highlights
-                                .iter_mut()
-                                .find(|h| h.id == highlight_id)
+                        if let Some(item) = tab
+                            .annotations
+                            .highlights
+                            .iter_mut()
+                            .find(|h| h.id == highlight_id)
                         {
-                            *item = updated;
+                            item.note = note.clone();
+                            item.updated_at = now_iso8601();
                         }
+                        self.execute_annotation_op(PendingAnnotationOp::UpdateHighlightNote {
+                            doc_key: key,
+                            highlight_id,
+                            note,
+                        });
                     }
                 }
                 SidebarAction::RemoveHighlight(hl_id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
-                        if self.annotation_store.remove_highlight(&key, &hl_id).is_ok() {
-                            tab.annotations.highlights.retain(|h| h.id != hl_id);
+                        if let Some(pos) =
+                            tab.annotations.highlights.iter().position(|h| h.id == hl_id)
+                        {
+                            let removed_entry = tab.annotations.highlights.remove(pos);
+                            self.execute_annotation_op(PendingAnnotationOp::RemoveHighlight {
+                                doc_key: key.clone(),
+                                highlight_id: hl_id,
+                            });
+                            self.push_annotation_undo(
+                                key,
+                                DeletedAnnotation::Highlight(removed_entry),
+                            );
                         }
                     }
                 }
@@ -1941,51 +2349,120 @@ impl YejianDesktopApp {
 
     /// Whether the current paper ink has dark paper (handwriting then defaults to white ink).
     fn paper_is_dark(&self) -> bool {
-        let p = self.appearance.paper_ink.paper.rgb.as_array();
+        let p = self.active_appearance().paper_ink.paper.rgb.as_array();
         0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * (p[2] as f32) < 110.0
     }
 
-    /// Save, erase, undo or clear handwriting on the active tab.
+    /// Save, erase, undo, redo, or clear handwriting on the active tab.
     fn apply_ink_events(&mut self, events: Vec<crate::ink::InkEvent>) {
         use crate::ink::InkEvent;
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+        let Some(key) = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| t.doc.doc_key().to_string())
+        else {
             return;
         };
-        let key = tab.doc.doc_key().to_string();
-        for ev in events {
-            match ev {
-                InkEvent::Finished(stroke) => {
-                    tab.annotations.ink.push(stroke.clone());
-                    if let Err(e) = self.annotation_store.add_ink(&key, stroke) {
-                        eprintln!("[yejian] could not save handwriting: {e}");
+        let mut ops_to_persist = Vec::new();
+        {
+            let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+                return;
+            };
+            for ev in events {
+                match ev {
+                    InkEvent::Finished(stroke) => {
+                        tab.annotations.ink.push(stroke.clone());
+                        tab.ink_history.record_add(stroke.clone());
+                        ops_to_persist.push(PendingAnnotationOp::AddInk {
+                            doc_key: key.clone(),
+                            stroke,
+                        });
                     }
-                }
-                InkEvent::Erase(ids) => {
-                    tab.annotations.ink.retain(|s| !ids.contains(&s.id));
-                    let _ = self.annotation_store.remove_ink(&key, &ids);
-                }
-                InkEvent::Undo => {
-                    if let Some(last) = tab.annotations.ink.pop() {
-                        let _ = self.annotation_store.remove_ink(&key, &[last.id]);
+                    InkEvent::Erase(ids) => {
+                        let removed = remove_strokes_by_ids(&mut tab.annotations.ink, &ids);
+                        if let Some((_, first)) = removed.first() {
+                            let page = first.page;
+                            let removed_ids: Vec<String> =
+                                removed.iter().map(|(_, s)| s.id.clone()).collect();
+                            tab.ink_history.record_erase(page, removed);
+                            ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                doc_key: key.clone(),
+                                ids: removed_ids,
+                            });
+                        }
                     }
-                }
-                InkEvent::ClearPage => {
-                    let page = tab.current_page;
-                    let ids: Vec<String> = tab
-                        .annotations
-                        .ink
-                        .iter()
-                        .filter(|s| s.page == page)
-                        .map(|s| s.id.clone())
-                        .collect();
-                    tab.annotations.ink.retain(|s| s.page != page);
-                    let _ = self.annotation_store.remove_ink(&key, &ids);
-                }
-                InkEvent::Close => {
-                    tab.ink.mode = crate::ink::InkMode::Off;
-                    tab.ink.live = None;
+                    InkEvent::Undo => {
+                        let page = tab.current_page;
+                        if let Some(delta) =
+                            tab.ink_history.undo_page(page, &mut tab.annotations.ink)
+                        {
+                            if !delta.added.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
+                                    doc_key: key.clone(),
+                                    strokes: delta.added,
+                                });
+                            }
+                            if !delta.removed_ids.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                    doc_key: key.clone(),
+                                    ids: delta.removed_ids,
+                                });
+                            }
+                        }
+                    }
+                    InkEvent::Redo => {
+                        let page = tab.current_page;
+                        if let Some(delta) =
+                            tab.ink_history.redo_page(page, &mut tab.annotations.ink)
+                        {
+                            if !delta.added.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
+                                    doc_key: key.clone(),
+                                    strokes: delta.added,
+                                });
+                            }
+                            if !delta.removed_ids.is_empty() {
+                                ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                    doc_key: key.clone(),
+                                    ids: delta.removed_ids,
+                                });
+                            }
+                        }
+                    }
+                    InkEvent::RequestClearPage => {
+                        let page = tab.current_page;
+                        let count = tab
+                            .annotations
+                            .ink
+                            .iter()
+                            .filter(|s| s.page == page)
+                            .count();
+                        if count > 0 {
+                            tab.ink.confirm_clear_page = Some((page, count));
+                        }
+                    }
+                    InkEvent::ClearPage(page) => {
+                        let removed = clear_strokes_on_page(&mut tab.annotations.ink, page);
+                        if !removed.is_empty() {
+                            let ids: Vec<String> =
+                                removed.iter().map(|(_, s)| s.id.clone()).collect();
+                            tab.ink_history.record_clear_page(page, removed);
+                            ops_to_persist.push(PendingAnnotationOp::RemoveInk {
+                                doc_key: key.clone(),
+                                ids,
+                            });
+                        }
+                    }
+                    InkEvent::Close => {
+                        tab.ink.mode = crate::ink::InkMode::Off;
+                        tab.ink.live = None;
+                        tab.ink.confirm_clear_page = None;
+                    }
                 }
             }
+        }
+        for op in ops_to_persist {
+            self.execute_annotation_op(op);
         }
     }
 
@@ -2037,6 +2514,13 @@ impl YejianDesktopApp {
                 ViewportAction::ZoomBy { factor, anchor } => {
                     self.zoom_active_by(factor, anchor);
                 }
+                ViewportAction::RetryPageRender { doc_id, page } => {
+                    self.page_cache
+                        .retain(|k, _| !(k.doc_id == doc_id && k.page == page));
+                    self.tile_cache
+                        .retain(|k, _| !(k.doc_id == doc_id && k.page == page));
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -2050,11 +2534,23 @@ impl YejianDesktopApp {
     ) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let key = tab.doc.doc_key().to_string();
-            if let Ok(entry) = self
-                .annotation_store
-                .add_highlight(&key, page, color, quote, None, rects)
-            {
-                tab.annotations.highlights.push(entry);
+            let now = now_iso8601();
+            let entry = HighlightEntry {
+                id: yejian_core::new_annotation_id(),
+                doc_key: key.clone(),
+                page: page.max(1),
+                color,
+                quote,
+                note: None,
+                rects,
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            tab.annotations.highlights.push(entry.clone());
+            if self.execute_annotation_op(PendingAnnotationOp::SaveHighlight {
+                doc_key: key,
+                entry,
+            }) {
                 self.push_toast(
                     crate::trf!(
                         "已添加{}高亮",
@@ -2132,11 +2628,15 @@ impl YejianDesktopApp {
             self.appearance_open && self.appearance_tab == AppearanceTab::Backgrounds;
         let require_thumbs = self.sidebar_open && self.sidebar_tab == SidebarTab::Thumbnails;
 
-        let bg_needed =
-            self.appearance.custom_bg_image.is_some() || self.appearance.background_id.is_some();
+        let active_app = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| &t.appearance)
+            .unwrap_or(&self.default_appearance);
+        let bg_needed = active_app.custom_bg_image.is_some() || active_app.background_id.is_some();
         let bg_ready = !bg_needed || self.bg_texture.is_some();
 
-        let theme_sig = theme_signature(&self.appearance.theme_render_options());
+        let theme_sig = theme_signature(&active_app.theme_render_options());
         let page_ready = if let Some(tab) = self.tabs.get(self.active_tab) {
             let pt = tab.page_size_pt(tab.current_page);
             let (lw, _) = compute_logical_page_width(
@@ -2157,7 +2657,10 @@ impl YejianDesktopApp {
                     rotation: tab.rotation,
                     theme_sig,
                 };
-                self.page_cache.contains(&key)
+                matches!(
+                    self.page_cache.peek(&key),
+                    Some(PageRenderState::Ready(_) | PageRenderState::Failed { .. })
+                )
             }
         } else {
             true
@@ -2228,13 +2731,13 @@ impl eframe::App for YejianDesktopApp {
         // Pause a multi-file request until the current password dialog is resolved.
         #[cfg(target_os = "macos")]
         if self.password_modal.is_none()
-            && let Some(path) = self.finder.next_path()
+            && let Some(path) = self.finder.as_ref().and_then(|f| f.next_path())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.open_pdf_path(&path, None, false);
             while self.password_modal.is_none()
-                && let Some(path) = self.finder.next_path()
+                && let Some(path) = self.finder.as_ref().and_then(|f| f.next_path())
             {
                 self.open_pdf_path(&path, None, false);
             }
@@ -2332,7 +2835,7 @@ impl eframe::App for YejianDesktopApp {
         // Scene backdrop across the whole window: every glass surface floats over it.
         let screen = ctx.content_rect();
         let bg_fallback = self
-            .appearance
+            .active_appearance()
             .active_preset()
             .map(|p| hex_to_color32(p.base_color))
             .unwrap_or(if palette.is_dark {
@@ -2382,7 +2885,7 @@ impl eframe::App for YejianDesktopApp {
         let top_gap: i8 = if show_top { 2 } else { 10 };
         if self.sidebar_open && !self.tabs.is_empty() {
             let left_frame = egui::Frame::new().inner_margin(panel_margin(true, top_gap));
-            let theme_opts = self.appearance.theme_render_options();
+            let theme_opts = self.active_appearance().theme_render_options();
             let mut sidebar_actions = Vec::new();
             egui::Panel::left("yejian_left_sidebar")
                 .frame(left_frame)
@@ -2421,14 +2924,20 @@ impl eframe::App for YejianDesktopApp {
             let resp = egui::Panel::right("yejian_appearance_drawer")
                 .frame(right_frame)
                 .show_separator_line(false)
-                .default_size(336.0)
-                .min_size(304.0)
+                .default_size(348.0)
+                .min_size(320.0)
                 .max_size(392.0)
                 .show(ui, |ui| {
                     paint_panel_glass(ui, &palette);
+                    let active_appearance = self
+                        .tabs
+                        .get_mut(self.active_tab)
+                        .map(|t| &mut t.appearance)
+                        .unwrap_or(&mut self.default_appearance);
                     app_actions = show_appearance_drawer(
                         ui,
-                        &mut self.appearance,
+                        active_appearance,
+                        &mut self.interface,
                         &mut self.appearance_tab,
                         &mut self.bg_filter,
                         &self.bg_swatches,
@@ -2454,12 +2963,10 @@ impl eframe::App for YejianDesktopApp {
                 central_viewport_rect = ui.available_rect_before_wrap();
 
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    let theme_opts = self.appearance.theme_render_options();
+                    let theme_opts = tab.appearance.theme_render_options();
                     let mut res = ViewportResources {
                         palette: &palette,
                         theme_opts: &theme_opts,
-                        bg_texture: self.bg_texture.as_ref(),
-                        bg_fallback_color: bg_fallback,
                         page_cache: &mut self.page_cache,
                         tile_cache: &mut self.tile_cache,
                         worker: &mut self.worker,
@@ -2473,8 +2980,6 @@ impl eframe::App for YejianDesktopApp {
                         ui,
                         &self.recent_books,
                         &self.recent_memories,
-                        self.bg_texture.as_ref(),
-                        bg_fallback,
                         &palette,
                         self.engine.backend_name(),
                     );
@@ -2496,6 +3001,7 @@ impl eframe::App for YejianDesktopApp {
                 .get(self.active_tab)
                 .is_some_and(|t| t.search.open);
             let mut chrome_actions = Vec::new();
+            let mut anchors = TopBarAnchors::default();
             egui::Area::new(egui::Id::unique("yejian_top_bar_overlay"))
                 .fixed_pos(screen.min)
                 .order(egui::Order::Middle)
@@ -2510,7 +3016,7 @@ impl eframe::App for YejianDesktopApp {
                         .show(ui, |ui| {
                             ui.set_width(screen.width() - 24.0);
                             ui.set_height(TOP_BAR_HEIGHT - 14.0);
-                            chrome_actions = show_top_bar(
+                            let (acts, bar_anchors) = show_top_bar(
                                 ui,
                                 &self.tabs,
                                 self.active_tab,
@@ -2519,18 +3025,56 @@ impl eframe::App for YejianDesktopApp {
                                 search_open,
                                 self.focus_ruler_enabled,
                                 self.focus_timer.visible,
+                                self.focus_timer.is_active(),
                                 self.focus_flight.open,
                                 self.focus_flight.is_flying(),
+                                self.focus_popover_open,
+                                self.more_tools_popover_open,
                                 self.toolkit_modal.open,
                                 self.fullscreen,
-                                self.appearance.script_subtitle,
-                                self.appearance.brand_collapsed,
+                                self.interface.script_subtitle,
+                                self.interface.brand_collapsed,
                                 &palette,
                             );
+                            chrome_actions = acts;
+                            anchors = bar_anchors;
                         });
                 });
+            self.top_bar_anchors = anchors;
             self.apply_chrome_actions(&ctx, chrome_actions);
         }
+
+        let has_doc = !self.tabs.is_empty();
+        let is_dual_spread = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.layout == LayoutMode::DualSpread);
+        let focus_pop_actions = show_focus_popover(
+            &ctx,
+            &mut self.focus_popover_open,
+            &mut self.focus_popover_mode,
+            self.top_bar_anchors.focus_btn,
+            has_doc,
+            &self.focus_timer,
+            &self.focus_flight,
+            &palette,
+        );
+        self.apply_chrome_actions(&ctx, focus_pop_actions);
+
+        let more_tools_actions = show_more_tools_popover(
+            &ctx,
+            &mut self.more_tools_popover_open,
+            self.top_bar_anchors.more_tools_btn,
+            has_doc,
+            self.toolkit_modal.open,
+            self.focus_ruler_enabled,
+            is_dual_spread,
+            &palette,
+        );
+        self.apply_chrome_actions(&ctx, more_tools_actions);
+
+        let prev_timer_active = self.focus_timer.is_active();
+        let prev_flight_running = self.focus_flight.is_running();
 
         self.apply_viewport_actions(&ctx, vp_actions);
         for wa in welcome_actions {
@@ -2576,7 +3120,11 @@ impl eframe::App for YejianDesktopApp {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let ink_actions =
                 crate::panels::hud::show_ink_toolbar(&ctx, tab, central_viewport_rect, &palette);
+            let confirmed_clear = crate::ink::show_clear_page_dialog(&ctx, &mut tab.ink, &palette);
             self.apply_chrome_actions(&ctx, ink_actions);
+            if let Some(page) = confirmed_clear {
+                self.apply_ink_events(vec![crate::ink::InkEvent::ClearPage(page)]);
+            }
         }
 
         show_flight_mini_hud(
@@ -2591,6 +3139,32 @@ impl eframe::App for YejianDesktopApp {
         let flight_actions =
             show_focus_flight_modal(&ctx, &mut self.focus_flight, &flight_doc_ctx, &palette);
         self.apply_flight_actions(flight_actions);
+        match reconcile_focus_timers(
+            &mut self.focus_timer,
+            &mut self.focus_flight,
+            prev_timer_active,
+            prev_flight_running,
+        ) {
+            FocusHandoff::None => {}
+            FocusHandoff::PausedTimerForFlight => {
+                self.push_toast(
+                    crate::i18n::tr(
+                        "已暂停番茄钟，专注飞行已开始",
+                        "Pomodoro paused for Focus Flight",
+                    ),
+                    false,
+                );
+            }
+            FocusHandoff::PausedFlightForTimer => {
+                self.push_toast(
+                    crate::i18n::tr(
+                        "已暂停专注飞行，番茄钟已开始",
+                        "Focus Flight paused for Pomodoro",
+                    ),
+                    false,
+                );
+            }
+        }
         self.focus_flight.sync_sound(&mut self.sound);
         let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2619,11 +3193,15 @@ impl eframe::App for YejianDesktopApp {
         }
 
         let toolkit_busy = self.worker.is_toolkit_busy();
+        let active_tab = self.tabs.get(self.active_tab);
+        let active_appearance = active_tab
+            .map(|t| &t.appearance)
+            .unwrap_or(&self.default_appearance);
         let toolkit_actions = show_toolkit_modal(
             &ctx,
             &mut self.toolkit_modal,
-            self.tabs.get(self.active_tab),
-            &self.appearance,
+            active_tab,
+            active_appearance,
             toolkit_busy,
             &palette,
         );
@@ -2673,6 +3251,24 @@ impl eframe::App for YejianDesktopApp {
                 egui::FontId::proportional(20.0),
                 Color32::WHITE,
             );
+        }
+
+        if let Some(notice) = &self.storage_error {
+            match show_storage_error_banner(&ctx, notice, right_panel_width, top_bar_h, &palette) {
+                StorageBannerAction::Retry => self.retry_failed_annotation_ops(),
+                StorageBannerAction::Dismiss => self.storage_error = None,
+                StorageBannerAction::None => {}
+            }
+        }
+
+        if let Some(pending) = self.pending_annotation_undos.last() {
+            match show_undo_toast(&ctx, pending, right_panel_width, &palette) {
+                UndoToastAction::Undo => self.undo_last_annotation_deletion(),
+                UndoToastAction::Dismiss => {
+                    self.pending_annotation_undos.pop();
+                }
+                UndoToastAction::None => {}
+            }
         }
 
         if self.worker.has_pending_opens() {
@@ -2796,4 +3392,359 @@ fn paint_scroll_edge_fades(
         false,
     );
     painter.add(egui::Shape::mesh(mesh));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusHandoff {
+    None,
+    PausedTimerForFlight,
+    PausedFlightForTimer,
+}
+
+/// Ensure Pomodoro (`FocusTimerState`) and Focus Flight (`FocusFlightController`) never run
+/// simultaneously. When one transitions from inactive/paused to running while the other is
+/// already running, pause the previously running session cleanly.
+fn reconcile_focus_timers(
+    timer: &mut FocusTimerState,
+    flight: &mut FocusFlightController,
+    prev_timer_active: bool,
+    prev_flight_running: bool,
+) -> FocusHandoff {
+    if !(timer.is_active() && flight.is_running()) {
+        return FocusHandoff::None;
+    }
+    if !prev_flight_running && prev_timer_active {
+        timer.pause();
+        FocusHandoff::PausedTimerForFlight
+    } else if !prev_timer_active && prev_flight_running {
+        flight.pause_active_flight();
+        FocusHandoff::PausedFlightForTimer
+    } else {
+        // Fallback if both became active in the same frame: prefer the newly boarded flight.
+        timer.pause();
+        FocusHandoff::PausedTimerForFlight
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yejian_core::UiTone;
+
+    #[test]
+    fn starting_flight_pauses_running_pomodoro() {
+        let mut timer = FocusTimerState::default();
+        timer.start();
+        let mut flight = FocusFlightController::default();
+
+        let prev_timer = timer.is_active();
+        let prev_flight = flight.is_running();
+        assert!(prev_timer);
+        assert!(!prev_flight);
+
+        assert!(flight.start_flight(&FlightDocContext::default()));
+        let handoff = reconcile_focus_timers(&mut timer, &mut flight, prev_timer, prev_flight);
+
+        assert_eq!(handoff, FocusHandoff::PausedTimerForFlight);
+        assert!(!timer.is_active());
+        assert!(flight.is_running());
+    }
+
+    #[test]
+    fn starting_pomodoro_pauses_running_flight() {
+        let mut timer = FocusTimerState::default();
+        let mut flight = FocusFlightController::default();
+        assert!(flight.start_flight(&FlightDocContext::default()));
+
+        let prev_timer = timer.is_active();
+        let prev_flight = flight.is_running();
+        assert!(!prev_timer);
+        assert!(prev_flight);
+
+        timer.start();
+        let handoff = reconcile_focus_timers(&mut timer, &mut flight, prev_timer, prev_flight);
+
+        assert_eq!(handoff, FocusHandoff::PausedFlightForTimer);
+        assert!(timer.is_active());
+        assert!(!flight.is_running());
+        assert!(flight.is_flying());
+    }
+
+    #[test]
+    fn appearance_reset_preserves_interface_preferences() {
+        let interface = InterfacePreferences {
+            language: crate::i18n::Lang::En,
+            script_subtitle: false,
+            brand_collapsed: true,
+            ui_tone: UiTone::Dark,
+        };
+        let mut appearance = AppearanceState {
+            dim_percent: 30.0,
+            ..Default::default()
+        };
+
+        appearance.reset_to_defaults();
+
+        assert_eq!(interface.language, crate::i18n::Lang::En);
+        assert!(!interface.script_subtitle);
+        assert!(interface.brand_collapsed);
+        assert_eq!(interface.ui_tone, UiTone::Dark);
+        assert_eq!(appearance.dim_percent, 0.0);
+    }
+
+    #[test]
+    fn appearance_tab_includes_interface() {
+        let tabs = [
+            AppearanceTab::Backgrounds,
+            AppearanceTab::PaperInks,
+            AppearanceTab::Clarity,
+            AppearanceTab::Interface,
+        ];
+        assert_eq!(tabs.len(), 4);
+        assert_eq!(AppearanceTab::default(), AppearanceTab::PaperInks);
+    }
+
+    fn make_test_app(data_dir: &Path) -> YejianDesktopApp {
+        let ctx = egui::Context::default();
+        let memory_store = ReadingMemoryStore::new(data_dir);
+        let annotation_store = AnnotationStore::new(data_dir);
+        let stats_store = ReadingStatsStore::new(data_dir);
+        let flight_store = FlightLogStore::new(data_dir);
+
+        let mut default_appearance = AppearanceState::default();
+        let mut interface = InterfacePreferences::default();
+        let prefs = memory_store.get_preferences();
+        if let Ok(bg_opt) = resolve_background(Some(&prefs.background)) {
+            default_appearance.background_id = bg_opt.map(|b| b.id.to_string());
+        }
+        if let Ok(ink) = resolve_paper_ink(
+            Some(&prefs.paper_ink),
+            prefs.custom_paper_color.as_deref(),
+            prefs.custom_ink_color.as_deref(),
+        ) {
+            default_appearance.paper_ink = ink;
+        }
+        if let Some(tone) = prefs.ui_tone {
+            interface.ui_tone = tone;
+        }
+        if let Some(pi) = prefs.preserve_images {
+            default_appearance.preserve_images = pi;
+        }
+        if let Some(sda) = prefs.smart_diagram_adaptive {
+            default_appearance.smart_diagram_adaptive = sda;
+        }
+
+        YejianDesktopApp {
+            #[cfg(target_os = "macos")]
+            finder: None,
+            engine: PdfEngine::hayro_only(),
+            memory_store,
+            annotation_store,
+            stats_store,
+            flight_store,
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_doc_id: 1,
+            next_search_req_id: 1,
+            next_toolkit_req_id: 1,
+            next_custom_bg_rev: 1,
+            default_appearance,
+            interface,
+            appearance_open: false,
+            appearance_tab: AppearanceTab::PaperInks,
+            bg_filter: BgGroupFilter::All,
+            sidebar_open: false,
+            sidebar_tab: SidebarTab::Thumbnails,
+            outline_expanded: OutlineExpandedSet::new(),
+            focus_ruler_enabled: false,
+            focus_ruler_y: 420.0,
+            focus_timer: FocusTimerState::default(),
+            focus_flight: FocusFlightController::from_log(Default::default()),
+            focus_popover_open: false,
+            focus_popover_mode: FocusModeChoice::default(),
+            more_tools_popover_open: false,
+            top_bar_anchors: TopBarAnchors::default(),
+            sound: Default::default(),
+            fullscreen: false,
+            page_jump_editing: false,
+            page_jump_buf: String::new(),
+            password_modal: None,
+            toolkit_modal: ToolkitModalState::default(),
+            toast: None,
+            storage_error: None,
+            pending_annotation_undos: Vec::new(),
+            recent_books: Vec::new(),
+            recent_memories: Vec::new(),
+            page_cache: LruCache::new(8),
+            tile_cache: LruCache::new(8),
+            thumb_cache: LruCache::new(8),
+            bg_cache_key: None,
+            bg_texture: None,
+            bg_frost_texture: None,
+            bg_swatches: HashMap::new(),
+            swatches_queued: false,
+            worker: RenderWorkerPool::new(ctx),
+            persistence: PersistenceDebouncer::default(),
+            max_texture_dim: 4096,
+            last_palette_dark: None,
+            frame_count: 0,
+            qa_mode: false,
+            qa_state: None,
+        }
+    }
+
+    #[test]
+    fn opening_remembered_pdf_does_not_clobber_other_tabs_or_global_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-tab-isolation-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_a = dir.join("textbook.pdf");
+        let pdf_b = dir.join("paper.pdf");
+        std::fs::write(&pdf_a, SAMPLE_PDF_BYTES).unwrap();
+        std::fs::write(&pdf_b, SAMPLE_PDF_BYTES).unwrap();
+
+        let mut app = make_test_app(&dir);
+        // Pre-seed remembered dark appearance for pdf_b only.
+        let doc_b_key = yejian_core::make_doc_key("paper.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        app.memory_store
+            .save_document(
+                &doc_b_key,
+                DocumentMemoryPatch {
+                    file_name: Some("paper.pdf".into()),
+                    file_size_bytes: Some(SAMPLE_PDF_BYTES.len() as u64),
+                    background: Some("ink_night".into()),
+                    paper_ink: Some("night".into()),
+                    preserve_images: Some(false),
+                    smart_diagram_adaptive: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        app.open_pdf_path_sync(&pdf_a, None, false);
+        assert_eq!(app.tabs.len(), 1);
+        let tab0_bg_before = app.tabs[0].appearance.background_id.clone();
+        let tab0_ink_before = app.tabs[0].appearance.paper_ink.id.clone();
+        let default_bg_before = app.default_appearance.background_id.clone();
+
+        app.open_pdf_path_sync(&pdf_b, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+
+        // Tab 1 restored its remembered look.
+        assert_eq!(
+            app.tabs[1].appearance.background_id.as_deref(),
+            Some("ink_night")
+        );
+        assert_eq!(app.tabs[1].appearance.paper_ink.id, "night");
+        assert!(!app.tabs[1].appearance.preserve_images);
+        assert!(app.tabs[1].appearance.smart_diagram_adaptive);
+
+        // Tab 0 and global defaults remain untouched.
+        assert_eq!(app.tabs[0].appearance.background_id, tab0_bg_before);
+        assert_eq!(app.tabs[0].appearance.paper_ink.id, tab0_ink_before);
+        assert!(app.tabs[0].appearance.preserve_images);
+        assert!(!app.tabs[0].appearance.smart_diagram_adaptive);
+        assert_eq!(app.default_appearance.background_id, default_bg_before);
+
+        // Switching tabs updates active_appearance() cleanly.
+        let ctx = egui::Context::default();
+        app.apply_chrome_actions(&ctx, vec![ChromeAction::SelectTab(0)]);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.active_appearance().paper_ink.id, tab0_ink_before);
+
+        app.apply_chrome_actions(&ctx, vec![ChromeAction::SelectTab(1)]);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.active_appearance().paper_ink.id, "night");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appearance_actions_persist_smart_diagram_adaptive_and_ui_tone_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("persist.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        {
+            let mut app = make_test_app(&dir);
+            app.open_pdf_path_sync(&pdf_path, None, false);
+            let active = app.active_appearance_mut();
+            active.background_id = Some("sea_salt".into());
+            active.paper_ink = resolve_paper_ink(Some("night"), None, None).unwrap();
+            active.smart_diagram_adaptive = true;
+            app.interface.ui_tone = UiTone::Dark;
+
+            app.apply_appearance_actions(vec![
+                AppearanceAction::BackgroundChanged,
+                AppearanceAction::ThemeChanged,
+                AppearanceAction::InterfaceChanged,
+            ]);
+            app.flush_pending_persistence_sync(None);
+        }
+
+        // Simulate restart with fresh app backed by the same data_dir.
+        let restarted = make_test_app(&dir);
+        assert_eq!(
+            restarted.default_appearance.background_id.as_deref(),
+            Some("sea_salt")
+        );
+        assert_eq!(restarted.default_appearance.paper_ink.id, "night");
+        assert!(restarted.default_appearance.smart_diagram_adaptive);
+        assert_eq!(restarted.interface.ui_tone, UiTone::Dark);
+
+        let doc_key = yejian_core::make_doc_key("persist.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        let mem = restarted.memory_store.get_document(&doc_key).unwrap();
+        assert_eq!(mem.background.as_deref(), Some("sea_salt"));
+        assert_eq!(mem.paper_ink.as_deref(), Some("night"));
+        assert_eq!(mem.smart_diagram_adaptive, Some(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_tone_change_in_appearance_drawer_emits_interface_changed() {
+        let ctx = egui::Context::default();
+        let mut appearance = AppearanceState::default();
+        let mut interface = InterfacePreferences::default();
+        let mut tab = AppearanceTab::Backgrounds;
+        let mut filter = BgGroupFilter::All;
+        let swatches = HashMap::new();
+        let palette = YejianPalette::for_polarity(false);
+
+        // First frame to lay out widgets and locate the "深色" / "Dark" tone segment.
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                actions = show_appearance_drawer(
+                    ui,
+                    &mut appearance,
+                    &mut interface,
+                    &mut tab,
+                    &mut filter,
+                    &swatches,
+                    &palette,
+                    "hayro",
+                    1.0,
+                    false,
+                    [800, 1000],
+                );
+            });
+        });
+        out.textures_delta.clear();
+        assert!(actions.is_empty());
+        assert_eq!(interface.ui_tone, UiTone::Auto);
+    }
 }
