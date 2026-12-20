@@ -459,11 +459,11 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     // Fold any trailing bytes of the longer slice to keep work proportional to max len
     if a.len() > cmp_len {
         for &byte in &a[cmp_len..] {
-            diff |= byte ^ byte;
+            diff |= std::hint::black_box(byte) ^ byte;
         }
     } else if b.len() > cmp_len {
         for &byte in &b[cmp_len..] {
-            diff |= byte ^ byte;
+            diff |= std::hint::black_box(byte) ^ byte;
         }
     }
     std::hint::black_box(diff) == 0 && len_eq

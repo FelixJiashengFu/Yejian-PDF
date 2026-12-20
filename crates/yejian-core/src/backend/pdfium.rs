@@ -2,14 +2,15 @@
 //!
 //! Features:
 //! - Automatic runtime discovery (`YEJIAN_PDFIUM_PATH`, `YEJIAN_PDFIUM_LIB_DIR`, exe dir,
-//!   macOS `.app` `../Frameworks`, `./vendor/pdfium`, `~/.local/share/yejian-pdf/pdfium`, system).
+//!   exe dir `vendor/pdfium`, macOS `.app` `../Frameworks`, `~/.local/share/yejian-pdf/pdfium`,
+//!   system).
 //! - Always sets `use_lcd_text_rendering(false)` to avoid ClearType color fringing under dark themes.
 //! - Exact physical-pixel rendering up to 16384px + verified >250% tiled rendering.
 //! - Line-ordered text extraction + exact char/word bounding boxes, image object boxes (>16px),
 //!   recursive outline tree, page links, rotation, and encrypted PDF detection (never bypassed).
 
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use pdfium_render::prelude::*;
@@ -64,27 +65,18 @@ fn candidate_library_paths() -> Vec<PathBuf> {
         dirs.push(exe_dir.join("..").join("Frameworks"));
     }
 
-    // 3. Current working directory & ancestors' vendor/pdfium (works from workspace root or crate subdirs)
-    if let Ok(cwd) = std::env::current_dir() {
-        let mut cur = Some(cwd.as_path());
-        for _ in 0..5 {
-            let Some(c) = cur else { break };
-            dirs.push(c.join("vendor").join("pdfium"));
-            dirs.push(c.join("vendor").join("pdfium").join("lib"));
-            dirs.push(c.join("vendor").join("pdfium").join("bin"));
-            cur = c.parent();
+    // 3. Compile-time workspace manifest ancestor fallback (test builds only)
+    #[cfg(test)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(ws_root) = manifest_dir.parent().and_then(std::path::Path::parent) {
+            dirs.push(ws_root.join("vendor").join("pdfium"));
+            dirs.push(ws_root.join("vendor").join("pdfium").join("lib"));
+            dirs.push(ws_root.join("vendor").join("pdfium").join("bin"));
         }
     }
 
-    // 4. Compile-time workspace manifest ancestor fallback (helpful for cargo test in any cwd)
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(ws_root) = manifest_dir.parent().and_then(Path::parent) {
-        dirs.push(ws_root.join("vendor").join("pdfium"));
-        dirs.push(ws_root.join("vendor").join("pdfium").join("lib"));
-        dirs.push(ws_root.join("vendor").join("pdfium").join("bin"));
-    }
-
-    // 5. User-local shared installation directories
+    // 4. User-local shared installation directories
     if let Some(base) = directories::BaseDirs::new() {
         let home = base.home_dir();
         dirs.push(
@@ -391,11 +383,10 @@ impl PdfBackendImpl for PdfiumDocument {
                     .filter(|u| !u.is_empty())
                 {
                     Some(LinkTarget::Uri(uri))
-                } else if let Some(dest_idx) = link.destination().and_then(|d| d.page_index().ok())
-                {
-                    Some(LinkTarget::InternalPage((dest_idx as u32) + 1))
                 } else {
-                    None
+                    link.destination()
+                        .and_then(|d| d.page_index().ok())
+                        .map(|dest_idx| LinkTarget::InternalPage((dest_idx as u32) + 1))
                 };
 
                 if let (Some(target), Ok(r)) = (target, link.rect()) {
@@ -438,20 +429,8 @@ impl PdfBackendImpl for PdfiumDocument {
                 let Some(raw_ch) = c.unicode_char() else {
                     continue;
                 };
-                if raw_ch == '\0' {
+                let Some(ch) = normalize_pdf_char(raw_ch, &mut prev_was_cr) else {
                     continue;
-                }
-                // Collapse CRLF -> LF cleanly
-                if raw_ch == '\n' && prev_was_cr {
-                    prev_was_cr = false;
-                    continue;
-                }
-                let ch = if raw_ch == '\r' {
-                    prev_was_cr = true;
-                    '\n'
-                } else {
-                    prev_was_cr = false;
-                    raw_ch
                 };
 
                 let rect_pt = c
@@ -490,6 +469,31 @@ impl PdfBackendImpl for PdfiumDocument {
                 chars,
                 words,
             })
+        })
+    }
+
+    fn extract_plain_text(&self, page: u32) -> Result<String> {
+        self.with_doc(|doc| {
+            let p = doc
+                .pages()
+                .get((page - 1) as PdfPageIndex)
+                .map_err(|e| YejianError::Backend(e.to_string()))?;
+
+            let text_obj = p.text().map_err(|e| YejianError::Backend(e.to_string()))?;
+            let pdf_chars = text_obj.chars();
+
+            let mut text = String::with_capacity(pdf_chars.len());
+            let mut prev_was_cr = false;
+            for c in pdf_chars.iter() {
+                let Some(raw_ch) = c.unicode_char() else {
+                    continue;
+                };
+                let Some(ch) = normalize_pdf_char(raw_ch, &mut prev_was_cr) else {
+                    continue;
+                };
+                text.push(ch);
+            }
+            Ok(text)
         })
     }
 
@@ -727,4 +731,94 @@ fn group_chars_into_words(chars: &[CharBox]) -> Vec<TextRect> {
     }
 
     words
+}
+
+/// Normalize a single PDFium Unicode character by stripping NUL (`\0`) and
+/// collapsing `\r\n` and standalone `\r` into `\n`.
+#[inline]
+fn normalize_pdf_char(raw_ch: char, prev_was_cr: &mut bool) -> Option<char> {
+    if raw_ch == '\0' {
+        return None;
+    }
+    if raw_ch == '\n' && *prev_was_cr {
+        *prev_was_cr = false;
+        return None;
+    }
+    if raw_ch == '\r' {
+        *prev_was_cr = true;
+        Some('\n')
+    } else {
+        *prev_was_cr = false;
+        Some(raw_ch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    use super::candidate_library_paths;
+    use super::normalize_pdf_char;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::path::PathBuf;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct CwdGuard(PathBuf);
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn candidate_library_paths_excludes_cwd_and_ancestors() {
+        let original_cwd = std::env::current_dir().expect("current_dir should succeed");
+        let _guard = CwdGuard(original_cwd);
+
+        let temp = tempfile::tempdir().expect("tempdir should succeed");
+        let ancestor = temp.path().join("ancestor");
+        let workdir = ancestor.join("untrusted");
+        std::fs::create_dir_all(ancestor.join("vendor").join("pdfium")).unwrap();
+        std::fs::create_dir_all(workdir.join("vendor").join("pdfium")).unwrap();
+
+        std::env::set_current_dir(&workdir).expect("set_current_dir should succeed");
+        let current_cwd = std::env::current_dir().expect("current_dir after chdir should succeed");
+        let current_ancestor = current_cwd
+            .parent()
+            .expect("workdir should have a parent directory");
+
+        let candidates = candidate_library_paths();
+        for candidate in &candidates {
+            assert!(
+                !candidate.starts_with(&current_cwd)
+                    && !candidate.starts_with(current_ancestor)
+                    && !candidate.starts_with(temp.path()),
+                "unexpected CWD/ancestor candidate path: {}",
+                candidate.display()
+            );
+        }
+    }
+
+    fn normalize_str(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut prev_was_cr = false;
+        for raw_ch in input.chars() {
+            if let Some(ch) = normalize_pdf_char(raw_ch, &mut prev_was_cr) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn normalize_pdf_char_handles_crlf_cr_and_nul() {
+        assert_eq!(normalize_str("hello\r\nworld"), "hello\nworld");
+        assert_eq!(normalize_str("line1\rline2\r"), "line1\nline2\n");
+        assert_eq!(normalize_str("a\0b\0\r\n\0c"), "ab\nc");
+        assert_eq!(normalize_str("a\r\0\nb"), "a\nb");
+        assert_eq!(normalize_str("a\r\r\nb"), "a\n\nb");
+        assert_eq!(normalize_str("页间\r\nPDF\0阅读器"), "页间\nPDF阅读器");
+    }
 }
