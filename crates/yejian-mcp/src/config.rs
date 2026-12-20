@@ -79,6 +79,8 @@ pub struct ServerConfig {
     pub json_response_only: bool,
     pub allowed_origins: Vec<String>,
     pub allowed_dirs: Vec<PathBuf>,
+    pub allow_unauthenticated_non_loopback: bool,
+    pub allow_unrestricted_non_loopback_dirs: bool,
     pub allow_remote_url: bool,
     pub allow_private_urls: bool,
     pub data_dir: PathBuf,
@@ -138,6 +140,11 @@ impl ServerConfig {
             .map(|raw| parse_allowed_dirs(&raw))
             .unwrap_or_default();
 
+        let allow_unauthenticated_non_loopback =
+            parse_env_bool("YEJIAN_ALLOW_UNAUTHENTICATED_NON_LOOPBACK", false);
+        let allow_unrestricted_non_loopback_dirs =
+            parse_env_bool("YEJIAN_ALLOW_UNRESTRICTED_NON_LOOPBACK_DIRS", false);
+
         let allow_remote_url = parse_env_bool("YEJIAN_ALLOW_REMOTE_URL", true);
         let allow_private_urls = parse_env_bool("YEJIAN_ALLOW_PRIVATE_URLS", false);
 
@@ -168,6 +175,8 @@ impl ServerConfig {
             json_response_only,
             allowed_origins,
             allowed_dirs,
+            allow_unauthenticated_non_loopback,
+            allow_unrestricted_non_loopback_dirs,
             allow_remote_url,
             allow_private_urls,
             data_dir,
@@ -189,6 +198,8 @@ impl ServerConfig {
             json_response_only: false,
             allowed_origins: Vec::new(),
             allowed_dirs: Vec::new(),
+            allow_unauthenticated_non_loopback: false,
+            allow_unrestricted_non_loopback_dirs: false,
             allow_remote_url: true,
             allow_private_urls: false,
             data_dir,

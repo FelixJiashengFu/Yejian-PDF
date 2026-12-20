@@ -8,13 +8,13 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State};
@@ -33,7 +33,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 use yejian_core::{YEJIAN_RUST_VERSION, timing_safe_equal_strings};
 
-use crate::config::{HttpSessionMode, MAX_MAX_SESSIONS, MIN_MAX_SESSIONS};
+use crate::config::{HttpSessionMode, MAX_MAX_SESSIONS, MIN_MAX_SESSIONS, ServerConfig};
 use crate::protocol::{
     McpServer, SUPPORTED_PROTOCOL_VERSIONS, contains_initialize_request, jsonrpc_error,
 };
@@ -200,13 +200,78 @@ pub fn build_router(state: Arc<HttpAppState>) -> Router {
         .with_state(state)
 }
 
+/// Normalize a configured bind host by trimming whitespace and surrounding IPv6 brackets.
+fn normalize_bind_host(host: &str) -> &str {
+    host.trim().trim_start_matches('[').trim_end_matches(']')
+}
+
+/// Classify whether the configured bind host is a loopback address (`127.0.0.0/8`, `::1`, or `localhost`).
+pub fn is_loopback_host(host: &str) -> bool {
+    let cleaned = normalize_bind_host(host);
+    if cleaned.is_empty() {
+        return false;
+    }
+    if cleaned
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case("localhost")
+    {
+        return true;
+    }
+    match cleaned.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(IpAddr::V6(v6)) => v6.is_loopback(),
+        Err(_) => false,
+    }
+}
+
+/// Validate security guardrails before binding the HTTP listener.
+///
+/// Non-loopback bindings (e.g. `0.0.0.0`, `::`, LAN IPs) fail closed unless both
+/// `YEJIAN_MCP_API_KEY` and `YEJIAN_ALLOWED_DIRS` are configured (or their explicit
+/// unsafe opt-in flags are set). Loopback bindings continue to start cleanly while
+/// emitting clear security notices when auth or directory sandboxing is unset.
+pub fn validate_http_bind_security(config: &ServerConfig) -> Result<()> {
+    let host = normalize_bind_host(&config.host);
+    if is_loopback_host(host) {
+        if config.api_key.is_none() {
+            tracing::warn!(
+                "Security notice: HTTP server bound to loopback host \"{host}\" without YEJIAN_MCP_API_KEY; set YEJIAN_MCP_API_KEY (or --api-key) to require authentication."
+            );
+        }
+        if config.allowed_dirs.is_empty() {
+            tracing::warn!(
+                "Security notice: HTTP server bound to loopback host \"{host}\" without YEJIAN_ALLOWED_DIRS; set YEJIAN_ALLOWED_DIRS (or --allowed-dirs) to restrict local filesystem access."
+            );
+        }
+        return Ok(());
+    }
+
+    if config.api_key.is_none() && !config.allow_unauthenticated_non_loopback {
+        bail!(
+            "Refusing to start HTTP server on non-loopback host \"{host}\" without authentication: \
+             YEJIAN_MCP_API_KEY is not set. Provide YEJIAN_MCP_API_KEY (or --api-key), bind to a \
+             loopback address (127.0.0.1 / ::1 / localhost), or explicitly opt in with \
+             YEJIAN_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=true / --allow-unauthenticated-non-loopback."
+        );
+    }
+
+    if config.allowed_dirs.is_empty() && !config.allow_unrestricted_non_loopback_dirs {
+        bail!(
+            "Refusing to start HTTP server on non-loopback host \"{host}\" without a local \
+             directory allowlist: YEJIAN_ALLOWED_DIRS is not set. Provide YEJIAN_ALLOWED_DIRS \
+             (or --allowed-dirs), bind to a loopback address (127.0.0.1 / ::1 / localhost), or \
+             explicitly opt in with YEJIAN_ALLOW_UNRESTRICTED_NON_LOOPBACK_DIRS=true / \
+             --allow-unrestricted-non-loopback-dirs."
+        );
+    }
+
+    Ok(())
+}
+
 /// Bind TCP listener and start serving dual-protocol Streamable HTTP + Legacy SSE.
 pub async fn start_http_server(mcp: Arc<McpServer>) -> Result<RunningHttpServer> {
-    let host = mcp
-        .config
-        .host
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    validate_http_bind_security(&mcp.config)?;
+    let host = normalize_bind_host(&mcp.config.host);
     let listener = TcpListener::bind((host, mcp.config.port)).await?;
     let addr = listener.local_addr()?;
     let url = if mcp.config.host == "0.0.0.0" {
@@ -889,6 +954,8 @@ async fn handle_not_found() -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::config::ServerConfig;
     use tempfile::TempDir;
@@ -1055,5 +1122,101 @@ mod tests {
         })
         .await
         .expect("push_tx should be cleared after newer stream drops");
+    }
+
+    #[test]
+    fn loopback_host_classification() {
+        for host in [
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.255.255.254",
+            "::1",
+            "[::1]",
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            " 127.0.0.1 ",
+        ] {
+            assert!(
+                is_loopback_host(host),
+                "Expected \"{host}\" to be classified as loopback"
+            );
+        }
+
+        for host in [
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "192.168.1.10",
+            "10.0.0.5",
+            "172.16.0.2",
+            "example.com",
+            "localhost.example.com",
+            "::ffff:127.0.0.1",
+            "",
+            "   ",
+        ] {
+            assert!(
+                !is_loopback_host(host),
+                "Expected \"{host}\" to be classified as non-loopback"
+            );
+        }
+    }
+
+    #[test]
+    fn non_loopback_requires_auth_and_allowed_dirs_by_default() {
+        let mut cfg = ServerConfig::for_testing(PathBuf::from("/tmp/yejian-test"));
+        cfg.host = "0.0.0.0".to_string();
+
+        // Missing API key fails closed
+        let err = validate_http_bind_security(&cfg).unwrap_err().to_string();
+        assert!(
+            err.contains("YEJIAN_MCP_API_KEY"),
+            "Unexpected error: {err}"
+        );
+
+        // With API key but without allowed_dirs fails closed and does not leak secret
+        let secret = "top-secret-token-never-print";
+        cfg.api_key = Some(secret.to_string());
+        let err = validate_http_bind_security(&cfg).unwrap_err().to_string();
+        assert!(
+            err.contains("YEJIAN_ALLOWED_DIRS"),
+            "Unexpected error: {err}"
+        );
+        assert!(!err.contains(secret), "Error message must not leak API key");
+
+        // With both API key and allowed_dirs succeeds
+        cfg.allowed_dirs = vec![PathBuf::from("/data/pdfs")];
+        assert!(validate_http_bind_security(&cfg).is_ok());
+    }
+
+    #[test]
+    fn non_loopback_explicit_opt_in_flags_and_ipv6_wildcard() {
+        let mut cfg = ServerConfig::for_testing(PathBuf::from("/tmp/yejian-test"));
+        cfg.host = "::".to_string();
+        assert!(validate_http_bind_security(&cfg).is_err());
+
+        cfg.allow_unauthenticated_non_loopback = true;
+        // Still blocked because allowed_dirs is empty
+        let err = validate_http_bind_security(&cfg).unwrap_err().to_string();
+        assert!(
+            err.contains("YEJIAN_ALLOWED_DIRS"),
+            "Unexpected error: {err}"
+        );
+
+        cfg.allow_unrestricted_non_loopback_dirs = true;
+        assert!(validate_http_bind_security(&cfg).is_ok());
+    }
+
+    #[test]
+    fn loopback_hosts_allow_dev_startup_without_auth_or_allowlist() {
+        for host in ["127.0.0.1", "::1", "localhost"] {
+            let mut cfg = ServerConfig::for_testing(PathBuf::from("/tmp/yejian-test"));
+            cfg.host = host.to_string();
+            assert!(
+                validate_http_bind_security(&cfg).is_ok(),
+                "Loopback host {host} should start cleanly"
+            );
+        }
     }
 }

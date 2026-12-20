@@ -52,6 +52,7 @@ ENV YEJIAN_MCP_TRANSPORT=http \
     YEJIAN_MCP_HTTP_MODE=auto \
     YEJIAN_MCP_HOST=0.0.0.0 \
     YEJIAN_MCP_PORT=3333 \
+    YEJIAN_ALLOWED_DIRS=/data/pdfs \
     YEJIAN_DATA_DIR=/data/memory \
     YEJIAN_PDFIUM_LIB_DIR=/usr/local/lib/yejian
 
@@ -61,14 +62,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -u 10001 -m -d /app yejian \
     && mkdir -p /data/memory /data/pdfs /usr/local/lib/yejian \
-    && chown -R yejian:yejian /data /app /usr/local/lib/yejian
+    && chown -R yejian:yejian /data /app \
+    && chown root:root /usr/local/lib/yejian \
+    && chmod 0755 /usr/local/lib/yejian
 
 COPY --from=builder /workspace/target/release/yejian-pdf-mcp /usr/local/bin/yejian-pdf-mcp
 COPY --from=builder /opt/pdfium/ /usr/local/lib/yejian/
 
 RUN if [ -f /usr/local/lib/yejian/lib/libpdfium.so ]; then \
       mv /usr/local/lib/yejian/lib/libpdfium.so /usr/local/lib/yejian/libpdfium.so && rmdir /usr/local/lib/yejian/lib; \
-    fi && chmod +x /usr/local/bin/yejian-pdf-mcp
+    fi \
+    && if [ -f /usr/local/lib/yejian/libpdfium.so ]; then \
+      chown root:root /usr/local/lib/yejian/libpdfium.so && chmod 0644 /usr/local/lib/yejian/libpdfium.so; \
+    fi \
+    && chown root:root /usr/local/lib/yejian && chmod 0755 /usr/local/lib/yejian \
+    && chmod +x /usr/local/bin/yejian-pdf-mcp
 
 USER yejian
 EXPOSE 3333
