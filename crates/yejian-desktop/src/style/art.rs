@@ -82,7 +82,8 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
         |ui| {
             let w = width - 2.0 * pad as f32;
             ui.set_width(w);
-            let (rect, _) = ui.allocate_exact_size(vec2(w, (w / 3.0).max(104.0)), Sense::hover());
+            let (rect, hero_resp) =
+                ui.allocate_exact_size(vec2(w, (w / 3.0).max(104.0)), Sense::hover());
             let tint = if palette.is_dark {
                 Color32::from_rgb(64, 94, 117)
             } else {
@@ -119,13 +120,22 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
                     vec2(24.0, 24.0) * k,
                 ),
             );
+            let tagline = tr("把时间还给文字", "Time for the written word");
             p.text(
                 pos2(left, mid + 53.0 * k),
                 Align2::LEFT_CENTER,
-                tr("把时间还给文字", "Time for the written word"),
+                tagline,
                 kai((18.0 * k).max(10.0)),
                 ink,
             );
+            let heading = tr(
+                "页间 PDF — 把时间还给文字",
+                "Yejian PDF — Time for the written word",
+            );
+            hero_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, heading));
+            ui.ctx().accesskit_node_builder(hero_resp.id, |b| {
+                b.set_level(1);
+            });
             ui.add_space(if narrow { 4.0 } else { 10.0 });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = if narrow { 5.0 } else { 10.0 };

@@ -84,6 +84,24 @@ async fn main() -> Result<()> {
                     "Disabled (local dev)"
                 }
             );
+            eprintln!(
+                "  Allowed dirs    : {}",
+                if config.allowed_dirs.is_empty() {
+                    "Unrestricted (set YEJIAN_ALLOWED_DIRS to confine local paths)".to_string()
+                } else {
+                    config
+                        .allowed_dirs
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            );
+            if config.api_key.is_none() || config.allowed_dirs.is_empty() {
+                eprintln!(
+                    "  Security notice : Set YEJIAN_MCP_API_KEY and YEJIAN_ALLOWED_DIRS before exposing HTTP outside loopback."
+                );
+            }
 
             wait_for_shutdown_signal().await;
             running.shutdown().await;
