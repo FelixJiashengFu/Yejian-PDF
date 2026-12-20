@@ -250,6 +250,41 @@ pub fn search_page_text_with_regex(
     }
 }
 
+/// Search plain page text using a precompiled regex without character geometry.
+fn search_plain_text_with_regex(
+    page: u32,
+    text: &str,
+    re: &Regex,
+    max_hits_for_page: usize,
+) -> Option<PageSearchMatch> {
+    let mut count = 0usize;
+    let mut snippets = Vec::new();
+
+    for m in re.find_iter(text) {
+        if m.start() == m.end() {
+            continue;
+        }
+        if count >= max_hits_for_page {
+            break;
+        }
+        count += 1;
+        if snippets.len() < 3 {
+            snippets.push(make_snippet(text, m.start(), m.end()));
+        }
+    }
+
+    if count == 0 {
+        None
+    } else {
+        Some(PageSearchMatch {
+            page,
+            count,
+            snippets,
+            highlights: Vec::new(),
+        })
+    }
+}
+
 /// Search an already-extracted [`PageTextData`] with [`SearchOptions`].
 pub fn search_page_text(
     page_data: &PageTextData,
@@ -301,10 +336,26 @@ pub fn search_document(doc: &YejianDocument, options: &SearchOptions) -> Result<
             break;
         }
         let remaining = max_matches - total_matches;
+
+        // Phase 1: geometry-free plain text scan outside the PDFium lock
+        let plain_text = doc.extract_plain_text(page_num)?;
+        if !options.include_rects {
+            if let Some(page_match) =
+                search_plain_text_with_regex(page_num, &plain_text, &re, remaining)
+            {
+                total_matches += page_match.count;
+                matches.push(page_match);
+            }
+            continue;
+        }
+
+        if !re.find_iter(&plain_text).any(|m| m.start() != m.end()) {
+            continue;
+        }
+
+        // Phase 2: extract character geometry only for matching pages when highlight rects are requested
         let page_data = doc.extract_page_text(page_num)?;
-        if let Some(page_match) =
-            search_page_text_with_regex(&page_data, &re, options.include_rects, remaining)
-        {
+        if let Some(page_match) = search_page_text_with_regex(&page_data, &re, true, remaining) {
             total_matches += page_match.count;
             matches.push(page_match);
         }
@@ -323,3 +374,228 @@ pub fn search_document(doc: &YejianDocument, options: &SearchOptions) -> Result<
         matches,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use crate::backend::{
+        BackendKind, CharBox, NormRect, OutlineNode, PageLink, PageRotation, PageSizePt,
+        PageTextData, PdfBackendImpl, PdfMetadata, PdfRect, RenderPageRequest, RenderTileRequest,
+        RenderedBitmap, YejianDocument,
+    };
+    use crate::error::{Result, YejianError};
+    use crate::theme::PixelRect;
+
+    use super::{SearchOptions, search_document, search_page_text};
+
+    struct CountingBackend {
+        pages: Vec<String>,
+        plain_text_calls: AtomicUsize,
+        page_text_calls: AtomicUsize,
+        page_text_pages: Mutex<Vec<u32>>,
+    }
+
+    impl CountingBackend {
+        fn new(pages: Vec<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                pages: pages.into_iter().map(ToOwned::to_owned).collect(),
+                plain_text_calls: AtomicUsize::new(0),
+                page_text_calls: AtomicUsize::new(0),
+                page_text_pages: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn make_page_text_data(&self, page: u32) -> PageTextData {
+            let text = self.pages[(page - 1) as usize].clone();
+            let mut chars = Vec::new();
+            for (char_index, (byte_offset, ch)) in text.char_indices().enumerate() {
+                let x = (char_index as f32 * 0.01).min(0.95);
+                chars.push(CharBox {
+                    ch,
+                    byte_offset,
+                    char_index,
+                    rect_norm: NormRect {
+                        x,
+                        y: 0.1,
+                        width: 0.01,
+                        height: 0.02,
+                    },
+                    rect_pt: PdfRect {
+                        left: x * 600.0,
+                        bottom: 700.0,
+                        right: (x + 0.01) * 600.0,
+                        top: 716.0,
+                    },
+                });
+            }
+            PageTextData {
+                page,
+                text,
+                chars,
+                words: Vec::new(),
+            }
+        }
+    }
+
+    impl PdfBackendImpl for CountingBackend {
+        fn backend_kind(&self) -> BackendKind {
+            BackendKind::Pdfium
+        }
+
+        fn page_count(&self) -> u32 {
+            self.pages.len() as u32
+        }
+
+        fn page_size_pt(&self, _page: u32) -> Result<PageSizePt> {
+            Ok(PageSizePt {
+                width: 600.0,
+                height: 800.0,
+            })
+        }
+
+        fn metadata(&self) -> Result<PdfMetadata> {
+            Ok(PdfMetadata::default())
+        }
+
+        fn outline(&self) -> Result<Vec<OutlineNode>> {
+            Ok(Vec::new())
+        }
+
+        fn page_links(&self, _page: u32) -> Result<Vec<PageLink>> {
+            Ok(Vec::new())
+        }
+
+        fn extract_page_text(&self, page: u32) -> Result<PageTextData> {
+            self.page_text_calls.fetch_add(1, Ordering::SeqCst);
+            self.page_text_pages.lock().unwrap().push(page);
+            Ok(self.make_page_text_data(page))
+        }
+
+        fn extract_plain_text(&self, page: u32) -> Result<String> {
+            self.plain_text_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.pages[(page - 1) as usize].clone())
+        }
+
+        fn image_object_boxes(
+            &self,
+            _page: u32,
+            _rendered_w: u32,
+            _rendered_h: u32,
+            _rotation: PageRotation,
+        ) -> Result<Vec<PixelRect>> {
+            Ok(Vec::new())
+        }
+
+        fn render_page(&self, _req: &RenderPageRequest) -> Result<RenderedBitmap> {
+            Err(YejianError::Backend("unused in test".to_string()))
+        }
+
+        fn render_tile(&self, _req: &RenderTileRequest) -> Result<RenderedBitmap> {
+            Err(YejianError::Backend("unused in test".to_string()))
+        }
+    }
+
+    #[test]
+    fn two_phase_search_skips_extract_page_text_on_non_matching_pages() {
+        let backend = CountingBackend::new(vec![
+            "alpha beta gamma",
+            "page two has needle once",
+            "nothing to see here",
+            "needle appears twice: needle",
+            "trailing unmatched page",
+        ]);
+        let doc = YejianDocument::from_backend_for_test("mock.pdf", 1234, backend.clone());
+
+        let opts = SearchOptions::literal("needle");
+        let res = search_document(&doc, &opts).unwrap();
+
+        assert_eq!(res.total_matches, 3);
+        assert_eq!(res.matches.len(), 2);
+        assert_eq!(res.matches[0].page, 2);
+        assert_eq!(res.matches[1].page, 4);
+        assert!(!res.matches[0].highlights.is_empty());
+        assert!(!res.matches[1].highlights.is_empty());
+
+        // Phase 1 scanned all 5 pages via extract_plain_text
+        assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 5);
+        // Phase 2 only called extract_page_text on the 2 matching pages
+        assert_eq!(backend.page_text_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*backend.page_text_pages.lock().unwrap(), vec![2, 4]);
+
+        // Verify exact parity with search_page_text
+        let expected_p2 = search_page_text(&backend.make_page_text_data(2), &opts)
+            .unwrap()
+            .unwrap();
+        let expected_p4 = search_page_text(&backend.make_page_text_data(4), &opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.matches[0], expected_p2);
+        assert_eq!(res.matches[1], expected_p4);
+    }
+
+    #[test]
+    fn search_with_include_rects_false_never_calls_extract_page_text() {
+        let backend = CountingBackend::new(vec![
+            "first needle",
+            "unmatched",
+            "second needle and third needle",
+        ]);
+        let doc = YejianDocument::from_backend_for_test("mock.pdf", 999, backend.clone());
+
+        let mut opts = SearchOptions::literal("needle");
+        opts.include_rects = false;
+        let res = search_document(&doc, &opts).unwrap();
+
+        assert_eq!(res.total_matches, 3);
+        assert_eq!(res.matches.len(), 2);
+        assert!(res.matches.iter().all(|m| m.highlights.is_empty()));
+        assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(backend.page_text_calls.load(Ordering::SeqCst), 0);
+
+        let expected_p1 = search_page_text(&backend.make_page_text_data(1), &opts)
+            .unwrap()
+            .unwrap();
+        let expected_p3 = search_page_text(&backend.make_page_text_data(3), &opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.matches[0], expected_p1);
+        assert_eq!(res.matches[1], expected_p3);
+    }
+
+    #[test]
+    fn zero_length_regex_does_not_invoke_extract_page_text() {
+        let backend = CountingBackend::new(vec!["hello world", "second page"]);
+        let doc = YejianDocument::from_backend_for_test("mock.pdf", 100, backend.clone());
+
+        let opts = SearchOptions::regex_query("^");
+        let res = search_document(&doc, &opts).unwrap();
+
+        assert_eq!(res.total_matches, 0);
+        assert!(res.matches.is_empty());
+        assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.page_text_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn max_matches_stops_scanning_remaining_pages() {
+        let backend = CountingBackend::new(vec![
+            "hit one hit two",
+            "hit three hit four",
+            "hit five",
+        ]);
+        let doc = YejianDocument::from_backend_for_test("mock.pdf", 200, backend.clone());
+
+        let mut opts = SearchOptions::literal("hit");
+        opts.max_matches = 2;
+        let res = search_document(&doc, &opts).unwrap();
+
+        assert_eq!(res.total_matches, 2);
+        assert_eq!(res.matches.len(), 1);
+        assert_eq!(res.matches[0].page, 1);
+        assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.page_text_calls.load(Ordering::SeqCst), 1);
+    }
+}
+
