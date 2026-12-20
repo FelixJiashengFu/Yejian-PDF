@@ -6,15 +6,13 @@
 //! as well as `wasm32-unknown-unknown` for `yejian-web`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::Result;
-use crate::security::atomic_write_file;
-use crate::storage::{default_data_dir, now_iso8601};
+use crate::storage::{JsonFileStore, now_iso8601};
 
 /// Mean Earth radius in kilometers (WGS-84 spherical approximation).
 const EARTH_RADIUS_KM: f64 = 6_371.0;
@@ -1343,77 +1341,52 @@ fn short_date(iso: &str) -> &str {
     iso.get(..10).unwrap_or(iso)
 }
 
-fn lock_store(file_path: &Path) -> Result<File> {
-    let lock_path = file_path.with_extension("lock");
-    if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.lock()?;
-    Ok(lock)
-}
-
 /// Atomic file-backed Focus Flight log & passport store (`<data_dir>/flight-log.json`).
 #[derive(Debug, Clone)]
 pub struct FlightLogStore {
-    file_path: PathBuf,
+    store: JsonFileStore<FlightLogState>,
 }
 
 impl FlightLogStore {
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         Self {
-            file_path: data_dir.as_ref().join("flight-log.json"),
+            store: JsonFileStore::new(data_dir, "flight-log.json"),
         }
     }
 
     pub fn default_store() -> Self {
-        Self::new(default_data_dir())
+        Self {
+            store: JsonFileStore::default_store("flight-log.json"),
+        }
     }
 
     pub fn storage_path(&self) -> &Path {
-        &self.file_path
+        self.store.path()
     }
 
     pub fn load_state(&self) -> FlightLogState {
-        let Ok(raw) = fs::read_to_string(&self.file_path) else {
-            return FlightLogState::default();
-        };
-        let mut parsed: FlightLogState = serde_json::from_str(&raw).unwrap_or_default();
+        let mut parsed = self.store.load();
         parsed.version = 1;
         parsed
     }
 
     pub fn save_state(&self, state: &FlightLogState) -> Result<()> {
-        let _lock = lock_store(&self.file_path)?;
-        let mut json = serde_json::to_string_pretty(state)?;
-        json.push('\n');
-        atomic_write_file(&self.file_path, json.as_bytes())
+        self.store.save(state)
     }
 
     pub fn record_flight(&self, input: NewFlightRecord) -> Result<FlightRecord> {
-        let _lock = lock_store(&self.file_path)?;
-        let mut state = self.load_state();
-        let rec = state.push_record(input);
-        let mut json = serde_json::to_string_pretty(&state)?;
-        json.push('\n');
-        atomic_write_file(&self.file_path, json.as_bytes())?;
-        Ok(rec)
+        self.store.update(|state| {
+            state.version = 1;
+            state.push_record(input)
+        })
     }
 
     pub fn remove_record(&self, id: &str) -> Result<bool> {
-        let _lock = lock_store(&self.file_path)?;
-        let mut state = self.load_state();
-        let removed = state.remove_record(id);
-        if removed {
-            let mut json = serde_json::to_string_pretty(&state)?;
-            json.push('\n');
-            atomic_write_file(&self.file_path, json.as_bytes())?;
-        }
-        Ok(removed)
+        self.store.update_if(|state| {
+            state.version = 1;
+            let removed = state.remove_record(id);
+            (removed, removed)
+        })
     }
 }
 

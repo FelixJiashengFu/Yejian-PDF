@@ -1196,6 +1196,66 @@ fn annotations_bookmarks_highlights_markdown_and_stats() {
     assert!((summary.avg_pages_per_hour - 30.0).abs() < 0.01);
 }
 
+#[test]
+fn json_stores_fallback_version_normalization_formatting_and_noop_skip() {
+    let tmp = TempDir::new().unwrap();
+
+    // Missing and corrupt JSON fall back to default state
+    let mem = ReadingMemoryStore::new(tmp.path());
+    let ann = AnnotationStore::new(tmp.path());
+    let stats = ReadingStatsStore::new(tmp.path());
+    let flight = FlightLogStore::new(tmp.path());
+
+    fs::write(mem.storage_path(), "{corrupt json").unwrap();
+    assert_eq!(mem.load_state().version, 1);
+    assert!(mem.load_state().documents.is_empty());
+
+    fs::write(ann.storage_path(), "{corrupt json").unwrap();
+    assert!(ann.get_document_annotations("doc::1").bookmarks.is_empty());
+
+    // Version normalization to 1 on load_state
+    fs::write(mem.storage_path(), r#"{"version":99}"#).unwrap();
+    assert_eq!(mem.load_state().version, 1);
+    fs::write(flight.storage_path(), r#"{"version":42,"records":[]}"#).unwrap();
+    assert_eq!(flight.load_state().version, 1);
+
+    // No-op removals must skip disk writes (no JSON file created)
+    let noop_dir = TempDir::new().unwrap();
+    let noop_ann = AnnotationStore::new(noop_dir.path());
+    let noop_mem = ReadingMemoryStore::new(noop_dir.path());
+    let noop_flight = FlightLogStore::new(noop_dir.path());
+
+    assert!(!noop_ann.remove_bookmark("doc::1", "missing").unwrap());
+    assert!(!noop_ann.remove_highlight("doc::1", "missing").unwrap());
+    assert!(!noop_ann.remove_note("doc::1", "missing").unwrap());
+    assert_eq!(
+        noop_ann
+            .remove_ink("doc::1", &["missing".to_string()])
+            .unwrap(),
+        0
+    );
+    assert!(!noop_ann.storage_path().exists());
+
+    assert!(!noop_mem.delete_document("doc::1").unwrap());
+    assert!(!noop_mem.storage_path().exists());
+
+    assert!(!noop_flight.remove_record("missing").unwrap());
+    assert!(!noop_flight.storage_path().exists());
+
+    // Locked save_state writes pretty JSON with trailing newline and sidecar .lock file
+    let mut state = FlightLogState::default();
+    state.last_seat = "2A".to_string();
+    flight.save_state(&state).unwrap();
+    let raw = fs::read_to_string(flight.storage_path()).unwrap();
+    assert!(raw.ends_with('\n'));
+    assert!(raw.contains("\n  \"lastSeat\": \"2A\""));
+    assert!(flight.storage_path().with_extension("lock").exists());
+
+    // Corrupt stats file falls back cleanly
+    fs::write(stats.storage_path(), "not-json").unwrap();
+    assert_eq!(stats.summary(5).total_books, 0);
+}
+
 // ============================================================================
 // 6. Security Guards (Symlink Containment, SSRF, Redirects, %PDF-, Auth)
 // ============================================================================
