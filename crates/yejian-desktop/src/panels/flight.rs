@@ -83,6 +83,7 @@ impl ActiveFlight {
         (self.planned_secs - self.accumulated_secs).max(0.0).ceil() as u64
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_airport(&self) -> &'static Airport {
         find_airport(&self.from_iata).unwrap_or_else(default_departure_airport)
     }
@@ -272,6 +273,7 @@ impl FocusFlightController {
         self.active.as_ref().is_some_and(|f| !f.paused)
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_airport(&self) -> &'static Airport {
         find_airport(&self.from_iata).unwrap_or_else(default_departure_airport)
     }
@@ -2624,13 +2626,15 @@ mod tests {
 
     #[test]
     fn focus_flight_controller_full_lifecycle() {
-        let mut ctrl = FocusFlightController::default();
-        ctrl.from_iata = "PVG".to_string();
-        ctrl.to_iata = "NRT".to_string();
-        ctrl.seat = "1A".to_string();
-        ctrl.duration_mins = 10;
-        ctrl.auto_hide_on_takeoff = true;
-        ctrl.open = true;
+        let mut ctrl = FocusFlightController {
+            from_iata: "PVG".to_string(),
+            to_iata: "NRT".to_string(),
+            seat: "1A".to_string(),
+            duration_mins: 10,
+            auto_hide_on_takeoff: true,
+            open: true,
+            ..Default::default()
+        };
 
         let doc = FlightDocContext {
             doc_key: Some("book.pdf::1024".into()),
@@ -2670,10 +2674,12 @@ mod tests {
 
     #[test]
     fn focus_flight_mystery_and_diversion() {
-        let mut ctrl = FocusFlightController::default();
-        ctrl.from_iata = "YYZ".to_string();
-        ctrl.mystery_mode = true;
-        ctrl.duration_mins = 45;
+        let mut ctrl = FocusFlightController {
+            from_iata: "YYZ".to_string(),
+            mystery_mode: true,
+            duration_mins: 45,
+            ..Default::default()
+        };
         let doc = FlightDocContext::default();
         assert!(ctrl.start_flight(&doc));
         let active = ctrl.active.as_ref().unwrap();

@@ -241,7 +241,7 @@ pub fn build_spreads(total_pages: u32, cover_page: bool) -> Vec<(u32, Option<u32
         p = 2;
     }
     while p <= total {
-        let right = if p + 1 <= total { Some(p + 1) } else { None };
+        let right = if p < total { Some(p + 1) } else { None };
         spreads.push((p, right));
         p += 2;
     }
@@ -255,13 +255,13 @@ pub fn spread_for_page(page: u32, total_pages: u32, cover_page: bool) -> (u32, O
         return (1, None);
     }
     let left = if cover_page {
-        if page % 2 == 0 { page } else { page - 1 }
+        if page.is_multiple_of(2) { page } else { page - 1 }
     } else if page % 2 == 1 {
         page
     } else {
         page - 1
     };
-    let right = if left + 1 <= total_pages {
+    let right = if left < total_pages {
         Some(left + 1)
     } else {
         None
@@ -689,7 +689,7 @@ fn render_dual_spread_layout(
         let next_start = right_opt.unwrap_or(left_p) + 1;
         if next_start <= total {
             prefetch_page(tab, res, next_start, viewport_rect, ppp, theme_sig);
-            if next_start + 1 <= total {
+            if next_start < total {
                 prefetch_page(tab, res, next_start + 1, viewport_rect, ppp, theme_sig);
             }
         }
@@ -1146,12 +1146,11 @@ fn prefetch_page(
 
 fn handle_canvas_pan(ui: &Ui, resp: &egui::Response, tool: PointerTool, inking: bool) {
     // While writing, a drag draws; Space, the middle button or two fingers still pan.
-    if inking {
-        if let Some(t) = ui.ctx().input(|i| i.multi_touch())
-            && t.translation_delta != Vec2::ZERO
-        {
-            ui.scroll_with_delta(t.translation_delta);
-        }
+    if inking
+        && let Some(t) = ui.ctx().input(|i| i.multi_touch())
+        && t.translation_delta != Vec2::ZERO
+    {
+        ui.scroll_with_delta(t.translation_delta);
     }
     let tool = if inking {
         PointerTool::SelectText

@@ -11,6 +11,7 @@ use crate::style::YejianPalette;
 use crate::style::art::{StartAction, frontispiece};
 
 #[derive(Debug, Clone)]
+#[allow(clippy::enum_variant_names)]
 pub enum WelcomeAction {
     OpenFileDialog,
     OpenSample,

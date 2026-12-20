@@ -88,6 +88,7 @@ pub enum BackgroundRenderSpec {
 
 /// Toolkit job payload executed off the UI thread.
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ToolkitRequest {
     Extract {
         input: PathBuf,
@@ -1297,7 +1298,7 @@ fn worker_loop(
                             .lock()
                             .ok()
                             .and_then(|m| m.get(&doc_key).copied())
-                            .map_or(true, |min_seq| seq >= min_seq);
+                            .is_none_or(|min_seq| seq >= min_seq);
                     if doc_allowed {
                         let _ = memory_store.save_document(&doc_key, patch);
                     }
