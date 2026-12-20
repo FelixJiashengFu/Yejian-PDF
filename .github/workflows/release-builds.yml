@@ -51,6 +51,8 @@ jobs:
         run: ./scripts/fetch-pdfium.sh mac-arm64
 
       - name: Test release build
+        env:
+          YEJIAN_PDFIUM_LIB_DIR: ${{ github.workspace }}/vendor/pdfium
         run: cargo test --workspace --locked --release
 
       - name: Build release executables
