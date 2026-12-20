@@ -1834,6 +1834,99 @@
       pointer-events: none;
     }
 
+    /* Persistent Inline Error & Retry Cards */
+    .stage-error-card {
+      width: min(460px, calc(100% - 24px));
+      margin: 12px auto 16px;
+      padding: 16px 18px;
+      border-radius: var(--radius-md);
+      background: var(--ui-surface-elevated);
+      border: 1px solid rgba(229, 98, 92, 0.45);
+      box-shadow: var(--ui-drawer-shadow);
+      backdrop-filter: blur(18px) saturate(1.15);
+      -webkit-backdrop-filter: blur(18px) saturate(1.15);
+      color: var(--ui-fg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .stage-error-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #f28b82;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    [data-glass-tone="light"] .stage-error-title {
+      color: #b91c1c;
+    }
+
+    .stage-error-msg {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--ui-fg-muted);
+      word-break: break-word;
+    }
+
+    .stage-error-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 4px;
+      flex-wrap: wrap;
+    }
+
+    .inline-retry-banner {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(229, 98, 92, 0.45);
+      background: rgba(229, 98, 92, 0.12);
+      color: var(--ui-fg);
+      font-size: 12px;
+      line-height: 1.45;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .inline-retry-banner.warn {
+      border-color: rgba(235, 168, 52, 0.48);
+      background: rgba(235, 168, 52, 0.12);
+    }
+
+    .inline-retry-banner.info {
+      border-color: var(--ui-border-strong);
+      background: rgba(128, 128, 128, 0.1);
+    }
+
+    .inline-retry-text {
+      word-break: break-word;
+    }
+
+    .inline-retry-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .outline-error-card {
+      padding: 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(229, 98, 92, 0.42);
+      background: rgba(229, 98, 92, 0.1);
+      color: var(--ui-fg);
+      font-size: 12px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
     /* =========================================================================
        Floating Bottom Capsule Pill
        ========================================================================= */
@@ -3227,6 +3320,7 @@
         </div>
 
         <div class="drawer-body hidden" id="panelNotes" role="tabpanel" aria-labelledby="tabLeftNotes">
+          <div id="annotationSyncBanner" class="inline-retry-banner hidden" role="status" aria-live="polite"></div>
           <div class="notes-section">
             <div class="section-head" style="margin-bottom:0;">
               <h2 class="section-label">页签书签</h2>
@@ -3260,6 +3354,14 @@
 
       <!-- Reading Stage -->
       <main class="stage-scroll" id="stageScroll" tabindex="0" aria-label="PDF 页面阅读区">
+        <div class="stage-error-card hidden" id="stageErrorCard" role="alert" aria-live="assertive">
+          <div class="stage-error-title" id="stageErrorTitle">页面加载失败</div>
+          <div class="stage-error-msg" id="stageErrorMessage"></div>
+          <div class="stage-error-actions">
+            <button class="btn btn-accent btn-sm" id="stageErrorRetryBtn">重试</button>
+            <button class="btn outlined btn-sm hidden" id="stageErrorSecondaryBtn">关闭提示</button>
+          </div>
+        </div>
         <div class="page-spread" id="pageSpread">
           <div class="page-slot is-skeleton" id="pageSlotA" role="region" aria-label="第 1 页，共 1 页">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
@@ -4020,13 +4122,30 @@
         searchMatches: [],
         searchActiveIdx: -1,
 
-        // Server feature detection / caching
+        // Server feature detection / capability state machine ('unknown' | 'supported' | 'unsupported')
         resolvedToolNames: new Map(),
-        serverLegacyRender: false,
-        serverSupportsOutlineTool: true,
-        serverSupportsBookmarksTool: true,
-        serverSupportsReadPagesTool: true,
+        capabilities: {
+          renderExtended: 'unknown',
+          outline: 'unknown',
+          bookmarks: 'unknown',
+          readPages: 'unknown',
+        },
+        outlineError: null,
+        localStorageAvailable: true,
+        annotationSync: {
+          pending: false,
+          failedOp: null, // { type, page, note?, title?, errorMessage, localSaved }
+        },
       };
+
+      const CAPABILITY_STATE = Object.freeze({
+        UNKNOWN: 'unknown',
+        SUPPORTED: 'supported',
+        UNSUPPORTED: 'unsupported',
+      });
+      const MCP_METADATA_TIMEOUT_MS = 20000;
+      const MCP_RENDER_TIMEOUT_MS = 30000;
+      const MAX_LOCAL_PDF_BYTES = 50 * 1024 * 1024; // 50 MiB, matches DEFAULT_MAX_PDF_BYTES
 
       const renderCache = {
         A: null, // { page, img, naturalW, naturalH, dpr, themeApplied, rotationApplied, imageBoxes, requestedZoom }
@@ -4045,10 +4164,102 @@
       let statusHideTimer = null;
       let pendingOpenPayload = null;
       let bootstrapped = false;
+      let stageErrorRetryHandler = null;
+      let stageErrorSecondaryHandler = null;
 
       /* =========================================================================
          4. Zero-Build MCP Apps JSON-RPC Bridge (SEP-1865) + HTTP MCP Transport
          ========================================================================= */
+      class McpTransportError extends Error {
+        constructor(message, opts = {}) {
+          super(message || 'MCP transport error');
+          this.name = 'McpTransportError';
+          this.code = typeof opts.code === 'number' ? opts.code : null;
+          this.status = typeof opts.status === 'number' ? opts.status : null;
+          this.httpStatus = this.status;
+          this.isTimeout = Boolean(opts.isTimeout);
+          this.isNetworkError = Boolean(opts.isNetworkError);
+          this.isError = Boolean(opts.isError);
+          this.method = opts.method || null;
+          this.toolName = opts.toolName || null;
+          this.data = opts.data !== undefined ? opts.data : null;
+          if (opts.cause !== undefined) this.cause = opts.cause;
+        }
+      }
+
+      function getToolTimeoutMs(toolName) {
+        if (
+          toolName === 'yejian_app_render_page' ||
+          toolName === 'yejian_app_thumbnails' ||
+          toolName === 'yejian_app_render_thumbnails' ||
+          toolName === 'yejian_app_open_pdf' ||
+          toolName === 'yejian_app_open_document'
+        ) {
+          return MCP_RENDER_TIMEOUT_MS;
+        }
+        return MCP_METADATA_TIMEOUT_MS;
+      }
+
+      function formatErrorMessage(err) {
+        if (!err) return '发生未知错误';
+        if (err instanceof Error && err.message) return err.message;
+        return String(err);
+      }
+
+      function isUnsupportedToolError(err) {
+        if (!err || typeof err !== 'object') return false;
+        if (err.isTimeout || err.isNetworkError || err.isError) return false;
+        if (typeof err.status === 'number' && err.status >= 500) return false;
+        if (err.code === -32601) return true;
+        if (err.code === -32602) {
+          const msg = String(err.message || '');
+          return /unknown tool|tool\b.*not found|unsupported tool|no such tool/i.test(msg);
+        }
+        return false;
+      }
+
+      function isUnsupportedRenderParamError(err) {
+        if (!err || typeof err !== 'object') return false;
+        if (err.isTimeout || err.isNetworkError || err.isError) return false;
+        if (typeof err.status === 'number' && err.status >= 500) return false;
+        if (isUnsupportedToolError(err)) return false;
+        if (err.code === -32602) {
+          const msg = String(err.message || '');
+          return /invalid|too_big|maximum|zoom|unrecognized|unknown field|additional|unexpected|schema|validation|paper_ink|dpr|scale_factor|target_width|target_height|preserve_images|contrast|sharpen|rotation/i.test(
+            msg
+          );
+        }
+        return false;
+      }
+
+      function canUseCapability(capName) {
+        return state.capabilities[capName] !== CAPABILITY_STATE.UNSUPPORTED;
+      }
+
+      function markCapabilitySupported(capName) {
+        state.capabilities[capName] = CAPABILITY_STATE.SUPPORTED;
+      }
+
+      function handleCapabilityError(capName, err) {
+        if (isUnsupportedToolError(err)) {
+          state.capabilities[capName] = CAPABILITY_STATE.UNSUPPORTED;
+          return CAPABILITY_STATE.UNSUPPORTED;
+        }
+        return 'retryable';
+      }
+
+      function resetRenderCapability() {
+        state.capabilities.renderExtended = CAPABILITY_STATE.UNKNOWN;
+      }
+
+      function resetAllCapabilities() {
+        state.resolvedToolNames.clear();
+        state.capabilities.renderExtended = CAPABILITY_STATE.UNKNOWN;
+        state.capabilities.outline = CAPABILITY_STATE.UNKNOWN;
+        state.capabilities.bookmarks = CAPABILITY_STATE.UNKNOWN;
+        state.capabilities.readPages = CAPABILITY_STATE.UNKNOWN;
+      }
+
       class McpAppBridge {
         constructor() {
           this.nextId = 1;
@@ -4080,7 +4291,14 @@
             this.pending.delete(msg.id);
             window.clearTimeout(entry.timer);
             if (msg.error) {
-              entry.reject(new Error(msg.error.message || `JSON-RPC error ${msg.error.code}`));
+              entry.reject(
+                new McpTransportError(msg.error.message || `JSON-RPC error ${msg.error.code}`, {
+                  code: typeof msg.error.code === 'number' ? msg.error.code : null,
+                  data: msg.error.data,
+                  method: entry.method,
+                  toolName: entry.toolName,
+                })
+              );
             } else {
               entry.resolve(msg.result);
             }
@@ -4114,14 +4332,21 @@
           }
         }
 
-        request(method, params, timeoutMs = 20000) {
+        request(method, params, timeoutMs = MCP_METADATA_TIMEOUT_MS) {
+          const toolName = params && typeof params.name === 'string' ? params.name : null;
           return new Promise((resolve, reject) => {
             const id = this.nextId++;
             const timer = window.setTimeout(() => {
               this.pending.delete(id);
-              reject(new Error(`Host request timed out: ${method}`));
+              reject(
+                new McpTransportError(`Host request timed out: ${method}`, {
+                  isTimeout: true,
+                  method,
+                  toolName,
+                })
+              );
             }, timeoutMs);
-            this.pending.set(id, { resolve, reject, timer });
+            this.pending.set(id, { resolve, reject, timer, method, toolName });
             this._post({ jsonrpc: '2.0', id, method, params: params || {} });
           });
         }
@@ -4171,7 +4396,7 @@
         }
 
         callServerTool(name, args) {
-          return this.request('tools/call', { name, arguments: stripNullish(args) }, 30000);
+          return this.request('tools/call', { name, arguments: stripNullish(args) }, getToolTimeoutMs(name));
         }
 
         sendMessage(text) {
@@ -4208,7 +4433,15 @@
         return out;
       }
 
-      async function postMcp(connection, method, params, notification = false) {
+      async function postMcp(connection, method, params, notification = false, timeoutMs = null) {
+        const toolName = method === 'tools/call' && params && typeof params.name === 'string' ? params.name : null;
+        const effectiveTimeoutMs =
+          typeof timeoutMs === 'number' && timeoutMs > 0
+            ? timeoutMs
+            : toolName
+              ? getToolTimeoutMs(toolName)
+              : MCP_METADATA_TIMEOUT_MS;
+
         const headers = {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
@@ -4224,50 +4457,96 @@
         }
         const payload = { jsonrpc: '2.0', method, params };
         if (!notification) payload.id = connection.nextId++;
-        let resp;
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        let timedOut = false;
+        const timer =
+          controller && effectiveTimeoutMs > 0
+            ? window.setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+              }, effectiveTimeoutMs)
+            : null;
+
         try {
-          resp = await fetch(connection.url, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(payload),
-          });
-        } catch (cause) {
-          const netErr = new Error(cause instanceof Error ? cause.message : String(cause));
-          netErr.kind = 'network';
-          throw netErr;
-        }
-        if (!resp.ok) {
-          if (resp.status === 404 && state.httpConnection === connection) {
-            state.httpConnection = null;
+          let resp;
+          try {
+            resp = await fetch(connection.url, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload),
+              signal: controller ? controller.signal : undefined,
+            });
+          } catch (err) {
+            if (timedOut || (err && err.name === 'AbortError')) {
+              throw new McpTransportError(
+                `HTTP MCP request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s: ${toolName || method}`,
+                { isTimeout: true, method, toolName, cause: err }
+              );
+            }
+            throw new McpTransportError(
+              (err && err.message) || `Network error calling ${toolName || method}`,
+              { isNetworkError: true, method, toolName, cause: err }
+            );
           }
-          const httpErr = new Error(`HTTP ${resp.status} calling ${method}`);
-          httpErr.kind = 'http';
-          httpErr.status = resp.status;
-          throw httpErr;
+
+          if (!resp.ok) {
+            if (resp.status === 404 && state.httpConnection === connection) {
+              state.httpConnection = null;
+            }
+            throw new McpTransportError(`HTTP ${resp.status} calling ${toolName || method}`, {
+              status: resp.status,
+              method,
+              toolName,
+            });
+          }
+
+          const sid = resp.headers.get('Mcp-Session-Id');
+          if (sid) connection.sessionId = sid;
+          if (notification) return;
+
+          const ct = resp.headers.get('content-type') || '';
+          let json;
+          try {
+            if (ct.includes('text/event-stream')) {
+              const text = await resp.text();
+              const dataLines = text
+                .split(/\r?\n/)
+                .filter((l) => l.startsWith('data:'))
+                .map((l) => l.slice(5).trim())
+                .filter(Boolean);
+              json = JSON.parse(dataLines[dataLines.length - 1] || '{}');
+            } else {
+              json = await resp.json();
+            }
+          } catch (err) {
+            if (timedOut || (err && err.name === 'AbortError')) {
+              throw new McpTransportError(
+                `HTTP MCP response timed out after ${Math.round(effectiveTimeoutMs / 1000)}s: ${toolName || method}`,
+                { isTimeout: true, status: resp.status, method, toolName, cause: err }
+              );
+            }
+            throw new McpTransportError(`Invalid MCP response calling ${toolName || method}`, {
+              status: resp.status,
+              isNetworkError: true,
+              method,
+              toolName,
+              cause: err,
+            });
+          }
+
+          if (json && json.error) {
+            throw new McpTransportError(json.error.message || `MCP error ${json.error.code}`, {
+              code: typeof json.error.code === 'number' ? json.error.code : null,
+              status: resp.status,
+              data: json.error.data,
+              method,
+              toolName,
+            });
+          }
+          return json ? json.result : undefined;
+        } finally {
+          if (timer !== null) window.clearTimeout(timer);
         }
-        const sid = resp.headers.get('Mcp-Session-Id');
-        if (sid) connection.sessionId = sid;
-        if (notification) return;
-        const ct = resp.headers.get('content-type') || '';
-        let json;
-        if (ct.includes('text/event-stream')) {
-          const text = await resp.text();
-          const dataLines = text
-            .split(/\r?\n/)
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trim())
-            .filter(Boolean);
-          json = JSON.parse(dataLines[dataLines.length - 1] || '{}');
-        } else {
-          json = await resp.json();
-        }
-        if (json.error) {
-          const rpcErr = new Error(json.error.message || `MCP error ${json.error.code}`);
-          rpcErr.kind = 'rpc';
-          rpcErr.code = json.error.code;
-          throw rpcErr;
-        }
-        return json.result;
       }
 
       function formatMcpConnectError(err) {
@@ -4275,19 +4554,22 @@
         if (err.kind === 'invalid-url') {
           return '请输入以 http:// 或 https:// 开头的有效 MCP 服务地址。';
         }
+        if (err.isTimeout) {
+          return '连接超时：服务长时间未响应，请确认 yejian-pdf-mcp --http 正常运行后重试。';
+        }
         if (err.status === 401) {
           return '认证失败 (HTTP 401)：服务需要有效的 API key，请填写或核对密钥后重试。';
         }
         if (err.status === 403) {
           return '来源被拒绝 (HTTP 403)：当前页面来源不在服务允许列表中。请直接访问服务提供的 /reader 页面，或配置 YEJIAN_MCP_ALLOWED_ORIGINS。';
         }
-        if (err.kind === 'network') {
+        if (err.isNetworkError || err.kind === 'network') {
           if (window.location.protocol === 'file:') {
             return '无法连接到本地服务（网络错误或跨域被拦截）：请确认 yejian-pdf-mcp --http 已启动，并直接在浏览器打开服务端提供的 /reader 地址。';
           }
           return '无法连接到服务器（网络错误或地址不可达）：请确认 yejian-pdf-mcp --http 正在运行且地址与端口正确。';
         }
-        if (err.kind === 'http') {
+        if (err.kind === 'http' || (typeof err.status === 'number' && err.status >= 400)) {
           return `连接失败 (HTTP ${err.status})：请确认地址指向正确的 /mcp 端点。`;
         }
         return `连接失败：${err.message || String(err)}`;
@@ -4355,14 +4637,17 @@
         }
         const connection = state.httpConnection;
         await connection.ready;
-        return postMcp(connection, 'tools/call', { name, arguments: stripNullish(args) });
+        return postMcp(connection, 'tools/call', { name, arguments: stripNullish(args) }, false, getToolTimeoutMs(name));
       }
 
-      function extractToolJson(res) {
+      function extractToolJson(res, toolName = null) {
         if (!res || typeof res !== 'object') return {};
         if (res.isError) {
           const errItem = Array.isArray(res.content) ? res.content.find((c) => c.type === 'text') : null;
-          throw new Error((errItem && errItem.text) || '工具调用失败');
+          throw new McpTransportError((errItem && errItem.text) || '工具调用失败', {
+            isError: true,
+            toolName,
+          });
         }
         if (res.structuredContent && typeof res.structuredContent === 'object') {
           return res.structuredContent;
@@ -4381,11 +4666,11 @@
       async function invokeRawTool(name, args) {
         if (state.mode === 'mcp-host') {
           const res = await mcpBridge.callServerTool(name, args);
-          return extractToolJson(res);
+          return extractToolJson(res, name);
         }
         if (state.mode === 'http-mcp') {
           const res = await callHttpMcpTool(name, args);
-          return extractToolJson(res);
+          return extractToolJson(res, name);
         }
         return demoHandleTool(name, args);
       }
@@ -4402,13 +4687,12 @@
             return out;
           } catch (err) {
             lastErr = err;
-            const msg = String(err && err.message ? err.message : err);
-            if (!/(not found|unknown tool|unsupported|-32601|-32602)/i.test(msg)) {
+            if (!isUnsupportedToolError(err)) {
               throw err;
             }
           }
         }
-        throw lastErr || new Error(`Tool unavailable: ${names.join(', ')}`);
+        throw lastErr || new McpTransportError(`Tool unavailable: ${names.join(', ')}`, { code: -32601 });
       }
 
       /* =========================================================================
@@ -5313,10 +5597,41 @@
         }
         appearanceRenderTimer = window.setTimeout(() => {
           appearanceRenderTimer = null;
-          if (!state.serverLegacyRender) {
+          if (canUseCapability('renderExtended')) {
             void renderVisiblePages(true);
           }
         }, delayMs);
+      }
+
+      function showStageError(title, message, retryLabel, onRetry, secondaryLabel = null, onSecondary = null) {
+        const card = $('stageErrorCard');
+        $('stageErrorTitle').textContent = title || '操作失败';
+        $('stageErrorMessage').textContent = message || '请检查 MCP 服务连接后重试。';
+        const retryBtn = $('stageErrorRetryBtn');
+        retryBtn.textContent = retryLabel || '重试';
+        stageErrorRetryHandler = typeof onRetry === 'function' ? onRetry : null;
+        retryBtn.classList.toggle('hidden', !stageErrorRetryHandler);
+
+        const secBtn = $('stageErrorSecondaryBtn');
+        if (secondaryLabel && typeof onSecondary === 'function') {
+          secBtn.textContent = secondaryLabel;
+          stageErrorSecondaryHandler = onSecondary;
+          secBtn.classList.remove('hidden');
+        } else if (renderCache.A) {
+          secBtn.textContent = '关闭提示';
+          stageErrorSecondaryHandler = () => hideStageError();
+          secBtn.classList.remove('hidden');
+        } else {
+          stageErrorSecondaryHandler = null;
+          secBtn.classList.add('hidden');
+        }
+        card.classList.remove('hidden');
+      }
+
+      function hideStageError() {
+        $('stageErrorCard').classList.add('hidden');
+        stageErrorRetryHandler = null;
+        stageErrorSecondaryHandler = null;
       }
 
       /* =========================================================================
@@ -5579,17 +5894,17 @@
         });
 
         let res;
-        if (!state.serverLegacyRender) {
+        if (canUseCapability('renderExtended')) {
           try {
             res = await invokeRawTool('yejian_app_render_page', fullArgs);
+            markCapabilitySupported('renderExtended');
           } catch (err) {
-            const msg = String(err && err.message ? err.message : err);
-            if (/invalid|too_big|maximum|zoom|unrecognized|schema|validation/i.test(msg)) {
-              state.serverLegacyRender = true;
+            if (isUnsupportedRenderParamError(err)) {
               res = await invokeRawTool(
                 'yejian_app_render_page',
                 Object.assign({}, baseArgs, { zoom: clamp(state.zoom, 50, 250) })
               );
+              state.capabilities.renderExtended = CAPABILITY_STATE.UNSUPPORTED;
             } else {
               throw err;
             }
@@ -5623,12 +5938,13 @@
           state.pageAspect = naturalH / Math.max(1, naturalW);
         }
 
+        const isLegacyRender = state.capabilities.renderExtended === CAPABILITY_STATE.UNSUPPORTED;
         return {
           page: pageNum,
           img,
           naturalW,
           naturalH,
-          dpr: typeof res.dpr === 'number' ? res.dpr : typeof res.scaleFactor === 'number' ? res.scaleFactor : state.serverLegacyRender ? 1 : dpr,
+          dpr: typeof res.dpr === 'number' ? res.dpr : typeof res.scaleFactor === 'number' ? res.scaleFactor : isLegacyRender ? 1 : dpr,
           themeApplied: Boolean(res.themeApplied || res.serverThemed),
           rotationApplied: Boolean(res.rotationApplied),
           imageBoxes: Array.isArray(res.imageBoxes) ? res.imageBoxes : [],
@@ -5649,6 +5965,7 @@
         const hasPageB = state.dualPage && pageA + 1 <= state.totalPages;
         const pageB = hasPageB ? pageA + 1 : null;
 
+        hideStageError();
         updateNavigationUi();
         setStageRenderProgress(true);
         if (!silent) {
@@ -5697,6 +6014,7 @@
             clearCanvasPreviewFilters();
             setStageRenderProgress(false);
           }
+          hideStageError();
           updateZoomControls();
           updateBookmarkIndicators();
           setStatus(null);
@@ -5707,7 +6025,17 @@
               clearCanvasPreviewFilters();
               setStageRenderProgress(false);
             }
-            setStatus(err instanceof Error ? err.message : String(err), 5000);
+            const msg = formatErrorMessage(err);
+            setStatus(null);
+            showStageError(
+              hasPageB ? `第 ${pageA}–${pageB} 页渲染失败` : `第 ${pageA} 页渲染失败`,
+              msg,
+              '重试渲染',
+              () => {
+                resetRenderCapability();
+                void renderVisiblePages();
+              }
+            );
           }
         }
       }
@@ -5989,7 +6317,11 @@
 
         $('noteEditorLabel').textContent = `第 ${state.page} 页阅读笔记`;
         const currentNote = state.notes.find((n) => n.page === state.page);
-        if (document.activeElement !== $('noteInput')) {
+        const failedDraftForPage =
+          state.annotationSync.failedOp &&
+          state.annotationSync.failedOp.type === 'save_note' &&
+          state.annotationSync.failedOp.page === state.page;
+        if (document.activeElement !== $('noteInput') && !failedDraftForPage) {
           $('noteInput').value = currentNote ? currentNote.content : '';
         }
         updateBookmarkIndicators();
@@ -6195,7 +6527,8 @@
       }
 
       async function loadOutline() {
-        if (!state.outline.length && state.serverSupportsOutlineTool && state.mode !== 'demo') {
+        if (!state.outline.length && canUseCapability('outline') && state.mode !== 'demo') {
+          state.outlineError = null;
           try {
             const res = await invokeRawTool('yejian_app_get_outline', {
               doc_id: state.docId || undefined,
@@ -6203,11 +6536,15 @@
               use_sample: state.useSample ? true : undefined,
               password: state.password || undefined,
             });
+            markCapabilitySupported('outline');
             if (Array.isArray(res.outline)) {
               state.outline = res.outline;
             }
-          } catch {
-            state.serverSupportsOutlineTool = false;
+          } catch (err) {
+            const capStatus = handleCapabilityError('outline', err);
+            if (capStatus !== CAPABILITY_STATE.UNSUPPORTED) {
+              state.outlineError = formatErrorMessage(err);
+            }
           }
         }
         renderOutlineTree();
@@ -6229,8 +6566,27 @@
 
       function renderOutlineTree() {
         const list = $('outlineTree');
+        if (state.outlineError) {
+          list.innerHTML = `<li class="outline-error-card" role="alert">
+            <div>目录加载失败：${escapeHtml(state.outlineError)}</div>
+            <div><button class="btn btn-accent btn-sm" id="retryOutlineBtn">重试加载目录</button></div>
+          </li>`;
+          const retryBtn = $('retryOutlineBtn');
+          if (retryBtn) {
+            retryBtn.onclick = () => {
+              state.outlineError = null;
+              void loadOutline();
+            };
+          }
+          return;
+        }
         const items = flattenOutline(state.outline);
         if (!items.length) {
+          if (state.capabilities.outline === CAPABILITY_STATE.UNSUPPORTED && state.mode !== 'demo') {
+            list.innerHTML =
+              '<li class="empty-state">当前 MCP 服务不支持目录提取工具。<br/>可切换「缩略图」或「笔记」快速导航。</li>';
+            return;
+          }
           list.innerHTML = '<li class="empty-state">当前文档未包含目录大纲。<br/>可切换「缩略图」或「笔记」快速导航。</li>';
           return;
         }
@@ -6331,29 +6687,145 @@
             localNotesStorageKey(),
             JSON.stringify({ bookmarks: state.bookmarks, notes: state.notes })
           );
-        } catch {
-          // Sandboxed MCP iframe blocks localStorage; server persistence handles it
+          state.localStorageAvailable = true;
+          return { ok: true, error: null };
+        } catch (err) {
+          // Sandboxed MCP iframe blocks localStorage; caller must surface storage status honestly
+          state.localStorageAvailable = false;
+          return { ok: false, error: err };
+        }
+      }
+
+      function renderAnnotationSyncBanner() {
+        const banner = $('annotationSyncBanner');
+        if (!banner) return;
+        const saveBtn = $('saveNoteBtn');
+        if (saveBtn) {
+          saveBtn.disabled = state.annotationSync.pending;
+          saveBtn.textContent = state.annotationSync.pending ? '保存中…' : '保存笔记';
+        }
+
+        if (state.annotationSync.pending) {
+          banner.className = 'inline-retry-banner info';
+          banner.innerHTML = '<div class="inline-retry-text">正在将书签与笔记同步到服务器…</div>';
+          return;
+        }
+
+        const failed = state.annotationSync.failedOp;
+        if (failed) {
+          let label = '书签与笔记同步失败';
+          if (failed.type === 'save_note') label = `第 ${failed.page} 页笔记未能保存到服务器`;
+          else if (failed.type === 'delete_note') label = `第 ${failed.page} 页笔记删除未能同步到服务器`;
+          else if (failed.type === 'add_bookmark') label = `第 ${failed.page} 页书签未能保存到服务器`;
+          else if (failed.type === 'remove_bookmark') label = `第 ${failed.page} 页书签移除未能同步到服务器`;
+          else if (failed.type === 'load') label = '从服务器加载书签与笔记失败';
+
+          const storageNote =
+            failed.type === 'load'
+              ? failed.localSaved
+                ? '已暂时展示本地缓存内容。'
+                : '当前沙箱环境无法读取本地缓存。'
+              : failed.localSaved
+                ? '草稿已暂存于本地缓存，尚未持久化到服务器。'
+                : '当前沙箱环境禁止写入本地存储（localStorage），未完成服务器同步前刷新页面将丢失更改。';
+
+          banner.className = 'inline-retry-banner';
+          banner.innerHTML = `<div class="inline-retry-text"><strong>${escapeHtml(label)}</strong>：${escapeHtml(
+            failed.errorMessage
+          )}<br/>${escapeHtml(storageNote)}</div>
+            <div class="inline-retry-actions">
+              <button class="btn btn-accent btn-sm" id="retryAnnotationSyncBtn">重试同步</button>
+              <button class="btn outlined btn-sm" id="dismissAnnotationSyncBtn">忽略</button>
+            </div>`;
+          const retryBtn = $('retryAnnotationSyncBtn');
+          if (retryBtn) retryBtn.onclick = () => void retryFailedAnnotationOp();
+          const dismissBtn = $('dismissAnnotationSyncBtn');
+          if (dismissBtn) {
+            dismissBtn.onclick = () => {
+              state.annotationSync.failedOp = null;
+              renderAnnotationSyncBanner();
+            };
+          }
+          return;
+        }
+
+        if (state.mode !== 'demo' && state.capabilities.bookmarks === CAPABILITY_STATE.UNSUPPORTED) {
+          if (!state.localStorageAvailable) {
+            banner.className = 'inline-retry-banner warn';
+            banner.innerHTML =
+              '<div class="inline-retry-text">当前 MCP 服务不支持书签/笔记工具，且沙箱环境禁止本地存储，书签与笔记仅在本次会话内有效。</div>';
+          } else {
+            banner.className = 'inline-retry-banner info';
+            banner.innerHTML =
+              '<div class="inline-retry-text">当前 MCP 服务不支持书签/笔记工具，已切换为浏览器本地存储。</div>';
+          }
+          return;
+        }
+
+        if (state.mode === 'demo' && !state.localStorageAvailable) {
+          banner.className = 'inline-retry-banner warn';
+          banner.innerHTML =
+            '<div class="inline-retry-text">当前环境禁止本地存储（localStorage），书签与笔记仅在本次会话内有效。</div>';
+          return;
+        }
+
+        banner.className = 'inline-retry-banner hidden';
+        banner.innerHTML = '';
+      }
+
+      async function retryFailedAnnotationOp() {
+        const op = state.annotationSync.failedOp;
+        if (!op || state.annotationSync.pending) return;
+        if (op.type === 'load') {
+          state.annotationSync.failedOp = null;
+          await loadBookmarksAndNotes();
+          return;
+        }
+        if (op.type === 'save_note') {
+          if (state.page === op.page && !$('noteInput').value.trim() && op.note) {
+            $('noteInput').value = op.note;
+          }
+          await persistNoteToServer(op.page, op.note, op.localSaved);
+          return;
+        }
+        if (op.type === 'delete_note') {
+          await persistDeleteNoteToServer(op.page, op.localSaved);
+          return;
+        }
+        if (op.type === 'add_bookmark' || op.type === 'remove_bookmark') {
+          await persistBookmarkToServer(op.page, op.type === 'add_bookmark', op.title || `第 ${op.page} 页`, op.localSaved);
         }
       }
 
       async function loadBookmarksAndNotes() {
         let loadedFromServer = false;
-        if (state.serverSupportsBookmarksTool && state.mode !== 'demo' && state.docKey) {
+        let loadError = null;
+        if (canUseCapability('bookmarks') && state.mode !== 'demo' && state.docKey) {
           try {
             const res = await invokeRawTool('yejian_app_bookmarks_notes', {
               action: 'list',
               doc_key: state.docKey,
             });
+            markCapabilitySupported('bookmarks');
             if (Array.isArray(res.bookmarks)) state.bookmarks = res.bookmarks;
             if (Array.isArray(res.notes)) state.notes = res.notes;
             loadedFromServer = true;
-          } catch {
-            state.serverSupportsBookmarksTool = false;
+            if (state.annotationSync.failedOp && state.annotationSync.failedOp.type === 'load') {
+              state.annotationSync.failedOp = null;
+            }
+          } catch (err) {
+            const capStatus = handleCapabilityError('bookmarks', err);
+            if (capStatus !== CAPABILITY_STATE.UNSUPPORTED) {
+              loadError = err;
+            }
           }
         }
+        let localReadOk = false;
         if (!loadedFromServer) {
           try {
             const raw = window.localStorage.getItem(localNotesStorageKey());
+            state.localStorageAvailable = true;
+            localReadOk = true;
             if (raw) {
               const parsed = JSON.parse(raw);
               state.bookmarks = Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [];
@@ -6370,12 +6842,23 @@
               ];
             }
           } catch {
+            state.localStorageAvailable = false;
+            localReadOk = false;
             if (state.mode === 'demo' && !state.bookmarks.length) {
               state.bookmarks = [{ page: 2, title: 'HiDPI 与多通道光谱图' }];
             }
           }
         }
+        if (loadError) {
+          state.annotationSync.failedOp = {
+            type: 'load',
+            page: state.page,
+            errorMessage: formatErrorMessage(loadError),
+            localSaved: localReadOk,
+          };
+        }
         renderBookmarksAndNotes();
+        renderAnnotationSyncBanner();
       }
 
       function createBookmarkRowElement(b) {
@@ -6538,79 +7021,209 @@
         updateBookmarkIndicators();
       }
 
+      async function persistBookmarkToServer(pageNum, shouldAdd, title, localSaved) {
+        state.annotationSync.pending = true;
+        renderAnnotationSyncBanner();
+        setStatus(shouldAdd ? `正在保存第 ${pageNum} 页书签…` : `正在移除第 ${pageNum} 页书签…`);
+        try {
+          await invokeRawTool('yejian_app_bookmarks_notes', {
+            action: shouldAdd ? 'add_bookmark' : 'remove_bookmark',
+            doc_key: state.docKey,
+            page: pageNum,
+            title,
+          });
+          markCapabilitySupported('bookmarks');
+          state.annotationSync.pending = false;
+          state.annotationSync.failedOp = null;
+          renderAnnotationSyncBanner();
+          setStatus(shouldAdd ? `已收藏第 ${pageNum} 页` : `已取消第 ${pageNum} 页书签`, 2000);
+        } catch (err) {
+          state.annotationSync.pending = false;
+          const capStatus = handleCapabilityError('bookmarks', err);
+          if (capStatus === CAPABILITY_STATE.UNSUPPORTED) {
+            state.annotationSync.failedOp = null;
+            setStatus(
+              localSaved
+                ? '服务器不支持书签工具，已保存到本地缓存'
+                : '服务器不支持书签工具且当前环境禁止本地存储，书签仅本次会话有效',
+              4000
+            );
+          } else {
+            state.annotationSync.failedOp = {
+              type: shouldAdd ? 'add_bookmark' : 'remove_bookmark',
+              page: pageNum,
+              title,
+              errorMessage: formatErrorMessage(err),
+              localSaved,
+            };
+            setStatus('书签同步失败，请在「笔记」侧栏点击重试', 4000);
+          }
+          renderAnnotationSyncBanner();
+        }
+      }
+
       async function toggleBookmarkForPage(pageNum, forceAdd = null) {
+        if (state.annotationSync.pending) return;
         const idx = state.bookmarks.findIndex((b) => b.page === pageNum);
         const shouldAdd = forceAdd !== null ? forceAdd : idx === -1;
+        const title = `第 ${pageNum} 页`;
         if (shouldAdd && idx === -1) {
-          state.bookmarks.push({ page: pageNum, title: `第 ${pageNum} 页`, createdAt: new Date().toISOString() });
+          state.bookmarks.push({ page: pageNum, title, createdAt: new Date().toISOString() });
         } else if (!shouldAdd && idx !== -1) {
           state.bookmarks.splice(idx, 1);
         }
         renderBookmarksAndNotes();
-        persistLocalAnnotations();
-        if (state.serverSupportsBookmarksTool && state.mode !== 'demo' && state.docKey) {
-          try {
-            await invokeRawTool('yejian_app_bookmarks_notes', {
-              action: shouldAdd ? 'add_bookmark' : 'remove_bookmark',
-              doc_key: state.docKey,
-              page: pageNum,
-              title: `第 ${pageNum} 页`,
-            });
-          } catch {
-            state.serverSupportsBookmarksTool = false;
+        const localRes = persistLocalAnnotations();
+        if (canUseCapability('bookmarks') && state.mode !== 'demo' && state.docKey) {
+          await persistBookmarkToServer(pageNum, shouldAdd, title, localRes.ok);
+        } else {
+          renderAnnotationSyncBanner();
+          if (localRes.ok) {
+            setStatus(shouldAdd ? `已收藏第 ${pageNum} 页` : `已取消第 ${pageNum} 页书签`, 2000);
+          } else {
+            setStatus('当前环境禁止本地存储，书签仅在本次会话有效', 3500);
           }
         }
       }
 
+      async function persistNoteToServer(pageNum, text, localSaved) {
+        state.annotationSync.pending = true;
+        renderAnnotationSyncBanner();
+        setStatus(`正在保存第 ${pageNum} 页笔记…`);
+        try {
+          await invokeRawTool('yejian_app_bookmarks_notes', {
+            action: 'save_note',
+            doc_key: state.docKey,
+            page: pageNum,
+            note: text,
+          });
+          markCapabilitySupported('bookmarks');
+          state.annotationSync.pending = false;
+          state.annotationSync.failedOp = null;
+          renderBookmarksAndNotes();
+          renderAnnotationSyncBanner();
+          setStatus(`已保存第 ${pageNum} 页笔记`, 2000);
+        } catch (err) {
+          state.annotationSync.pending = false;
+          if (state.page === pageNum) {
+            $('noteInput').value = text;
+          }
+          const capStatus = handleCapabilityError('bookmarks', err);
+          if (capStatus === CAPABILITY_STATE.UNSUPPORTED) {
+            state.annotationSync.failedOp = null;
+            setStatus(
+              localSaved
+                ? '服务器不支持笔记工具，已保存到本地缓存'
+                : '服务器不支持笔记工具且当前环境禁止本地存储，笔记仅本次会话有效',
+              4500
+            );
+          } else {
+            state.annotationSync.failedOp = {
+              type: 'save_note',
+              page: pageNum,
+              note: text,
+              errorMessage: formatErrorMessage(err),
+              localSaved,
+            };
+            setStatus(null);
+          }
+          renderAnnotationSyncBanner();
+        }
+      }
+
       async function saveCurrentPageNote() {
+        if (state.annotationSync.pending) return;
+        const pageNum = state.page;
         const text = $('noteInput').value.trim();
         if (!text) {
-          await deleteNoteForPage(state.page);
+          await deleteNoteForPage(pageNum);
           return;
         }
-        const existing = state.notes.find((n) => n.page === state.page);
+        const existing = state.notes.find((n) => n.page === pageNum);
         if (existing) {
           existing.content = text;
           existing.updatedAt = new Date().toISOString();
         } else {
           state.notes.push({
             id: `note-${Date.now()}`,
-            page: state.page,
+            page: pageNum,
             content: text,
             updatedAt: new Date().toISOString(),
           });
         }
         renderBookmarksAndNotes();
-        persistLocalAnnotations();
-        setStatus(`已保存第 ${state.page} 页笔记`, 2000);
-        if (state.serverSupportsBookmarksTool && state.mode !== 'demo' && state.docKey) {
-          try {
-            await invokeRawTool('yejian_app_bookmarks_notes', {
-              action: 'save_note',
-              doc_key: state.docKey,
-              page: state.page,
-              note: text,
-            });
-          } catch {
-            state.serverSupportsBookmarksTool = false;
+        const localRes = persistLocalAnnotations();
+        if (canUseCapability('bookmarks') && state.mode !== 'demo' && state.docKey) {
+          await persistNoteToServer(pageNum, text, localRes.ok);
+        } else {
+          renderAnnotationSyncBanner();
+          if (localRes.ok) {
+            setStatus(
+              state.mode === 'demo'
+                ? `已保存第 ${pageNum} 页笔记`
+                : `已本地保存第 ${pageNum} 页笔记（服务器不支持同步）`,
+              2400
+            );
+          } else {
+            setStatus(`第 ${pageNum} 页笔记未能持久化（当前环境禁止本地存储，仅本次会话有效）`, 4200);
           }
         }
       }
 
+      async function persistDeleteNoteToServer(pageNum, localSaved) {
+        state.annotationSync.pending = true;
+        renderAnnotationSyncBanner();
+        setStatus(`正在删除第 ${pageNum} 页笔记…`);
+        try {
+          await invokeRawTool('yejian_app_bookmarks_notes', {
+            action: 'delete_note',
+            doc_key: state.docKey,
+            page: pageNum,
+          });
+          markCapabilitySupported('bookmarks');
+          state.annotationSync.pending = false;
+          state.annotationSync.failedOp = null;
+          renderBookmarksAndNotes();
+          renderAnnotationSyncBanner();
+          setStatus(`已删除第 ${pageNum} 页笔记`, 2000);
+        } catch (err) {
+          state.annotationSync.pending = false;
+          const capStatus = handleCapabilityError('bookmarks', err);
+          if (capStatus === CAPABILITY_STATE.UNSUPPORTED) {
+            state.annotationSync.failedOp = null;
+            setStatus(
+              localSaved
+                ? '服务器不支持笔记工具，已在本地删除'
+                : '服务器不支持笔记工具且当前环境禁止本地存储，更改仅本次会话有效',
+              4000
+            );
+          } else {
+            state.annotationSync.failedOp = {
+              type: 'delete_note',
+              page: pageNum,
+              errorMessage: formatErrorMessage(err),
+              localSaved,
+            };
+            setStatus(null);
+          }
+          renderAnnotationSyncBanner();
+        }
+      }
+
       async function deleteNoteForPage(pageNum) {
+        if (state.annotationSync.pending) return;
         state.notes = state.notes.filter((n) => n.page !== pageNum);
         if (pageNum === state.page) $('noteInput').value = '';
         renderBookmarksAndNotes();
-        persistLocalAnnotations();
-        if (state.serverSupportsBookmarksTool && state.mode !== 'demo' && state.docKey) {
-          try {
-            await invokeRawTool('yejian_app_bookmarks_notes', {
-              action: 'delete_note',
-              doc_key: state.docKey,
-              page: pageNum,
-            });
-          } catch {
-            state.serverSupportsBookmarksTool = false;
+        const localRes = persistLocalAnnotations();
+        if (canUseCapability('bookmarks') && state.mode !== 'demo' && state.docKey) {
+          await persistDeleteNoteToServer(pageNum, localRes.ok);
+        } else {
+          renderAnnotationSyncBanner();
+          if (localRes.ok) {
+            setStatus(`已删除第 ${pageNum} 页笔记`, 2000);
+          } else {
+            setStatus('当前环境禁止本地存储，删除仅在本次会话有效', 3500);
           }
         }
       }
@@ -6849,6 +7462,11 @@
 
       async function openPdfSource(args) {
         cancelActiveSearch();
+        hideStageError();
+        resetRenderCapability();
+        state.outlineError = null;
+        state.annotationSync.failedOp = null;
+        renderAnnotationSyncBanner();
         setStatus('正在解析 PDF 文档…');
         try {
           const reqArgs = Object.assign({}, args);
@@ -6910,14 +7528,15 @@
             // optional
           }
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = formatErrorMessage(err);
+          setStatus(null);
           if (/password|密码|encrypted|加密/i.test(msg)) {
             $('passwordPromptHint').textContent = msg;
             $('passwordInput').value = '';
             $('passwordInput').dataset.pendingArgs = JSON.stringify(args);
             overlayFocusManager.open('passwordModal');
           }
-          setStatus(msg, 5000);
+          showStageError('文档打开失败', msg, '重试打开', () => void openPdfSource(args));
         }
       }
 
@@ -6930,6 +7549,21 @@
           setStatus('独立演示模式下无法本地解码 PDF；请在「打开文档」中连接本地 yejian-pdf-mcp HTTP 服务，或在宿主中运行。', 5500);
           return;
         }
+        if (typeof file.size === 'number' && file.size === 0) {
+          const emptyMsg = `文件「${file.name}」为空（0 字节），无法作为 PDF 打开。`;
+          setStatus(null);
+          showStageError('无法读取本地 PDF', emptyMsg, '重新选择 PDF', () => $('fileInput').click());
+          return;
+        }
+        if (typeof file.size === 'number' && file.size > MAX_LOCAL_PDF_BYTES) {
+          const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+          const limitMb = Math.round(MAX_LOCAL_PDF_BYTES / (1024 * 1024));
+          const limitMsg = `文件「${file.name}」大小为 ${sizeMb} MB，超过浏览器传输上限（${limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的 PDF 文件。`;
+          setStatus(null);
+          showStageError('本地 PDF 超出大小限制', limitMsg, '重新选择 PDF', () => $('fileInput').click());
+          return;
+        }
+        hideStageError();
         setStatus(`正在读取 ${file.name}…`);
         const reader = new FileReader();
         reader.onload = () => {
@@ -6938,7 +7572,36 @@
           const base64 = idx !== -1 ? dataUrl.slice(idx + 1) : dataUrl;
           void openPdfSource({ pdf_base64: base64, file_name: file.name });
         };
-        reader.readAsDataURL(file);
+        reader.onerror = () => {
+          const detail = reader.error && reader.error.message ? `（${reader.error.message}）` : '';
+          const readErrMsg = `读取本地文件「${file.name}」失败${detail}。请确认文件未被移动或权限受限，然后重试。`;
+          setStatus(null);
+          showStageError(
+            '本地 PDF 读取失败',
+            readErrMsg,
+            '重试读取',
+            () => void handleLocalPdfFile(file),
+            '重新选择 PDF',
+            () => $('fileInput').click()
+          );
+        };
+        reader.onabort = () => {
+          setStatus(null);
+          showStageError('本地 PDF 读取已取消', `文件「${file.name}」读取被中断。`, '重试读取', () =>
+            void handleLocalPdfFile(file)
+          );
+        };
+        try {
+          reader.readAsDataURL(file);
+        } catch (err) {
+          setStatus(null);
+          showStageError(
+            '本地 PDF 读取失败',
+            `无法开始读取「${file.name}」：${formatErrorMessage(err)}`,
+            '重新选择 PDF',
+            () => $('fileInput').click()
+          );
+        }
       }
 
       async function applyHostToolPayload(sc) {
@@ -7470,6 +8133,7 @@
             state.mode = 'http-mcp';
             state.resolvedToolNames.clear();
             state.serverSupportsReadPagesTool = true;
+            resetAllCapabilities();
             $('mcpUrlInput').value = verifiedConn.url;
             $('mcpApiKeyInput').value = '';
             serverFormExpanded = false;
@@ -7497,6 +8161,13 @@
         };
         $('mcpApiKeyInput').onkeydown = (e) => {
           if (e.key === 'Enter') $('connectMcpBtn').click();
+        };
+
+        $('stageErrorRetryBtn').onclick = () => {
+          if (typeof stageErrorRetryHandler === 'function') stageErrorRetryHandler();
+        };
+        $('stageErrorSecondaryBtn').onclick = () => {
+          if (typeof stageErrorSecondaryHandler === 'function') stageErrorSecondaryHandler();
         };
 
         $('toggleSearchBtn').onclick = () => toggleSearchBar();
