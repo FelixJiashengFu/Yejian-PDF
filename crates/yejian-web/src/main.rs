@@ -84,9 +84,24 @@ fn main() {
         if let Some(loading) = document.get_element_by_id("yejian_loading") {
             match result {
                 Ok(()) => loading.remove(),
-                Err(e) => loading.set_inner_html(&format!(
-                    "<p>页间 PDF 无法启动 · Could not start</p><pre>{e:?}</pre>"
-                )),
+                Err(e) => {
+                    let _ = loading.set_attribute("role", "alert");
+                    let _ = loading.set_attribute("aria-live", "assertive");
+                    loading.set_text_content(None);
+                    if let (Ok(heading), Ok(detail)) = (
+                        document.create_element("p"),
+                        document.create_element("pre"),
+                    ) {
+                        heading.set_text_content(Some("页间 PDF 无法启动 · Could not start"));
+                        detail.set_text_content(Some(&format!("{e:?}")));
+                        let _ = loading.append_child(&heading);
+                        let _ = loading.append_child(&detail);
+                    } else {
+                        loading.set_text_content(Some(&format!(
+                            "页间 PDF 无法启动 · Could not start: {e:?}"
+                        )));
+                    }
+                }
             }
         }
     });

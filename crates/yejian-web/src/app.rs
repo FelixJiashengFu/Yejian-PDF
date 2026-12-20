@@ -245,7 +245,9 @@ impl WebReaderApp {
         }
         settings.ui_scale = clamp_ui_scale(settings.ui_scale);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
-        crate::i18n::set_lang(Lang::parse(&settings.lang).unwrap_or_default());
+        let lang = Lang::parse(&settings.lang).unwrap_or_default();
+        crate::i18n::set_lang(lang);
+        platform::sync_document_lang(lang);
 
         let mut focus_flight = FocusFlightController::from_log(settings.flight_log.clone());
         if dev.flight {
@@ -328,7 +330,9 @@ impl WebReaderApp {
     }
 
     fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), ctx.input(|i| i.time)));
+        let msg = msg.into();
+        platform::announce_status(&msg);
+        self.toast = Some((msg, ctx.input(|i| i.time)));
     }
 
     fn open_bytes(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
@@ -796,6 +800,7 @@ impl WebReaderApp {
                     .clicked()
                     {
                         self.loading = true;
+                        platform::announce_status(tr("正在打开 PDF…", "Opening PDF…"));
                         platform::pick_pdf(&self.inbox, ui.ctx());
                     }
                 });
@@ -889,10 +894,12 @@ impl WebReaderApp {
                     match frontispiece(ui, width, palette) {
                         Some(StartAction::Open) => {
                             self.loading = true;
+                            platform::announce_status(tr("正在打开 PDF…", "Opening PDF…"));
                             platform::pick_pdf(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Sample) => {
                             self.loading = true;
+                            platform::announce_status(tr("正在载入示例 PDF…", "Loading sample PDF…"));
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Flight) => self.focus_flight.open_boarding(),
@@ -1046,6 +1053,7 @@ impl WebReaderApp {
         if let Some(i) = glass_ui::segmented(ui, "web-lang", &segs, cur, palette, 32.0, true) {
             self.settings.lang = langs[i].0.id().into();
             crate::i18n::set_lang(langs[i].0);
+            platform::sync_document_lang(langs[i].0);
             changed = true;
         }
         ui.add_space(10.0);

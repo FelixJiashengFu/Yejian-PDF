@@ -25,6 +25,10 @@
     #yejian_loading pre { max-width: 80vw; white-space: pre-wrap; font: 12px ui-monospace, monospace; }
     .bar { width: 120px; height: 3px; border-radius: 3px; background: rgba(0,0,0,.08); overflow: hidden; }
     .bar::after { content: ""; display: block; width: 40%; height: 100%; background: #0e6661; animation: slide 1.1s ease-in-out infinite; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
     @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
     @media (prefers-color-scheme: dark) {
       html, body, #yejian_loading { background: #15252c; color: #e2f1ed; }
@@ -37,12 +41,15 @@
   </style>
 </head>
 <body>
-  <canvas id="yejian_canvas"></canvas>
-  <div id="yejian_loading">
-    <img src="icons/icon-192.png" alt="">
-    <div>正在载入页间 PDF · Loading</div>
-    <div class="bar"></div>
-  </div>
+  <main>
+    <canvas id="yejian_canvas"></canvas>
+    <div id="yejian_loading" role="status" aria-live="polite">
+      <img src="icons/icon-192.png" alt="">
+      <div>正在载入页间 PDF · Loading</div>
+      <div class="bar" aria-hidden="true"></div>
+    </div>
+    <div id="yejian_live_status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  </main>
   <noscript>页间 PDF 需要启用 JavaScript。Yejian PDF needs JavaScript.</noscript>
   <script type="module">
     // Apple Pencil: remember whether the current contact is a pen, so the reader can let the
@@ -54,7 +61,17 @@
     import init from "./yejian-web.js";
     init().catch((e) => {
       const el = document.getElementById("yejian_loading");
-      if (el) el.innerHTML = "<p>页间 PDF 无法启动 · Could not start</p><pre>" + String(e) + "</pre>";
+      if (el) {
+        el.setAttribute("role", "alert");
+        el.setAttribute("aria-live", "assertive");
+        const heading = document.createElement("p");
+        heading.textContent = "页间 PDF 无法启动 · Could not start";
+        const detail = document.createElement("pre");
+        detail.textContent = String(e);
+        el.textContent = "";
+        el.appendChild(heading);
+        el.appendChild(detail);
+      }
     });
     if ("serviceWorker" in navigator && location.protocol === "https:") {
       navigator.serviceWorker.register("sw.js").catch(() => {});
