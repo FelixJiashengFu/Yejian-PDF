@@ -15,6 +15,9 @@ use yejian_core::{
     render_background, resolve_paper_ink,
 };
 
+use crate::a11y::{
+    A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, PageTextSection, normalize_page_text,
+};
 use crate::flight::{
     FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
     show_focus_flight_modal,
@@ -34,6 +37,14 @@ const TOP_BAR_H: f32 = 58.0;
 const PAGE_GAP: f32 = 18.0;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
+const MIN_UI_SCALE: f32 = 1.0;
+const MAX_UI_SCALE: f32 = 2.0;
+const UI_SCALE_OPTIONS: [(f32, &str); 4] = [
+    (1.0, "100%"),
+    (1.25, "125%"),
+    (1.5, "150%"),
+    (2.0, "200%"),
+];
 /// WebGL on older iPads caps textures at 4096 px; stay under it.
 const MAX_TEXTURE_PX: f32 = 4096.0;
 /// Pages kept as textures on each side of what is on screen.
@@ -57,6 +68,11 @@ struct Settings {
     brand_collapsed: bool,
     /// An Apple Pencil writes straight away, without turning on handwriting first.
     pencil_writes: bool,
+    /// Interface chrome zoom factor (`1.0..=2.0`), independent of PDF page zoom.
+    ui_scale: f32,
+    /// Allow bare single-key shortcuts (P for handwriting, G for Focus Flight).
+    /// When false, Alt+Shift+P and Alt+Shift+G still work.
+    single_key_shortcuts: bool,
 }
 
 impl Default for Settings {
@@ -71,8 +87,25 @@ impl Default for Settings {
             strokes: HashMap::new(),
             brand_collapsed: false,
             pencil_writes: true,
+            ui_scale: MIN_UI_SCALE,
+            single_key_shortcuts: true,
         }
     }
+}
+
+fn clamp_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)
+    } else {
+        MIN_UI_SCALE
+    }
+}
+
+fn drawer_scroll_max_height(screen_height: f32) -> f32 {
+    // Reserve space for the top bar, drawer header, segmented tabs, and bottom margin
+    // so controls stay visible and scrollable even at 200% UI scale.
+    let available = (screen_height - TOP_BAR_H - 140.0).max(0.0);
+    available.clamp(80.0_f32.min(available), (screen_height - TOP_BAR_H - 24.0).max(0.0))
 }
 
 fn platform_lang() -> Lang {
@@ -100,7 +133,9 @@ pub struct DevArgs {
     pub background: Option<String>,
     pub ink: Option<String>,
     pub zoom: Option<f32>,
+    pub ui_scale: Option<f32>,
     pub appearance: bool,
+    pub interface: bool,
     pub flight: bool,
     pub window: Option<[f32; 2]>,
     pub screenshot: Option<PathBuf>,
@@ -116,6 +151,10 @@ impl DevArgs {
             match a.as_str() {
                 "--sample" => out.sample = true,
                 "--appearance" => out.appearance = true,
+                "--interface" => {
+                    out.appearance = true;
+                    out.interface = true;
+                }
                 "--flight" => out.flight = true,
                 "--pen" => out.pen = true,
                 "--page" => out.page = args.next().and_then(|v| v.parse().ok()),
@@ -123,6 +162,7 @@ impl DevArgs {
                 "--bg" => out.background = args.next(),
                 "--ink" => out.ink = args.next(),
                 "--zoom" => out.zoom = args.next().and_then(|v| v.parse().ok()),
+                "--ui-scale" => out.ui_scale = args.next().and_then(|v| v.parse().ok()),
                 "--window" => {
                     out.window = args.next().and_then(|v| {
                         let (w, h) = v.split_once('x')?;
@@ -162,12 +202,35 @@ enum DrawerTab {
     Interface,
 }
 
+impl From<DrawerTab> for A11yDrawerTab {
+    fn from(tab: DrawerTab) -> Self {
+        match tab {
+            DrawerTab::Backdrop => Self::Backdrop,
+            DrawerTab::Ink => Self::Ink,
+            DrawerTab::Interface => Self::Interface,
+        }
+    }
+}
+
+impl From<A11yDrawerTab> for DrawerTab {
+    fn from(tab: A11yDrawerTab) -> Self {
+        match tab {
+            A11yDrawerTab::Backdrop => Self::Backdrop,
+            A11yDrawerTab::Ink => Self::Ink,
+            A11yDrawerTab::Interface => Self::Interface,
+        }
+    }
+}
+
 pub struct WebReaderApp {
     settings: Settings,
     engine: PdfEngine,
     doc: Option<OpenDoc>,
     pages: HashMap<u32, PageTexture>,
+    page_texts: HashMap<u32, String>,
+    visible_pages: (u32, u32),
     inbox: Inbox,
+    a11y: A11yBridge,
     backdrop: Option<Backdrop>,
     drawer_open: bool,
     drawer_tab: DrawerTab,
@@ -186,6 +249,7 @@ pub struct WebReaderApp {
     page_jump_focus_requested: bool,
     toast: Option<(String, f64)>,
     loading: bool,
+    loading_status: Option<String>,
     dev: DevArgs,
     shot_requested: bool,
     frames: u64,
@@ -195,8 +259,9 @@ pub struct WebReaderApp {
 }
 
 impl WebReaderApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, dev: DevArgs) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, dev: DevArgs, a11y: A11yBridge) -> Self {
         configure_fonts_and_base_style(&cc.egui_ctx);
+        a11y.bind_context(cc.egui_ctx.clone());
         let mut settings: Settings = cc
             .storage
             .and_then(|s| eframe::get_value(s, "yejian-web"))
@@ -210,7 +275,14 @@ impl WebReaderApp {
         if let Some(i) = &dev.ink {
             settings.ink = i.clone();
         }
-        crate::i18n::set_lang(Lang::parse(&settings.lang).unwrap_or_default());
+        if let Some(s) = dev.ui_scale {
+            settings.ui_scale = s;
+        }
+        settings.ui_scale = clamp_ui_scale(settings.ui_scale);
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
+        let lang = Lang::parse(&settings.lang).unwrap_or_default();
+        crate::i18n::set_lang(lang);
+        platform::sync_document_lang(lang);
 
         let mut focus_flight = FocusFlightController::from_log(settings.flight_log.clone());
         if dev.flight {
@@ -222,10 +294,17 @@ impl WebReaderApp {
             engine: PdfEngine::hayro_only(),
             doc: None,
             pages: HashMap::new(),
+            page_texts: HashMap::new(),
+            visible_pages: (1, 1),
             inbox: Inbox::default(),
+            a11y,
             backdrop: None,
             drawer_open: dev.appearance,
-            drawer_tab: DrawerTab::Backdrop,
+            drawer_tab: if dev.interface {
+                DrawerTab::Interface
+            } else {
+                DrawerTab::Backdrop
+            },
             focus_flight,
             sound: Default::default(),
             zoom: dev.zoom.unwrap_or(1.0).clamp(MIN_ZOOM, MAX_ZOOM),
@@ -239,6 +318,7 @@ impl WebReaderApp {
             page_jump_focus_requested: false,
             toast: None,
             loading: false,
+            loading_status: None,
             dev,
             shot_requested: false,
             frames: 0,
@@ -292,7 +372,15 @@ impl WebReaderApp {
     }
 
     fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), ctx.input(|i| i.time)));
+        let msg = msg.into();
+        platform::announce_status(&msg);
+        self.toast = Some((msg, ctx.input(|i| i.time)));
+    }
+
+    fn start_loading(&mut self, msg: &str) {
+        self.loading = true;
+        self.loading_status = Some(msg.to_string());
+        platform::announce_status(msg);
     }
 
     fn open_bytes(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
@@ -314,7 +402,9 @@ impl WebReaderApp {
                     .unwrap_or(1);
                 let start = self.dev.page.unwrap_or(resume).clamp(1, count.max(1));
                 self.pages.clear();
+                self.page_texts.clear();
                 self.current_page = start;
+                self.visible_pages = (start, start);
                 self.jump_to = Some(start);
                 self.page_jump_editing = false;
                 self.page_jump_buf.clear();
@@ -338,7 +428,9 @@ impl WebReaderApp {
             self.settings.last_pages.insert(key, self.current_page);
         }
         self.pages.clear();
+        self.page_texts.clear();
         self.current_page = 1;
+        self.visible_pages = (1, 1);
         self.jump_to = None;
         self.page_jump_editing = false;
         self.page_jump_buf.clear();
@@ -358,6 +450,7 @@ impl WebReaderApp {
         }
         for item in self.inbox.drain() {
             self.loading = false;
+            self.loading_status = None;
             match item {
                 Ok((name, bytes)) => self.open_bytes(ctx, name, bytes),
                 Err(e) => {
@@ -666,15 +759,189 @@ impl WebReaderApp {
             self.render_page_texture(ui.ctx(), page, px);
             ui.ctx().request_repaint();
         }
-        // Free textures far from the screen.
+        // Free textures far from the screen and lazily extract text for visible/adjacent pages.
         if visible.0 != u32::MAX {
-            let lo = visible.0.saturating_sub(KEEP_AROUND);
-            let hi = visible.1 + KEEP_AROUND;
+            self.visible_pages = visible;
+            let lo = visible.0.saturating_sub(KEEP_AROUND).max(1);
+            let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+            let hi = (visible.1 + KEEP_AROUND).min(total);
             self.pages.retain(|p, _| *p >= lo && *p <= hi);
+            self.page_texts.retain(|p, _| *p >= lo && *p <= hi);
+            self.extract_next_page_text(ui.ctx(), visible, lo..=hi, center_page);
         }
         if !settled {
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Extract text for at most one uncached visible/adjacent page per frame so scrolling stays smooth.
+    fn extract_next_page_text(
+        &mut self,
+        ctx: &egui::Context,
+        visible: (u32, u32),
+        window: std::ops::RangeInclusive<u32>,
+        center_page: u32,
+    ) {
+        let Some(doc) = &self.doc else { return };
+        let candidate = window
+            .filter(|p| !self.page_texts.contains_key(p))
+            .min_by_key(|&p| {
+                let in_view = p >= visible.0 && p <= visible.1;
+                (if in_view { 0u8 } else { 1u8 }, p.abs_diff(center_page))
+            });
+        if let Some(page) = candidate {
+            let text = doc
+                .doc
+                .extract_page_text(page)
+                .map(|data| normalize_page_text(&data.text))
+                .unwrap_or_default();
+            self.page_texts.insert(page, text);
+            if page >= visible.0 && page <= visible.1 {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn handle_a11y_actions(&mut self, ctx: &egui::Context) {
+        let actions = self.a11y.drain_actions();
+        if actions.is_empty() {
+            return;
+        }
+        let centre = ctx.content_rect().size() * 0.5;
+        let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+        for action in actions {
+            match action {
+                A11yAction::ToggleBrandCollapsed => {
+                    self.settings.brand_collapsed = !self.settings.brand_collapsed;
+                }
+                A11yAction::OpenPdf => {
+                    self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
+                    platform::pick_pdf(&self.inbox, ctx);
+                }
+                A11yAction::OpenSample => {
+                    self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
+                    platform::fetch_sample(&self.inbox, ctx);
+                }
+                A11yAction::ToggleFlight => {
+                    self.focus_flight.open = !self.focus_flight.open;
+                }
+                A11yAction::OpenFlightBoarding => {
+                    self.focus_flight.open_boarding();
+                }
+                A11yAction::ToggleDrawer => {
+                    self.drawer_open = !self.drawer_open;
+                }
+                A11yAction::CloseDrawer => {
+                    self.drawer_open = false;
+                }
+                A11yAction::SelectDrawerTab(tab) => {
+                    self.drawer_tab = tab.into();
+                    self.drawer_open = true;
+                }
+                A11yAction::SelectBackground(id) => {
+                    self.settings.background = id;
+                }
+                A11yAction::SelectInk(id) => {
+                    self.settings.ink = id;
+                    self.pages.retain(|_, t| t.ink == self.settings.ink);
+                }
+                A11yAction::SelectLang(lang) => {
+                    self.settings.lang = lang.id().into();
+                    crate::i18n::set_lang(lang);
+                    platform::sync_document_lang(lang);
+                }
+                A11yAction::SetUiScalePercent(pct) => {
+                    self.settings.ui_scale = clamp_ui_scale(pct as f32 / 100.0);
+                    ctx.set_zoom_factor(self.settings.ui_scale);
+                }
+                A11yAction::SetScriptSubtitle(v) => {
+                    self.settings.script_subtitle = v;
+                }
+                A11yAction::SetPencilWrites(v) => {
+                    self.settings.pencil_writes = v;
+                }
+                A11yAction::PrevPage => {
+                    if self.current_page > 1 {
+                        self.jump_to = Some(self.current_page - 1);
+                    }
+                }
+                A11yAction::NextPage => {
+                    if self.current_page < total {
+                        self.jump_to = Some(self.current_page + 1);
+                    }
+                }
+                A11yAction::ToggleInk => {
+                    if self.doc.is_some() {
+                        self.ink.toggle(false);
+                    }
+                }
+                A11yAction::ZoomOut => {
+                    self.zoom_by(ctx, 1.0 / 1.2, centre);
+                }
+                A11yAction::ZoomIn => {
+                    self.zoom_by(ctx, 1.2, centre);
+                }
+                A11yAction::ZoomFit => {
+                    self.zoom_by(ctx, 1.0 / self.zoom, centre);
+                }
+                A11yAction::SetZoomPercent(pct) => {
+                    let target = (pct as f32 / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
+                    self.zoom_by(ctx, target / self.zoom, centre);
+                }
+            }
+        }
+    }
+
+    fn sync_a11y(&mut self) {
+        let lang = self.lang();
+        let (has_doc, doc_name, page_count) = match &self.doc {
+            Some(d) => (true, d.doc.file_name().to_string(), d.doc.page_count()),
+            None => (false, String::new(), 0),
+        };
+        let visible_pages = if has_doc && page_count > 0 {
+            let lo = self.visible_pages.0.clamp(1, page_count);
+            let hi = self.visible_pages.1.clamp(lo, page_count);
+            (lo..=hi)
+                .map(|page| PageTextSection {
+                    page,
+                    text: self.page_texts.get(&page).cloned().unwrap_or_default(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let status_announcement = if let Some((msg, _)) = &self.toast {
+            msg.clone()
+        } else if self.loading {
+            self.loading_status
+                .clone()
+                .unwrap_or_else(|| tr("正在载入 PDF…", "Loading PDF…").to_string())
+        } else {
+            String::new()
+        };
+        let snapshot = A11ySnapshot {
+            lang,
+            brand_collapsed: self.settings.brand_collapsed,
+            has_doc,
+            doc_name,
+            page_count,
+            current_page: self.current_page,
+            zoom_percent: (self.zoom * 100.0).round() as u32,
+            ink_active: self.ink.active(),
+            drawer_open: self.drawer_open,
+            drawer_tab: self.drawer_tab.into(),
+            background_id: self.settings.background.clone(),
+            ink_id: self.settings.ink.clone(),
+            ui_scale_percent: (self.settings.ui_scale * 100.0).round() as u32,
+            script_subtitle: self.settings.script_subtitle,
+            pencil_writes: self.settings.pencil_writes,
+            flight_open: self.focus_flight.open,
+            flight_flying: self.focus_flight.is_flying(),
+            loading: self.loading,
+            status_announcement,
+            visible_pages,
+        };
+        self.a11y.sync(&snapshot);
     }
 
     // --------------------------------------------------------------- top bar
@@ -688,11 +955,29 @@ impl WebReaderApp {
                 ui.add_space(3.0);
                 let (seal, seal_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 draw_yejian_seal(ui.painter(), seal);
+                glass_ui::focus_ring(
+                    ui,
+                    &seal_resp,
+                    seal,
+                    (seal.width() * 0.3).clamp(3.0, 10.0),
+                    palette,
+                );
                 let tip = if self.settings.brand_collapsed {
                     tr("展开品牌条", "Show the brand bar")
                 } else {
                     tr("收起品牌条", "Fold the brand bar")
                 };
+                seal_resp.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        !self.settings.brand_collapsed,
+                        tip,
+                    )
+                });
+                if seal_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 let mut toggled = seal_resp.on_hover_text(tip).clicked();
                 if self.settings.brand_collapsed || ui.ctx().content_rect().width() < 370.0 {
                     ui.add_space(3.0);
@@ -781,7 +1066,7 @@ impl WebReaderApp {
                     )
                     .clicked()
                     {
-                        self.loading = true;
+                        self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                         platform::pick_pdf(&self.inbox, ui.ctx());
                     }
                     if self.doc.is_some()
@@ -888,10 +1173,17 @@ impl WebReaderApp {
                         if glass_ui::icon_button(
                             ui,
                             IconKind::Pen,
-                            tr(
-                                "手写 (P)：手指、鼠标或 Apple Pencil 书写",
-                                "Handwriting (P): write with a finger, mouse or Apple Pencil",
-                            ),
+                            if self.settings.single_key_shortcuts {
+                                tr(
+                                    "手写 (P)：手指、鼠标或 Apple Pencil 书写",
+                                    "Handwriting (P): write with a finger, mouse or Apple Pencil",
+                                )
+                            } else {
+                                tr(
+                                    "手写 (Alt+Shift+P)：手指、鼠标或 Apple Pencil 书写",
+                                    "Handwriting (Alt+Shift+P): write with a finger, mouse or Apple Pencil",
+                                )
+                            },
                             self.ink.active(),
                             palette,
                             button_size,
@@ -934,11 +1226,11 @@ impl WebReaderApp {
                     use crate::style::art::{StartAction, frontispiece};
                     match frontispiece(ui, width, palette) {
                         Some(StartAction::Open) => {
-                            self.loading = true;
+                            self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                             platform::pick_pdf(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Sample) => {
-                            self.loading = true;
+                            self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Flight) => self.focus_flight.open_boarding(),
@@ -959,19 +1251,20 @@ impl WebReaderApp {
 
     fn show_drawer(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> bool {
         let screen = ctx.content_rect();
-        let width = (screen.width() - 24.0).min(340.0);
+        let width = (screen.width() - 24.0).clamp(120.0, 340.0);
         let mut changed = false;
         egui::Area::new(egui::Id::unique("yejian-web-drawer"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP_BAR_H + 4.0))
+            .constrain_to(screen)
             .show(ctx, |ui| {
-                let max_h = screen.height() - TOP_BAR_H - 100.0;
+                let max_h = drawer_scroll_max_height(screen.height());
                 glass_ui::card(
                     ui,
                     palette.glass(Surface::Panel).radius(22.0),
                     Margin::same(16),
                     |ui| {
-                        ui.set_width(width - 32.0);
+                        ui.set_width((width - 32.0).max(88.0));
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(tr("阅读外观", "Reading appearance"))
@@ -1015,7 +1308,7 @@ impl WebReaderApp {
                         }
                         ui.add_space(10.0);
                         egui::ScrollArea::vertical()
-                            .max_height(max_h.max(200.0))
+                            .max_height(max_h)
                             .show(ui, |ui| match self.drawer_tab {
                                 DrawerTab::Backdrop => changed |= self.backdrop_grid(ui, palette),
                                 DrawerTab::Ink => changed |= self.ink_grid(ui, palette),
@@ -1091,6 +1384,35 @@ impl WebReaderApp {
         if let Some(i) = glass_ui::segmented(ui, "web-lang", &segs, cur, palette, 32.0, true) {
             self.settings.lang = langs[i].0.id().into();
             crate::i18n::set_lang(langs[i].0);
+            platform::sync_document_lang(langs[i].0);
+            changed = true;
+        }
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr("界面缩放", "Interface scale"))
+                .size(12.5)
+                .color(palette.text_secondary),
+        );
+        ui.add_space(4.0);
+        let scale_cur = UI_SCALE_OPTIONS
+            .iter()
+            .enumerate()
+            .min_by(|(_, (a, _)), (_, (b, _))| {
+                (self.settings.ui_scale - a)
+                    .abs()
+                    .total_cmp(&(self.settings.ui_scale - b).abs())
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let scale_segs: Vec<Seg<'_>> = UI_SCALE_OPTIONS
+            .iter()
+            .map(|(_, label)| Seg::text(label))
+            .collect();
+        if let Some(i) =
+            glass_ui::segmented(ui, "web-ui-scale", &scale_segs, scale_cur, palette, 32.0, true)
+        {
+            self.settings.ui_scale = clamp_ui_scale(UI_SCALE_OPTIONS[i].0);
+            ui.ctx().set_zoom_factor(self.settings.ui_scale);
             changed = true;
         }
         ui.add_space(10.0);
@@ -1126,11 +1448,28 @@ impl WebReaderApp {
         {
             changed = true;
         }
+        ui.add_space(6.0);
+        if glass_ui::switch_row(
+            ui,
+            &mut self.settings.single_key_shortcuts,
+            RichText::new(tr("单键快捷键 (P / G)", "Single-key shortcuts (P / G)"))
+                .size(12.5)
+                .color(palette.text_secondary),
+            palette,
+        )
+        .on_hover_text(tr(
+            "关闭后停用单键 P/G，改用 Alt+Shift+P（手写）与 Alt+Shift+G（专注飞行），避免语音输入误触",
+            "When off, bare P/G are disabled; use Alt+Shift+P (handwriting) and Alt+Shift+G (Focus Flight)",
+        ))
+        .changed()
+        {
+            changed = true;
+        }
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
-                "缩放：双指捏合，或 Ctrl/⌘ + 滚轮，或触控板捏合。\n渲染引擎：纯 Rust Hayro，在本机运行。",
-                "Zoom: pinch with two fingers, Ctrl/⌘ + wheel, or pinch on a trackpad.\nEngine: pure-Rust Hayro, running on this device.",
+                "缩放：双指捏合、触控板捏合、Ctrl/⌘ + 滚轮，或 Ctrl/⌘ + +/-/0。\n渲染引擎：纯 Rust Hayro，在本机运行。",
+                "Zoom: pinch with two fingers or a trackpad, Ctrl/⌘ + wheel, or Ctrl/⌘ + +/-/0.\nEngine: pure-Rust Hayro, running on this device.",
             ))
             .size(11.5)
             .color(palette.text_muted),
@@ -1245,6 +1584,7 @@ impl eframe::App for WebReaderApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.handle_a11y_actions(&ctx);
         self.handle_incoming(&ctx);
         let previous_page = self.current_page;
         let palette = self.palette();
@@ -1330,26 +1670,46 @@ impl eframe::App for WebReaderApp {
         }
         self.show_toast(&ctx, &palette);
 
-        // Keyboard: arrows and Page Up/Down step pages; P toggles handwriting; G toggles Focus Flight.
+        // Keyboard: arrows and Page Up/Down step pages; P (or Alt+Shift+P) toggles handwriting;
+        // G (or Alt+Shift+G) toggles Focus Flight; Ctrl/Cmd+O opens a PDF; Ctrl/Cmd +/-/0 zooms;
+        // Escape closes overlays in priority order.
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
-        let (prev, next, k_p, k_g, k_esc, k_undo) = ctx.input(|i| {
-            let cmd = i.modifiers.command || i.modifiers.ctrl;
-            let no_cmd = !cmd && !i.modifiers.alt;
-            (
-                i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
-                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
-                i.key_pressed(egui::Key::Escape),
-                cmd && i.key_pressed(egui::Key::Z),
-            )
-        });
+        let allow_single_key = self.settings.single_key_shortcuts;
+        let (prev, next, k_p, k_g, k_esc, k_undo, k_open, k_zoom_in, k_zoom_out, k_zoom_reset) =
+            ctx.input(|i| {
+                let cmd = i.modifiers.command || i.modifiers.ctrl;
+                let no_alt = !i.modifiers.alt;
+                (
+                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
+                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
+                    shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
+                    shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
+                    i.key_pressed(egui::Key::Escape),
+                    cmd && i.key_pressed(egui::Key::Z),
+                    cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::O),
+                    cmd && no_alt
+                        && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
+                    cmd && no_alt && i.key_pressed(egui::Key::Minus),
+                    cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0),
+                )
+            });
         let typing = ctx.egui_wants_keyboard_input();
-        if k_esc && self.page_jump_editing {
-            self.page_jump_editing = false;
-        } else if k_esc && self.focus_flight.open {
-            self.focus_flight.open = false;
+        if k_esc {
+            if self.page_jump_editing {
+                self.page_jump_editing = false;
+            } else if self.focus_flight.open {
+                self.focus_flight.open = false;
+            } else if self.drawer_open {
+                self.drawer_open = false;
+            } else if self.doc.is_some() && self.ink.active() {
+                self.ink.mode = InkMode::Off;
+                self.ink.live = None;
+            }
         } else if !typing && !self.focus_flight.open {
+            if k_open {
+                self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
+                platform::pick_pdf(&self.inbox, &ctx);
+            }
             if k_g {
                 self.focus_flight.open = true;
             }
@@ -1357,12 +1717,20 @@ impl eframe::App for WebReaderApp {
                 if k_p {
                     self.ink.toggle(false);
                 }
-                if k_esc && self.ink.active() {
-                    self.ink.mode = InkMode::Off;
-                }
                 if k_undo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
                 {
                     self.apply_ink(&key, vec![InkEvent::Undo]);
+                }
+                let centre = screen.size() * 0.5;
+                if k_zoom_in {
+                    self.zoom_by(&ctx, 1.2, centre);
+                }
+                if k_zoom_out {
+                    self.zoom_by(&ctx, 1.0 / 1.2, centre);
+                }
+                if k_zoom_reset {
+                    let r = 1.0 / self.zoom;
+                    self.zoom_by(&ctx, r, centre);
                 }
             }
             if prev && self.current_page > 1 {
@@ -1376,6 +1744,7 @@ impl eframe::App for WebReaderApp {
             let key = d.doc.doc_key().to_string();
             self.settings.last_pages.insert(key, self.current_page);
         }
+        self.sync_a11y();
 
         #[cfg(not(target_arch = "wasm32"))]
         self.maybe_screenshot(&ctx);
@@ -1399,6 +1768,21 @@ impl eframe::App for WebReaderApp {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
+/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
+fn shortcut_pressed(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
+}
 
 /// Lay out `n` swatches three to a row, each with a caption underneath.
 fn swatch_grid(ui: &mut egui::Ui, n: usize, mut each: impl FnMut(&mut egui::Ui, usize, Rect)) {
@@ -1432,6 +1816,12 @@ fn swatch_frame(
         ui.scope_id().with(("swatch", caption)),
         Sense::click(),
     );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, caption)
+    });
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let ring = if selected {
         Stroke::new(2.5, palette.accent)
     } else if resp.hovered() {
@@ -1457,6 +1847,7 @@ fn swatch_frame(
         ui.painter()
             .circle_filled(dot.center(), 6.0, palette.accent);
     }
+    glass_ui::focus_ring(ui, &resp, rect, 10.0, palette);
     resp.clicked()
 }
 
@@ -1544,6 +1935,8 @@ fn make_frost(src: &image::RgbaImage) -> image::RgbaImage {
 
 #[cfg(test)]
 mod tests {
+    use eframe::Storage as _;
+
     use super::*;
 
     const TEST_PDF: &[u8] = include_bytes!("../../../mcp/assets/sample-yejian.pdf");
@@ -1554,7 +1947,10 @@ mod tests {
             engine: PdfEngine::hayro_only(),
             doc: None,
             pages: HashMap::new(),
+            page_texts: HashMap::new(),
+            visible_pages: (1, 1),
             inbox: Inbox::default(),
+            a11y: A11yBridge::noop(),
             backdrop: None,
             drawer_open: false,
             drawer_tab: DrawerTab::Backdrop,
@@ -1571,6 +1967,7 @@ mod tests {
             page_jump_focus_requested: false,
             toast: None,
             loading: false,
+            loading_status: None,
             dev: DevArgs::default(),
             shot_requested: false,
             frames: 0,
@@ -1608,7 +2005,9 @@ mod tests {
 
         assert!(app.doc.is_none());
         assert!(app.pages.is_empty());
+        assert!(app.page_texts.is_empty());
         assert_eq!(app.current_page, 1);
+        assert_eq!(app.visible_pages, (1, 1));
         assert_eq!(app.jump_to, None);
         assert!(!app.page_jump_editing);
         assert!(app.page_jump_buf.is_empty());
@@ -1705,5 +2104,143 @@ mod tests {
             top_rect.width(),
             screen.width()
         );
+    }
+
+    #[derive(Default)]
+    struct MemoryStorage(HashMap<String, String>);
+
+    impl eframe::Storage for MemoryStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_string(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn settings_default_ui_scale_is_one() {
+        let settings = Settings::default();
+        assert_eq!(settings.ui_scale, 1.0);
+    }
+
+    #[test]
+    fn clamp_ui_scale_bounds_and_non_finite() {
+        assert_eq!(clamp_ui_scale(0.5), 1.0);
+        assert_eq!(clamp_ui_scale(1.0), 1.0);
+        assert_eq!(clamp_ui_scale(1.25), 1.25);
+        assert_eq!(clamp_ui_scale(1.5), 1.5);
+        assert_eq!(clamp_ui_scale(2.0), 2.0);
+        assert_eq!(clamp_ui_scale(3.5), 2.0);
+        assert_eq!(clamp_ui_scale(-2.0), 1.0);
+        assert_eq!(clamp_ui_scale(f32::NAN), 1.0);
+        assert_eq!(clamp_ui_scale(f32::INFINITY), 1.0);
+        assert_eq!(clamp_ui_scale(f32::NEG_INFINITY), 1.0);
+    }
+
+    #[test]
+    fn settings_ui_scale_serialization_roundtrip() {
+        let mut storage = MemoryStorage::default();
+        let settings = Settings {
+            ui_scale: 1.5,
+            ..Default::default()
+        };
+
+        eframe::set_value(&mut storage, "yejian-web", &settings);
+        let restored: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("settings should deserialize");
+        assert_eq!(restored.ui_scale, 1.5);
+    }
+
+    #[test]
+    fn settings_deserializes_legacy_payload_without_ui_scale() {
+        let mut storage = MemoryStorage::default();
+        // Legacy RON payload missing the new `ui_scale` field should fall back to default 1.0.
+        storage.set_string(
+            "yejian-web",
+            "(lang:\"en\",script_subtitle:true,background:\"sea_salt\",ink:\"original\")".into(),
+        );
+        let restored: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("legacy settings should deserialize");
+        assert_eq!(restored.lang, "en");
+        assert_eq!(restored.ui_scale, 1.0);
+    }
+
+    #[test]
+    fn drawer_scroll_max_height_stays_within_viewport_at_200_percent() {
+        // Desktop 1280x800 at 200% UI scale has a 400pt logical height.
+        let h_200 = drawer_scroll_max_height(400.0);
+        assert!(h_200 > 0.0);
+        assert!(TOP_BAR_H + 132.0 + h_200 <= 400.0);
+
+        // Smaller logical height should still clamp cleanly without overflowing.
+        let h_small = drawer_scroll_max_height(260.0);
+        assert!(h_small > 0.0);
+        assert!(TOP_BAR_H + 132.0 + h_small <= 260.0);
+    }
+
+    #[test]
+    fn settings_default_enables_single_key_shortcuts_and_persists_via_eframe_storage() {
+        let mut storage = MemoryStorage::default();
+        // Legacy RON stored before single_key_shortcuts existed
+        storage.set_string(
+            "yejian-web",
+            "(lang:\"en\",script_subtitle:false,background:\"sea_salt\",ink:\"original\")".into(),
+        );
+        let parsed: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("legacy settings should load");
+        assert!(parsed.single_key_shortcuts);
+
+        let mut updated = parsed;
+        updated.single_key_shortcuts = false;
+        eframe::set_value(&mut storage, "yejian-web", &updated);
+
+        let roundtrip: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("updated settings should reload");
+        assert!(!roundtrip.single_key_shortcuts);
+    }
+
+    #[test]
+    fn shortcut_pressed_respects_single_key_setting_and_alt_shift_fallback() {
+        let none = egui::Modifiers::NONE;
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        let alt_only = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        let shift_only = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        let ctrl_only = egui::Modifiers {
+            ctrl: true,
+            ..egui::Modifiers::NONE
+        };
+
+        // Bare shortcuts enabled
+        assert!(shortcut_pressed(none, true, true));
+        assert!(shortcut_pressed(alt_shift, true, true));
+        assert!(!shortcut_pressed(alt_only, true, true));
+        assert!(!shortcut_pressed(shift_only, true, true));
+        assert!(!shortcut_pressed(ctrl_only, true, true));
+        assert!(!shortcut_pressed(none, false, true));
+
+        // Bare shortcuts disabled: bare keys are ignored, Alt+Shift still works
+        assert!(!shortcut_pressed(none, true, false));
+        assert!(shortcut_pressed(alt_shift, true, false));
+        assert!(!shortcut_pressed(alt_only, true, false));
+        assert!(!shortcut_pressed(shift_only, true, false));
+        assert!(!shortcut_pressed(ctrl_only, true, false));
     }
 }
