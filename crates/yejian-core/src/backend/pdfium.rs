@@ -17,8 +17,8 @@ use pdfium_render::prelude::*;
 use crate::backend::{
     BackendKind, CharBox, LinkTarget, NormRect, OutlineNode, PageLink, PageRotation, PageSizePt,
     PageTextData, PdfBackendImpl, PdfMetadata, PdfRect, RenderPageRequest, RenderTileRequest,
-    RenderedBitmap, TextRect, clip_rects_to_tile, compute_render_dimensions, rotate_pixel_rect,
-    rotate_rgba_image,
+    RenderedBitmap, TextRect, clip_rects_to_tile, compute_render_dimensions, compute_tile_geometry,
+    rotate_pixel_rect, rotate_rgba_image,
 };
 use crate::error::{Result, YejianError};
 use crate::theme::PixelRect;
@@ -580,43 +580,13 @@ impl PdfBackendImpl for PdfiumDocument {
                 .pages()
                 .get((req.page - 1) as PdfPageIndex)
                 .map_err(|e| YejianError::Backend(e.to_string()))?;
-            let w_pt = p.width().value.max(1.0);
-            let h_pt = p.height().value.max(1.0);
-            let scale = req.scale.max(0.25);
-
-            let unrot_full_w = (w_pt * scale).round().max(1.0) as u32;
-            let unrot_full_h = (h_pt * scale).round().max(1.0) as u32;
-            let (rot_full_w, rot_full_h) = if req.rotation.swaps_axes() {
-                (unrot_full_h, unrot_full_w)
-            } else {
-                (unrot_full_w, unrot_full_h)
-            };
-
-            let rx0 = req.tile_x.min(rot_full_w.saturating_sub(1));
-            let ry0 = req.tile_y.min(rot_full_h.saturating_sub(1));
-            let rw = req.tile_width.min(rot_full_w.saturating_sub(rx0)).max(1);
-            let rh = req.tile_height.min(rot_full_h.saturating_sub(ry0)).max(1);
-            let rx1 = rx0 + rw;
-            let ry1 = ry0 + rh;
-
-            // Map requested rotated tile back to unrotated page coordinates
-            let (ux, uy, uw, uh) = match req.rotation {
-                PageRotation::Deg0 => (rx0, ry0, rw, rh),
-                PageRotation::Deg90 => (ry0, unrot_full_h.saturating_sub(rx1), rh, rw),
-                PageRotation::Deg180 => (
-                    unrot_full_w.saturating_sub(rx1),
-                    unrot_full_h.saturating_sub(ry1),
-                    rw,
-                    rh,
-                ),
-                PageRotation::Deg270 => (unrot_full_w.saturating_sub(ry1), rx0, rh, rw),
-            };
+            let geom = compute_tile_geometry(p.width().value, p.height().value, req);
 
             // Verified pdfium-render 0.9.7 tiled rendering recipe:
             // set_fixed_size + clip + render_form_data(false) + use_lcd_text_rendering(false) + reset_matrix
             let tile_cfg = PdfRenderConfig::new()
-                .set_fixed_size(uw as Pixels, uh as Pixels)
-                .clip(0, 0, uw as Pixels, uh as Pixels)
+                .set_fixed_size(geom.uw as Pixels, geom.uh as Pixels)
+                .clip(0, 0, geom.uw as Pixels, geom.uh as Pixels)
                 .render_annotations(true)
                 .render_form_data(false)
                 .use_lcd_text_rendering(false)
@@ -625,12 +595,12 @@ impl PdfBackendImpl for PdfiumDocument {
                 .set_path_smoothing(true)
                 .set_clear_color(PdfColor::WHITE)
                 .reset_matrix(PdfMatrix::new(
-                    scale,
+                    geom.scale,
                     0.0,
                     0.0,
-                    scale,
-                    -(ux as f32),
-                    -(uy as f32),
+                    geom.scale,
+                    -(geom.ux as f32),
+                    -(geom.uy as f32),
                 ))
                 .map_err(|e| YejianError::Backend(format!("PDFium tile matrix error: {e}")))?;
 
@@ -646,11 +616,19 @@ impl PdfBackendImpl for PdfiumDocument {
 
             let image_rects = if req.include_image_boxes {
                 let page_rects: Vec<PixelRect> =
-                    collect_image_boxes_unrotated(&p, unrot_full_w, unrot_full_h)
+                    collect_image_boxes_unrotated(&p, geom.unrot_full_w, geom.unrot_full_h)
                         .into_iter()
-                        .map(|r| rotate_pixel_rect(r, unrot_full_w, unrot_full_h, req.rotation))
+                        .map(|r| {
+                            rotate_pixel_rect(r, geom.unrot_full_w, geom.unrot_full_h, req.rotation)
+                        })
                         .collect();
-                clip_rects_to_tile(&page_rects, rx0, ry0, image.width(), image.height())
+                clip_rects_to_tile(
+                    &page_rects,
+                    geom.rx0,
+                    geom.ry0,
+                    image.width(),
+                    image.height(),
+                )
             } else {
                 Vec::new()
             };
@@ -658,8 +636,8 @@ impl PdfBackendImpl for PdfiumDocument {
             Ok(RenderedBitmap {
                 width: image.width(),
                 height: image.height(),
-                full_width: rot_full_w,
-                full_height: rot_full_h,
+                full_width: geom.rot_full_w,
+                full_height: geom.rot_full_h,
                 image,
                 image_rects,
                 backend: BackendKind::Pdfium,

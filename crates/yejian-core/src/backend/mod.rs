@@ -784,3 +784,242 @@ pub(crate) fn compute_render_dimensions(
     let unrot_h = (h_pt * scale).round().max(1.0) as u32;
     (scale, unrot_w, unrot_h)
 }
+
+/// Clamped tile dimensions and inverse-rotated unrotated-page coordinates for tiled rendering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TileGeometry {
+    pub(crate) scale: f32,
+    pub(crate) unrot_full_w: u32,
+    pub(crate) unrot_full_h: u32,
+    pub(crate) rot_full_w: u32,
+    pub(crate) rot_full_h: u32,
+    pub(crate) rx0: u32,
+    pub(crate) ry0: u32,
+    pub(crate) ux: u32,
+    pub(crate) uy: u32,
+    pub(crate) uw: u32,
+    pub(crate) uh: u32,
+}
+
+/// Compute clamped tile bounds and map the requested rotated tile into unrotated page pixels.
+pub(crate) fn compute_tile_geometry(w_pt: f32, h_pt: f32, req: &RenderTileRequest) -> TileGeometry {
+    let w_pt = w_pt.max(1.0);
+    let h_pt = h_pt.max(1.0);
+    let scale = req.scale.max(0.25);
+
+    let unrot_full_w = (w_pt * scale).round().max(1.0) as u32;
+    let unrot_full_h = (h_pt * scale).round().max(1.0) as u32;
+    let (rot_full_w, rot_full_h) = if req.rotation.swaps_axes() {
+        (unrot_full_h, unrot_full_w)
+    } else {
+        (unrot_full_w, unrot_full_h)
+    };
+
+    let rx0 = req.tile_x.min(rot_full_w.saturating_sub(1));
+    let ry0 = req.tile_y.min(rot_full_h.saturating_sub(1));
+    let rw = req.tile_width.min(rot_full_w.saturating_sub(rx0)).max(1);
+    let rh = req.tile_height.min(rot_full_h.saturating_sub(ry0)).max(1);
+    let rx1 = rx0 + rw;
+    let ry1 = ry0 + rh;
+
+    let (ux, uy, uw, uh) = match req.rotation {
+        PageRotation::Deg0 => (rx0, ry0, rw, rh),
+        PageRotation::Deg90 => (ry0, unrot_full_h.saturating_sub(rx1), rh, rw),
+        PageRotation::Deg180 => (
+            unrot_full_w.saturating_sub(rx1),
+            unrot_full_h.saturating_sub(ry1),
+            rw,
+            rh,
+        ),
+        PageRotation::Deg270 => (unrot_full_w.saturating_sub(ry1), rx0, rh, rw),
+    };
+
+    TileGeometry {
+        scale,
+        unrot_full_w,
+        unrot_full_h,
+        rot_full_w,
+        rot_full_h,
+        rx0,
+        ry0,
+        ux,
+        uy,
+        uw,
+        uh,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_tile_geometry_maps_all_four_rotations() {
+        // Non-square page: 100pt x 200pt at scale 2.0 => unrotated 200x400.
+        let w_pt = 100.0;
+        let h_pt = 200.0;
+
+        let req_deg0 =
+            RenderTileRequest::new(1, 2.0, 20, 30, 50, 60).with_rotation(PageRotation::Deg0);
+        let g0 = compute_tile_geometry(w_pt, h_pt, &req_deg0);
+        assert_eq!(
+            g0,
+            TileGeometry {
+                scale: 2.0,
+                unrot_full_w: 200,
+                unrot_full_h: 400,
+                rot_full_w: 200,
+                rot_full_h: 400,
+                rx0: 20,
+                ry0: 30,
+                ux: 20,
+                uy: 30,
+                uw: 50,
+                uh: 60,
+            }
+        );
+
+        let req_deg90 =
+            RenderTileRequest::new(1, 2.0, 20, 30, 50, 60).with_rotation(PageRotation::Deg90);
+        let g90 = compute_tile_geometry(w_pt, h_pt, &req_deg90);
+        assert_eq!(
+            g90,
+            TileGeometry {
+                scale: 2.0,
+                unrot_full_w: 200,
+                unrot_full_h: 400,
+                rot_full_w: 400,
+                rot_full_h: 200,
+                rx0: 20,
+                ry0: 30,
+                ux: 30,
+                uy: 330,
+                uw: 60,
+                uh: 50,
+            }
+        );
+
+        let req_deg180 =
+            RenderTileRequest::new(1, 2.0, 20, 30, 50, 60).with_rotation(PageRotation::Deg180);
+        let g180 = compute_tile_geometry(w_pt, h_pt, &req_deg180);
+        assert_eq!(
+            g180,
+            TileGeometry {
+                scale: 2.0,
+                unrot_full_w: 200,
+                unrot_full_h: 400,
+                rot_full_w: 200,
+                rot_full_h: 400,
+                rx0: 20,
+                ry0: 30,
+                ux: 130,
+                uy: 310,
+                uw: 50,
+                uh: 60,
+            }
+        );
+
+        let req_deg270 =
+            RenderTileRequest::new(1, 2.0, 20, 30, 50, 60).with_rotation(PageRotation::Deg270);
+        let g270 = compute_tile_geometry(w_pt, h_pt, &req_deg270);
+        assert_eq!(
+            g270,
+            TileGeometry {
+                scale: 2.0,
+                unrot_full_w: 200,
+                unrot_full_h: 400,
+                rot_full_w: 400,
+                rot_full_h: 200,
+                rx0: 20,
+                ry0: 30,
+                ux: 110,
+                uy: 20,
+                uw: 60,
+                uh: 50,
+            }
+        );
+
+        // Verify round-trip: rotating the unrotated tile rect reproduces the rotated tile rect.
+        for (rot, g) in [
+            (PageRotation::Deg0, g0),
+            (PageRotation::Deg90, g90),
+            (PageRotation::Deg180, g180),
+            (PageRotation::Deg270, g270),
+        ] {
+            let unrot_rect = PixelRect::new(g.ux, g.uy, g.ux + g.uw, g.uy + g.uh);
+            let rotated = rotate_pixel_rect(unrot_rect, g.unrot_full_w, g.unrot_full_h, rot);
+            assert_eq!(rotated, PixelRect::new(20, 30, 70, 90), "rot={rot:?}");
+        }
+    }
+
+    #[test]
+    fn compute_tile_geometry_clamps_out_of_bounds_and_zero_sized_tiles() {
+        let req_oob = RenderTileRequest {
+            page: 1,
+            scale: 1.0,
+            tile_x: 500,
+            tile_y: 600,
+            tile_width: 200,
+            tile_height: 200,
+            rotation: PageRotation::Deg90,
+            include_image_boxes: true,
+        };
+        // 100x200 at scale 1.0 rotated 90 => rot_full = 200x100
+        let g = compute_tile_geometry(100.0, 200.0, &req_oob);
+        assert_eq!(g.rot_full_w, 200);
+        assert_eq!(g.rot_full_h, 100);
+        assert_eq!(g.rx0, 199);
+        assert_eq!(g.ry0, 99);
+        assert_eq!((g.uw, g.uh), (1, 1));
+        assert_eq!((g.ux, g.uy), (99, 0));
+
+        // Tile starting inside page but extending past right/bottom edge
+        let req_partial = RenderTileRequest::new(1, 1.0, 80, 170, 50, 50);
+        let gp = compute_tile_geometry(100.0, 200.0, &req_partial);
+        assert_eq!((gp.rx0, gp.ry0, gp.uw, gp.uh), (80, 170, 20, 30));
+
+        // Zero-sized tile request directly constructed bypassing RenderTileRequest::new
+        let req_zero = RenderTileRequest {
+            page: 1,
+            scale: 1.0,
+            tile_x: 10,
+            tile_y: 20,
+            tile_width: 0,
+            tile_height: 0,
+            rotation: PageRotation::Deg0,
+            include_image_boxes: false,
+        };
+        let gz = compute_tile_geometry(100.0, 200.0, &req_zero);
+        assert_eq!((gz.ux, gz.uy, gz.uw, gz.uh), (10, 20, 1, 1));
+    }
+
+    #[test]
+    fn compute_tile_geometry_clamps_sub_minimum_scale_and_degenerate_page_size() {
+        let req_tiny_scale = RenderTileRequest {
+            page: 1,
+            scale: 0.05,
+            tile_x: 0,
+            tile_y: 0,
+            tile_width: 100,
+            tile_height: 100,
+            rotation: PageRotation::Deg0,
+            include_image_boxes: false,
+        };
+        let g = compute_tile_geometry(100.0, 200.0, &req_tiny_scale);
+        assert_eq!(g.scale, 0.25);
+        assert_eq!((g.unrot_full_w, g.unrot_full_h), (25, 50));
+        assert_eq!((g.rot_full_w, g.rot_full_h), (25, 50));
+        assert_eq!((g.uw, g.uh), (25, 50));
+
+        // Degenerate page dimensions (< 1.0) clamp to 1.0 pt -> at scale 0.25 rounds to 0 -> clamped to 1px
+        let g_degen = compute_tile_geometry(0.0, -5.0, &req_tiny_scale);
+        assert_eq!(g_degen.scale, 0.25);
+        assert_eq!((g_degen.unrot_full_w, g_degen.unrot_full_h), (1, 1));
+        assert_eq!((g_degen.rot_full_w, g_degen.rot_full_h), (1, 1));
+        assert_eq!((g_degen.rx0, g_degen.ry0), (0, 0));
+        assert_eq!(
+            (g_degen.ux, g_degen.uy, g_degen.uw, g_degen.uh),
+            (0, 0, 1, 1)
+        );
+    }
+}
