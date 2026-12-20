@@ -51,6 +51,7 @@ pub enum IconKind {
     Eraser,
     Undo,
     Warning,
+    DockCorner,
 }
 
 /// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
@@ -146,6 +147,16 @@ pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: 
             palette.text_muted,
         );
     }
+    let label = if subtitle {
+        crate::i18n::tr("页间 PDF Reader", "Yejian PDF Reader")
+    } else {
+        crate::i18n::tr("页间", "Yejian")
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    crate::glass_ui::focus_ring(ui, &resp, rect, 8.0, palette);
     resp
 }
 
@@ -572,6 +583,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             ));
             painter.line_segment([pt(8.0, 6.0), pt(8.0, 9.6)], stroke);
             painter.circle_filled(pt(8.0, 11.4), 0.95 * u, color);
+        }
+        IconKind::DockCorner => {
+            // Viewport frame with a docked HUD block in one corner and a corner guide opposite.
+            let frame = Rect::from_min_max(pt(2.4, 2.8), pt(13.6, 13.2));
+            painter.rect_stroke(frame, CornerRadius::same(2), thin, StrokeKind::Middle);
+            let docked = Rect::from_min_max(pt(8.2, 4.4), pt(12.0, 7.6));
+            painter.rect_filled(docked, CornerRadius::same(1), color);
+            painter.add(egui::Shape::line(
+                vec![pt(4.2, 9.2), pt(4.2, 11.4), pt(6.4, 11.4)],
+                thin,
+            ));
         }
     }
 }

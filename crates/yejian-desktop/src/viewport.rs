@@ -6,6 +6,9 @@
 //! - Search hit highlights, multi-color text highlights, interactive drag text selection,
 //!   clickable internal/external PDF hyperlinks, and Reading Focus Ruler (`R`).
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, Ui, Vec2, pos2, vec2,
@@ -13,7 +16,7 @@ use eframe::egui::{
 use eframe::emath::GuiRounding as _;
 use yejian_core::{
     HighlightColor, LinkTarget, NormRect, PageRotation, PageSizePt, RenderPageRequest,
-    RenderTileRequest, ThemeRenderOptions,
+    RenderTileRequest, ThemeRenderOptions, sanitize_pdf_link_uri,
 };
 
 use crate::cache::{
@@ -23,12 +26,170 @@ use crate::cache::{
 };
 use crate::cli::LayoutMode;
 use crate::glass_ui;
-use crate::state::{DocumentTab, PointerTool, TextSelection, ZoomMode};
+use crate::state::{
+    ContinuousLayoutCache, ContinuousLayoutKey, ContinuousPageLayout, DocumentTab, PointerTool,
+    TextSelection, ZoomMode, ZoomModeKey,
+};
 use crate::style::{YejianPalette, floating_glass, hex_to_color32};
 use crate::worker::{JobPriority, RenderWorkerPool};
 
 /// Natural logical width scale factor at 100% zoom (`1.25 * 595pt = 744 logical px = 1488 Retina px`).
 pub const BASE_LOGICAL_SCALE: f32 = 1.25;
+
+const CONTINUOUS_GAP_Y: f32 = 22.0;
+const CONTINUOUS_TOP_PAD: f32 = 26.0;
+const CONTINUOUS_BOTTOM_PAD: f32 = 92.0;
+const CONTINUOUS_VIS_MARGIN: f32 = 40.0;
+
+impl ContinuousLayoutKey {
+    pub fn new(
+        page_count: u32,
+        rotation: PageRotation,
+        zoom_mode: ZoomMode,
+        viewport_size: Vec2,
+        ppp: f32,
+    ) -> Self {
+        Self {
+            page_count,
+            rotation,
+            zoom_mode: ZoomModeKey::from(zoom_mode),
+            viewport_w_bits: viewport_size.x.to_bits(),
+            viewport_h_bits: viewport_size.y.to_bits(),
+            ppp_bits: ppp.to_bits(),
+        }
+    }
+}
+
+impl ContinuousLayoutCache {
+    pub fn build(
+        page_sizes: &[PageSizePt],
+        rotation: PageRotation,
+        zoom_mode: ZoomMode,
+        viewport_size: Vec2,
+        ppp: f32,
+    ) -> Self {
+        let key = ContinuousLayoutKey::new(
+            page_sizes.len() as u32,
+            rotation,
+            zoom_mode,
+            viewport_size,
+            ppp,
+        );
+        let mut pages = Vec::with_capacity(page_sizes.len());
+        let mut y = CONTINUOUS_TOP_PAD;
+        let mut max_w = viewport_size.x;
+
+        for (idx, &pt) in page_sizes.iter().enumerate() {
+            let page = idx as u32 + 1;
+            let (lw, effective_zoom_pct) = compute_logical_page_width(
+                pt,
+                rotation,
+                zoom_mode,
+                LayoutMode::Continuous,
+                viewport_size,
+            );
+            let metrics = compute_physical_page_size(pt, rotation, lw, ppp);
+            let exact_w = metrics.phys_w as f32 / ppp;
+            let exact_h = metrics.phys_h as f32 / ppp;
+            pages.push(ContinuousPageLayout {
+                page,
+                y,
+                width: exact_w,
+                height: exact_h,
+                effective_zoom_pct,
+            });
+            max_w = max_w.max(exact_w + 64.0);
+            y += exact_h + CONTINUOUS_GAP_Y;
+        }
+
+        let total_content_h = if pages.is_empty() {
+            viewport_size.y
+        } else {
+            (y - CONTINUOUS_GAP_Y + CONTINUOUS_BOTTOM_PAD).max(viewport_size.y)
+        };
+
+        Self {
+            key,
+            pages,
+            max_w,
+            total_content_h,
+        }
+    }
+
+    pub fn page(&self, page: u32) -> Option<&ContinuousPageLayout> {
+        page.checked_sub(1)
+            .and_then(|idx| self.pages.get(idx as usize))
+    }
+
+    /// Locate the contiguous index range of pages intersecting `[vis_top - 40, vis_bot + 40]`
+    /// in `O(log N)` time.
+    pub fn visible_page_range(&self, vis_top: f32, vis_bot: f32) -> Range<usize> {
+        if self.pages.is_empty() {
+            return 0..0;
+        }
+        let min_bottom = vis_top - CONTINUOUS_VIS_MARGIN;
+        let max_top = vis_bot + CONTINUOUS_VIS_MARGIN;
+        let start = self.pages.partition_point(|p| p.y + p.height < min_bottom);
+        let end = self.pages.partition_point(|p| p.y <= max_top);
+        if start >= end { 0..0 } else { start..end }
+    }
+
+    /// Locate the 1-based page whose vertical midpoint is closest to `vis_mid` in `O(log N)` time.
+    pub fn center_page(&self, vis_mid: f32) -> Option<u32> {
+        if self.pages.is_empty() {
+            return None;
+        }
+        let idx = self
+            .pages
+            .partition_point(|p| p.y + p.height * 0.5 < vis_mid);
+        if idx == 0 {
+            Some(self.pages[0].page)
+        } else if idx >= self.pages.len() {
+            Some(self.pages[self.pages.len() - 1].page)
+        } else {
+            let prev = &self.pages[idx - 1];
+            let curr = &self.pages[idx];
+            let dist_prev = ((prev.y + prev.height * 0.5) - vis_mid).abs();
+            let dist_curr = ((curr.y + curr.height * 0.5) - vis_mid).abs();
+            if dist_curr < dist_prev {
+                Some(curr.page)
+            } else {
+                Some(prev.page)
+            }
+        }
+    }
+}
+
+fn get_or_build_continuous_layout_cache(
+    cache_slot: &mut Option<Arc<ContinuousLayoutCache>>,
+    page_sizes: &[PageSizePt],
+    rotation: PageRotation,
+    zoom_mode: ZoomMode,
+    viewport_size: Vec2,
+    ppp: f32,
+) -> Arc<ContinuousLayoutCache> {
+    let key = ContinuousLayoutKey::new(
+        page_sizes.len() as u32,
+        rotation,
+        zoom_mode,
+        viewport_size,
+        ppp,
+    );
+    if let Some(existing) = cache_slot.as_ref()
+        && existing.key == key
+    {
+        return Arc::clone(existing);
+    }
+    let built = Arc::new(ContinuousLayoutCache::build(
+        page_sizes,
+        rotation,
+        zoom_mode,
+        viewport_size,
+        ppp,
+    ));
+    *cache_slot = Some(Arc::clone(&built));
+    built
+}
 
 /// Side-effect actions emitted by the viewport back to the root app.
 #[derive(Debug, Clone)]
@@ -82,7 +243,7 @@ pub fn build_spreads(total_pages: u32, cover_page: bool) -> Vec<(u32, Option<u32
         p = 2;
     }
     while p <= total {
-        let right = if p + 1 <= total { Some(p + 1) } else { None };
+        let right = if p < total { Some(p + 1) } else { None };
         spreads.push((p, right));
         p += 2;
     }
@@ -96,13 +257,13 @@ pub fn spread_for_page(page: u32, total_pages: u32, cover_page: bool) -> (u32, O
         return (1, None);
     }
     let left = if cover_page {
-        if page % 2 == 0 { page } else { page - 1 }
+        if page.is_multiple_of(2) { page } else { page - 1 }
     } else if page % 2 == 1 {
         page
     } else {
         page - 1
     };
-    let right = if left + 1 <= total_pages {
+    let right = if left < total_pages {
         Some(left + 1)
     } else {
         None
@@ -230,46 +391,31 @@ fn render_continuous_layout(
     theme_sig: u64,
     actions: &mut Vec<ViewportAction>,
 ) {
-    let total = tab.page_count();
-    let gap_y = 22.0f32;
-    let top_pad = 26.0f32;
-    let bottom_pad = 92.0f32;
+    let layout_cache = get_or_build_continuous_layout_cache(
+        &mut tab.continuous_layout_cache,
+        &tab.page_sizes_pt,
+        tab.rotation,
+        tab.zoom_mode,
+        viewport_rect.size(),
+        ppp,
+    );
+    let total = layout_cache.pages.len() as u32;
+    let max_w = layout_cache.max_w;
+    let total_content_h = layout_cache.total_content_h;
 
-    // Precompute vertical offsets and logical sizes for all pages
-    let mut page_layouts: Vec<(u32, f32, f32, f32)> = Vec::with_capacity(total as usize);
-    let mut y = top_pad;
-    let mut max_w = viewport_rect.width();
-
-    for p in 1..=total {
-        let pt = tab.page_size_pt(p);
-        let (lw, eff_pct) = compute_logical_page_width(
-            pt,
-            tab.rotation,
-            tab.zoom_mode,
-            LayoutMode::Continuous,
-            viewport_rect.size(),
-        );
-        if p == tab.current_page {
-            tab.effective_zoom_pct = eff_pct;
-        }
-        let metrics = compute_physical_page_size(pt, tab.rotation, lw, ppp);
-        let exact_w = metrics.phys_w as f32 / ppp;
-        let exact_h = metrics.phys_h as f32 / ppp;
-        page_layouts.push((p, y, exact_w, exact_h));
-        max_w = max_w.max(exact_w + 64.0);
-        y += exact_h + gap_y;
+    if let Some(entry) = layout_cache.page(tab.current_page) {
+        tab.effective_zoom_pct = entry.effective_zoom_pct;
     }
-    let total_content_h = (y - gap_y + bottom_pad).max(viewport_rect.height());
 
     let mut scroll = egui::ScrollArea::both()
         .id_salt(("yejian_continuous_scroll", tab.id))
         .auto_shrink([false, false]);
 
     if let Some((target_page, ratio)) = tab.pending_scroll_to_page.take()
-        && let Some(&(_, target_y, _, target_height)) = page_layouts.get(target_page as usize - 1)
+        && let Some(target) = layout_cache.page(target_page)
     {
         tab.zoom_anchor = None;
-        scroll = scroll.vertical_scroll_offset((target_y - 20.0).max(0.0) + target_height * ratio);
+        scroll = scroll.vertical_scroll_offset((target.y - 20.0).max(0.0) + target.height * ratio);
     }
     scroll = apply_zoom_anchor(scroll, tab);
 
@@ -282,26 +428,18 @@ fn render_continuous_layout(
         let vis_bot = visible_local.max.y;
         let vis_mid = (vis_top + vis_bot) * 0.5;
 
-        let mut center_page = tab.current_page;
-        let mut best_center_dist = f32::MAX;
-        let mut visible_pages: Vec<u32> = Vec::new();
+        let center_page = layout_cache
+            .center_page(vis_mid)
+            .unwrap_or(tab.current_page);
+        let vis_range = layout_cache.visible_page_range(vis_top, vis_bot);
 
-        for &(p, page_y, page_w, page_h) in &page_layouts {
-            let dist = ((page_y + page_h * 0.5) - vis_mid).abs();
-            if dist < best_center_dist {
-                best_center_dist = dist;
-                center_page = p;
-            }
-
-            if page_y + page_h < vis_top - 40.0 || page_y > vis_bot + 40.0 {
-                continue;
-            }
-            visible_pages.push(p);
-
-            let left = canvas_origin.x + ((max_w - page_w) * 0.5).max(24.0);
-            let top = canvas_origin.y + page_y;
-            let page_rect =
-                Rect::from_min_size(pos2(left, top).round_to_pixels(ppp), vec2(page_w, page_h));
+        for entry in &layout_cache.pages[vis_range.clone()] {
+            let left = canvas_origin.x + ((max_w - entry.width) * 0.5).max(24.0);
+            let top = canvas_origin.y + entry.y;
+            let page_rect = Rect::from_min_size(
+                pos2(left, top).round_to_pixels(ppp),
+                vec2(entry.width, entry.height),
+            );
 
             draw_single_page_with_overlays(
                 ui,
@@ -309,7 +447,7 @@ fn render_continuous_layout(
                 &resp,
                 tab,
                 res,
-                p,
+                entry.page,
                 page_rect,
                 viewport_rect,
                 ppp,
@@ -319,15 +457,15 @@ fn render_continuous_layout(
         }
 
         // Prefetch adjacent pages (first_vis - 1 and last_vis + 1) at Low priority
-        if let Some(&first_v) = visible_pages.first()
-            && first_v > 1
-        {
-            prefetch_page(tab, res, first_v - 1, viewport_rect, ppp, theme_sig);
-        }
-        if let Some(&last_v) = visible_pages.last()
-            && last_v < total
-        {
-            prefetch_page(tab, res, last_v + 1, viewport_rect, ppp, theme_sig);
+        if !vis_range.is_empty() {
+            let first_v = layout_cache.pages[vis_range.start].page;
+            if first_v > 1 {
+                prefetch_page(tab, res, first_v - 1, viewport_rect, ppp, theme_sig);
+            }
+            let last_v = layout_cache.pages[vis_range.end - 1].page;
+            if last_v < total {
+                prefetch_page(tab, res, last_v + 1, viewport_rect, ppp, theme_sig);
+            }
         }
 
         // Hand-pan drag support on canvas
@@ -343,9 +481,10 @@ fn render_continuous_layout(
         tab.current_page = detected_page;
         tab.session_visited_pages.insert(detected_page);
     }
-    let (_, page_y, _, page_h) = page_layouts[detected_page as usize - 1];
-    let page_offset = scroll_out.state.clamped_offset().y - (page_y - 20.0).max(0.0);
-    tab.scroll_ratio = (page_offset / page_h).clamp(0.0, 1.0) as f64;
+    if let Some(entry) = layout_cache.page(detected_page) {
+        let page_offset = scroll_out.state.clamped_offset().y - (entry.y - 20.0).max(0.0);
+        tab.scroll_ratio = (page_offset / entry.height).clamp(0.0, 1.0) as f64;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -552,7 +691,7 @@ fn render_dual_spread_layout(
         let next_start = right_opt.unwrap_or(left_p) + 1;
         if next_start <= total {
             prefetch_page(tab, res, next_start, viewport_rect, ppp, theme_sig);
-            if next_start + 1 <= total {
+            if next_start < total {
                 prefetch_page(tab, res, next_start + 1, viewport_rect, ppp, theme_sig);
             }
         }
@@ -888,7 +1027,10 @@ fn draw_single_page_with_overlays(
     crate::ink::paint_page_strokes(painter, &tab.annotations.ink, page, tab.rotation, page_rect);
 
     // 2. Search hit highlight rectangles (amber/gold)
-    let active_cursor = tab.search.active_hit().cloned();
+    let active_cursor = tab
+        .search
+        .active_hit()
+        .map(|ac| (ac.page, ac.match_index_on_page));
     if let Some(search_res) = &tab.search.result {
         for pm in &search_res.matches {
             if pm.page != page {
@@ -896,9 +1038,7 @@ fn draw_single_page_with_overlays(
             }
             for (idx, hit) in pm.highlights.iter().enumerate() {
                 let screen = norm_rect_to_screen(hit.rect_norm, tab.rotation, page_rect);
-                let is_active = active_cursor
-                    .as_ref()
-                    .is_some_and(|ac| ac.page == page && ac.match_index_on_page == idx);
+                let is_active = active_cursor == Some((page, idx));
                 let fill = if is_active {
                     res.palette.search_active_fill
                 } else {
@@ -940,6 +1080,15 @@ fn draw_single_page_with_overlays(
             if let Some(pos) = hover_pos
                 && lrect.contains(pos)
             {
+                let sanitized_uri = match &link.target {
+                    LinkTarget::InternalPage(_) => None,
+                    LinkTarget::Uri(u) => {
+                        let Some(safe) = sanitize_pdf_link_uri(u) else {
+                            continue;
+                        };
+                        Some(safe)
+                    }
+                };
                 hovered_link = true;
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 painter.line_segment(
@@ -951,7 +1100,10 @@ fn draw_single_page_with_overlays(
                 );
                 let tip = match &link.target {
                     LinkTarget::InternalPage(p) => crate::trf!("跳转至第 {p} 页", "Go to page {p}"),
-                    LinkTarget::Uri(u) => crate::trf!("打开链接: {u}", "Open link: {u}"),
+                    LinkTarget::Uri(_) => {
+                        let u = sanitized_uri.as_deref().unwrap_or_default();
+                        crate::trf!("打开链接: {u}", "Open link: {u}")
+                    }
                 };
                 egui::Tooltip::always_open(
                     ui.ctx().clone(),
@@ -967,8 +1119,10 @@ fn draw_single_page_with_overlays(
                         LinkTarget::InternalPage(dest) => {
                             actions.push(ViewportAction::JumpToPage(*dest));
                         }
-                        LinkTarget::Uri(uri) => {
-                            actions.push(ViewportAction::OpenUrl(uri.clone()));
+                        LinkTarget::Uri(_) => {
+                            if let Some(safe_uri) = sanitized_uri {
+                                actions.push(ViewportAction::OpenUrl(safe_uri));
+                            }
                         }
                     }
                 }
@@ -999,7 +1153,7 @@ fn draw_single_page_with_overlays(
     if !hovered_link
         && tab.pointer_tool == PointerTool::SelectText
         && !space_held
-        && let Some(text_data) = tab.page_text_cache.get(&page).cloned()
+        && let Some(text_data) = tab.page_text_cache.get(&page)
     {
         handle_page_text_selection(
             ui,
@@ -1007,7 +1161,7 @@ fn draw_single_page_with_overlays(
             page,
             page_rect,
             tab.rotation,
-            &text_data,
+            text_data,
             &mut tab.selection,
         );
     }
@@ -1057,12 +1211,11 @@ fn prefetch_page(
 
 fn handle_canvas_pan(ui: &Ui, resp: &egui::Response, tool: PointerTool, inking: bool) {
     // While writing, a drag draws; Space, the middle button or two fingers still pan.
-    if inking {
-        if let Some(t) = ui.ctx().input(|i| i.multi_touch())
-            && t.translation_delta != Vec2::ZERO
-        {
-            ui.scroll_with_delta(t.translation_delta);
-        }
+    if inking
+        && let Some(t) = ui.ctx().input(|i| i.multi_touch())
+        && t.translation_delta != Vec2::ZERO
+    {
+        ui.scroll_with_delta(t.translation_delta);
     }
     let tool = if inking {
         PointerTool::SelectText
@@ -1475,6 +1628,394 @@ mod tests {
             vp,
         );
         assert!((wfit - (1200.0 - 64.0)).abs() < 1.0);
+    }
+
+    fn linear_visible_and_center(
+        cache: &ContinuousLayoutCache,
+        vis_top: f32,
+        vis_bot: f32,
+    ) -> (Vec<u32>, Option<u32>) {
+        let vis_mid = (vis_top + vis_bot) * 0.5;
+        let mut center_page = None;
+        let mut best_center_dist = f32::MAX;
+        let mut visible_pages = Vec::new();
+
+        for entry in &cache.pages {
+            let dist = ((entry.y + entry.height * 0.5) - vis_mid).abs();
+            if dist < best_center_dist {
+                best_center_dist = dist;
+                center_page = Some(entry.page);
+            }
+            if entry.y + entry.height < vis_top - CONTINUOUS_VIS_MARGIN
+                || entry.y > vis_bot + CONTINUOUS_VIS_MARGIN
+            {
+                continue;
+            }
+            visible_pages.push(entry.page);
+        }
+        (visible_pages, center_page)
+    }
+
+    fn mixed_page_sizes(count: usize) -> Vec<PageSizePt> {
+        let presets = [
+            PageSizePt {
+                width: 595.0,
+                height: 842.0,
+            }, // A4 portrait
+            PageSizePt {
+                width: 612.0,
+                height: 792.0,
+            }, // US Letter
+            PageSizePt {
+                width: 842.0,
+                height: 595.0,
+            }, // A4 landscape
+            PageSizePt {
+                width: 420.0,
+                height: 1188.0,
+            }, // Tall poster
+            PageSizePt {
+                width: 300.0,
+                height: 400.0,
+            }, // Small card
+        ];
+        (0..count).map(|i| presets[i % presets.len()]).collect()
+    }
+
+    #[test]
+    fn continuous_layout_cache_reuses_and_invalidates_on_key_changes() {
+        let sizes = mixed_page_sizes(12);
+        let mut slot: Option<Arc<ContinuousLayoutCache>> = None;
+        let vp = vec2(1280.0, 800.0);
+
+        let c1 = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg0,
+            ZoomMode::Custom(100.0),
+            vp,
+            2.0,
+        );
+        let c2 = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg0,
+            ZoomMode::Custom(100.0),
+            vp,
+            2.0,
+        );
+        assert!(
+            Arc::ptr_eq(&c1, &c2),
+            "identical inputs must reuse cached Arc"
+        );
+
+        // Small custom zoom delta invalidates cache via f32::to_bits()
+        let c_zoom_delta = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg0,
+            ZoomMode::Custom(100.001),
+            vp,
+            2.0,
+        );
+        assert!(!Arc::ptr_eq(&c1, &c_zoom_delta));
+
+        // Zoom mode variant change invalidates cache
+        let c_fit_width = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg0,
+            ZoomMode::FitWidth,
+            vp,
+            2.0,
+        );
+        assert!(!Arc::ptr_eq(&c_zoom_delta, &c_fit_width));
+
+        // Rotation change invalidates cache
+        let c_rot = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg90,
+            ZoomMode::FitWidth,
+            vp,
+            2.0,
+        );
+        assert!(!Arc::ptr_eq(&c_fit_width, &c_rot));
+
+        // Viewport width/height resize invalidates cache
+        let c_resize_w = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg90,
+            ZoomMode::FitWidth,
+            vec2(1280.5, 800.0),
+            2.0,
+        );
+        assert!(!Arc::ptr_eq(&c_rot, &c_resize_w));
+
+        let c_resize_h = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg90,
+            ZoomMode::FitWidth,
+            vec2(1280.5, 800.5),
+            2.0,
+        );
+        assert!(!Arc::ptr_eq(&c_resize_w, &c_resize_h));
+
+        // DPI (ppp) change invalidates cache
+        let c_dpi = get_or_build_continuous_layout_cache(
+            &mut slot,
+            &sizes,
+            PageRotation::Deg90,
+            ZoomMode::FitWidth,
+            vec2(1280.5, 800.5),
+            2.25,
+        );
+        assert!(!Arc::ptr_eq(&c_resize_h, &c_dpi));
+
+        // Verify per-page effective_zoom_pct matches compute_logical_page_width
+        for (idx, &pt) in sizes.iter().enumerate() {
+            let page = idx as u32 + 1;
+            let (_, expected_pct) = compute_logical_page_width(
+                pt,
+                PageRotation::Deg90,
+                ZoomMode::FitWidth,
+                LayoutMode::Continuous,
+                vec2(1280.5, 800.5),
+            );
+            let entry = c_dpi.page(page).expect("cached page must exist");
+            assert!((entry.effective_zoom_pct - expected_pct).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn continuous_layout_handles_empty_single_and_overscrolled_documents() {
+        let vp = vec2(1000.0, 700.0);
+
+        // Empty document
+        let empty =
+            ContinuousLayoutCache::build(&[], PageRotation::Deg0, ZoomMode::FitWidth, vp, 2.0);
+        assert!(empty.pages.is_empty());
+        assert_eq!(empty.visible_page_range(0.0, 700.0), 0..0);
+        assert_eq!(empty.center_page(350.0), None);
+        assert_eq!(empty.page(1), None);
+        assert_eq!(empty.page(0), None);
+        assert_eq!(empty.total_content_h, vp.y);
+
+        // Single-page document
+        let single_sizes = [PageSizePt {
+            width: 595.0,
+            height: 842.0,
+        }];
+        let single = ContinuousLayoutCache::build(
+            &single_sizes,
+            PageRotation::Deg0,
+            ZoomMode::Custom(100.0),
+            vp,
+            2.0,
+        );
+        assert_eq!(single.pages.len(), 1);
+        assert_eq!(single.visible_page_range(-5000.0, -4000.0), 0..0);
+        assert_eq!(single.center_page(-4500.0), Some(1));
+        assert_eq!(single.visible_page_range(0.0, 700.0), 0..1);
+        assert_eq!(single.center_page(350.0), Some(1));
+        assert_eq!(single.visible_page_range(50_000.0, 51_000.0), 0..0);
+        assert_eq!(single.center_page(50_500.0), Some(1));
+    }
+
+    #[test]
+    fn continuous_layout_binary_search_matches_linear_scan_on_1000_mixed_pages() {
+        let sizes = mixed_page_sizes(1_000);
+        let vp = vec2(1280.0, 820.0);
+        let cache = ContinuousLayoutCache::build(
+            &sizes,
+            PageRotation::Deg0,
+            ZoomMode::Custom(115.0),
+            vp,
+            2.0,
+        );
+        assert_eq!(cache.pages.len(), 1_000);
+
+        // Check exact midpoint tie-breaking between page 1 and page 2
+        let mid0 = cache.pages[0].y + cache.pages[0].height * 0.5;
+        let mid1 = cache.pages[1].y + cache.pages[1].height * 0.5;
+        let exact_tie = (mid0 + mid1) * 0.5;
+        let (_, linear_tie_center) = linear_visible_and_center(&cache, exact_tie, exact_tie);
+        assert_eq!(cache.center_page(exact_tie), linear_tie_center);
+
+        // Probe across overscrolled top, every few pages, gaps, and overscrolled bottom
+        let total_h = cache.total_content_h;
+        let mut test_windows: Vec<(f32, f32)> = vec![
+            (-2000.0, -1200.0),
+            (-500.0, 300.0),
+            (0.0, 820.0),
+            (total_h - 820.0, total_h),
+            (total_h + 100.0, total_h + 900.0),
+            (total_h + 5000.0, total_h + 5800.0),
+        ];
+        // Sample 250 positions across the full document with varying viewport heights
+        for step in 0..250 {
+            let frac = step as f32 / 249.0;
+            let top = frac * total_h;
+            let h = match step % 3 {
+                0 => 10.0,   // narrow slit (can fall inside inter-page gap)
+                1 => 820.0,  // standard viewport
+                _ => 2400.0, // tall multi-page viewport
+            };
+            test_windows.push((top, top + h));
+        }
+        // Also test directly at page boundaries and inter-page gaps
+        for idx in [0usize, 1, 2, 499, 500, 998, 999] {
+            let p = cache.pages[idx];
+            test_windows.push((p.y - 40.0, p.y - 40.0));
+            test_windows.push((p.y + p.height + 11.0, p.y + p.height + 11.0));
+            test_windows.push((p.y, p.y + p.height));
+        }
+
+        for (vis_top, vis_bot) in test_windows {
+            let vis_mid = (vis_top + vis_bot) * 0.5;
+            let (expected_vis, expected_center) =
+                linear_visible_and_center(&cache, vis_top, vis_bot);
+            let range = cache.visible_page_range(vis_top, vis_bot);
+            let actual_vis: Vec<u32> = cache.pages[range].iter().map(|p| p.page).collect();
+            let actual_center = cache.center_page(vis_mid);
+            assert_eq!(
+                actual_vis, expected_vis,
+                "visible mismatch for window [{vis_top}, {vis_bot}]"
+            );
+            assert_eq!(
+                actual_center, expected_center,
+                "center mismatch for window [{vis_top}, {vis_bot}]"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "local microbenchmark; run with --release -- --ignored --nocapture"]
+    fn bench_viewport_continuous_layout_and_text_borrow() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        use yejian_core::{CharBox, PageTextData, PdfRect, TextRect};
+
+        let sizes = mixed_page_sizes(1_000);
+        let vp = vec2(1280.0, 820.0);
+        let iterations = 2_000usize;
+
+        // 1. Continuous layout: uncached rebuild + linear scan vs cached O(log N) lookup
+        let t0 = Instant::now();
+        let mut linear_acc = 0u64;
+        for i in 0..iterations {
+            let cache = ContinuousLayoutCache::build(
+                &sizes,
+                PageRotation::Deg0,
+                ZoomMode::Custom(100.0),
+                vp,
+                2.0,
+            );
+            let vis_top = (i as f32 * 53.0) % cache.total_content_h;
+            let (vis, center) = linear_visible_and_center(&cache, vis_top, vis_top + vp.y);
+            linear_acc += vis.len() as u64 + center.unwrap_or(0) as u64;
+        }
+        let uncached_dur = t0.elapsed();
+        black_box(linear_acc);
+
+        let mut slot: Option<Arc<ContinuousLayoutCache>> = None;
+        let t1 = Instant::now();
+        let mut cached_acc = 0u64;
+        for i in 0..iterations {
+            let cache = get_or_build_continuous_layout_cache(
+                &mut slot,
+                &sizes,
+                PageRotation::Deg0,
+                ZoomMode::Custom(100.0),
+                vp,
+                2.0,
+            );
+            let vis_top = (i as f32 * 53.0) % cache.total_content_h;
+            let vis_bot = vis_top + vp.y;
+            let range = cache.visible_page_range(vis_top, vis_bot);
+            let center = cache.center_page((vis_top + vis_bot) * 0.5);
+            cached_acc += range.len() as u64 + center.unwrap_or(0) as u64;
+        }
+        let cached_dur = t1.elapsed();
+        black_box(cached_acc);
+
+        // 2. Dense PageTextData: per-frame clone vs direct borrow
+        let dense_chars: Vec<CharBox> = (0..3_000)
+            .map(|idx| CharBox {
+                ch: if idx % 6 == 5 { ' ' } else { 'a' },
+                byte_offset: idx,
+                char_index: idx,
+                rect_norm: NormRect {
+                    x: (idx % 80) as f32 * 0.01,
+                    y: (idx / 80) as f32 * 0.02,
+                    width: 0.008,
+                    height: 0.015,
+                },
+                rect_pt: PdfRect {
+                    left: 0.0,
+                    bottom: 0.0,
+                    right: 5.0,
+                    top: 10.0,
+                },
+            })
+            .collect();
+        let dense_words: Vec<TextRect> = (0..500)
+            .map(|idx| TextRect {
+                text: format!("word{idx:04}"),
+                start_char: idx * 6,
+                end_char: idx * 6 + 5,
+                rect_norm: NormRect {
+                    x: 0.1,
+                    y: 0.1,
+                    width: 0.05,
+                    height: 0.02,
+                },
+                rect_pt: PdfRect {
+                    left: 0.0,
+                    bottom: 0.0,
+                    right: 10.0,
+                    top: 10.0,
+                },
+            })
+            .collect();
+        let dense_text = PageTextData {
+            page: 1,
+            text: dense_chars.iter().map(|c| c.ch).collect(),
+            chars: dense_chars,
+            words: dense_words,
+        };
+        let mut cache_map = std::collections::HashMap::new();
+        cache_map.insert(1u32, dense_text);
+
+        let text_iters = 5_000usize;
+        let t2 = Instant::now();
+        let mut clone_acc = 0usize;
+        for _ in 0..text_iters {
+            if let Some(cloned) = cache_map.get(&1).cloned() {
+                clone_acc += black_box(cloned.chars.len());
+            }
+        }
+        let clone_dur = t2.elapsed();
+        black_box(clone_acc);
+
+        let t3 = Instant::now();
+        let mut borrow_acc = 0usize;
+        for _ in 0..text_iters {
+            if let Some(borrowed) = cache_map.get(&1) {
+                borrow_acc += black_box(borrowed.chars.len());
+            }
+        }
+        let borrow_dur = t3.elapsed();
+        black_box(borrow_acc);
+
+        println!(
+            "1000-page continuous layout ({iterations} frames): uncached+linear={uncached_dur:?} vs cached+bsearch={cached_dur:?}"
+        );
+        println!(
+            "Dense PageTextData ({text_iters} lookups): clone={clone_dur:?} vs borrow={borrow_dur:?}"
+        );
     }
 }
 

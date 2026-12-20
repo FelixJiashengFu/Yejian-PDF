@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use serde_json::json;
 use yejian_core::{
-    ImageOutputFormat, PageRotation, PdfEngine, RenderPageRequest, SearchOptions, SplitMode,
-    ThemeRenderOptions, atomic_write_file, compose_page_on_scene, compute_file_sha256,
+    ImageOutputFormat, MAX_SPLIT_RANGES, PageRotation, PdfEngine, RenderPageRequest, SearchOptions,
+    SplitMode, ThemeRenderOptions, atomic_write_file, compose_page_on_scene, compute_file_sha256,
     encode_image, extract_pages, inspect_pdf_details, merge_pdfs, resolve_background,
     resolve_paper_ink, rotate_pages_and_save, search_document, split_pdf, verify_file_sha256,
     verify_release_asset,
@@ -160,12 +160,15 @@ pub fn run_toolkit_command(cmd: ToolkitCommand) -> Result<String> {
                 "every" | "every_n" | "chunk" => SplitMode::EveryNPages(every.max(1)),
                 "ranges" => {
                     let raw = ranges.context("--ranges is required when --mode ranges")?;
-                    let parsed: Vec<String> = raw
-                        .split(';')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .collect();
+                    let mut parsed = Vec::new();
+                    for part in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                        if parsed.len() >= MAX_SPLIT_RANGES {
+                            bail!(
+                                "--ranges exceeds maximum allowed {MAX_SPLIT_RANGES} semicolon-separated ranges"
+                            );
+                        }
+                        parsed.push(part.to_string());
+                    }
                     if parsed.is_empty() {
                         bail!("--ranges must contain at least one range (separated by ';')");
                     }
