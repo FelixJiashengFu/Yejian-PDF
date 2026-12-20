@@ -415,26 +415,6 @@ impl A11yBridge {
                     "yejian_a11y_switch_subtitle",
                     A11yAction::SetScriptSubtitle,
                 );
-                if let Some(scale_group) =
-                    self.ensure_el(&iface, "div", "yejian_a11y_ui_scale_group", None)
-                {
-                    let _ = scale_group.set_attribute("role", "radiogroup");
-                    for (id, pct, label) in [
-                        ("yejian_a11y_ui_scale_100", 100, "100%"),
-                        ("yejian_a11y_ui_scale_125", 125, "125%"),
-                        ("yejian_a11y_ui_scale_150", 150, "150%"),
-                        ("yejian_a11y_ui_scale_200", 200, "200%"),
-                    ] {
-                        if let Some(btn) = self.ensure_button(
-                            &scale_group,
-                            id,
-                            A11yAction::SetUiScalePercent(pct),
-                        ) {
-                            let _ = btn.set_attribute("role", "radio");
-                            btn.set_text_content(Some(label));
-                        }
-                    }
-                }
                 let _ = self.ensure_switch(
                     &iface,
                     "yejian_a11y_switch_pencil",
