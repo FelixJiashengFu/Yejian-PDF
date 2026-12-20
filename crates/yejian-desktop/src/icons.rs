@@ -50,6 +50,7 @@ pub enum IconKind {
     Highlighter,
     Eraser,
     Undo,
+    DockCorner,
 }
 
 /// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
@@ -560,6 +561,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.add(egui::Shape::line(curve, thin));
             painter.add(egui::Shape::line(
                 vec![pt(6.2, 3.8), pt(3.6, 6.4), pt(6.2, 9.0)],
+                thin,
+            ));
+        }
+        IconKind::DockCorner => {
+            // Viewport frame with a docked HUD block in one corner and a corner guide opposite.
+            let frame = Rect::from_min_max(pt(2.4, 2.8), pt(13.6, 13.2));
+            painter.rect_stroke(frame, CornerRadius::same(2), thin, StrokeKind::Middle);
+            let docked = Rect::from_min_max(pt(8.2, 4.4), pt(12.0, 7.6));
+            painter.rect_filled(docked, CornerRadius::same(1), color);
+            painter.add(egui::Shape::line(
+                vec![pt(4.2, 9.2), pt(4.2, 11.4), pt(6.4, 11.4)],
                 thin,
             ));
         }

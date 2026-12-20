@@ -542,3 +542,126 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Validate and normalize an external PDF `/URI` link target against a strict scheme allowlist.
+///
+/// Only `http`, `https`, and `mailto` schemes are permitted. Any input containing ASCII/Unicode
+/// control characters (including NUL, CR, LF, TAB) or failing `url::Url::parse` is rejected.
+pub fn sanitize_pdf_link_uri(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let parsed = Url::parse(trimmed).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => Some(parsed.into()),
+        "mailto" => {
+            if parsed.path().trim().is_empty() && parsed.query().is_none() {
+                return None;
+            }
+            Some(parsed.into())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_pdf_link_uri;
+
+    #[test]
+    fn sanitize_pdf_link_uri_allows_http_https_and_mailto() {
+        assert_eq!(
+            sanitize_pdf_link_uri("http://example.com/docs?q=1#top").as_deref(),
+            Some("http://example.com/docs?q=1#top")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("https://example.com/path").as_deref(),
+            Some("https://example.com/path")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("  https://example.com/padded  ").as_deref(),
+            Some("https://example.com/padded")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("mailto:reader@example.com").as_deref(),
+            Some("mailto:reader@example.com")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("mailto:reader@example.com?subject=Hello").as_deref(),
+            Some("mailto:reader@example.com?subject=Hello")
+        );
+    }
+
+    #[test]
+    fn sanitize_pdf_link_uri_normalizes_case_insensitive_schemes() {
+        assert_eq!(
+            sanitize_pdf_link_uri("HTTP://Example.COM/page").as_deref(),
+            Some("http://example.com/page")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("HTTPS://Example.COM/page").as_deref(),
+            Some("https://example.com/page")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("MAILTO:user@example.com").as_deref(),
+            Some("mailto:user@example.com")
+        );
+    }
+
+    #[test]
+    fn sanitize_pdf_link_uri_rejects_disallowed_schemes() {
+        for blocked in [
+            "file:///etc/passwd",
+            "file://localhost/C:/Windows/System32/calc.exe",
+            "smb://10.0.0.1/share/payload.exe",
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://example.com/file.pdf",
+            "ms-msdt:/id PCWDiagnostic",
+            "vscode://file/etc/passwd",
+            "tel:+1234567890",
+            "custom-app://open?arg=1",
+        ] {
+            assert_eq!(
+                sanitize_pdf_link_uri(blocked),
+                None,
+                "expected URI to be rejected: {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_pdf_link_uri_rejects_control_chars_and_malformed_inputs() {
+        for invalid in [
+            "",
+            "   ",
+            "mailto:",
+            "mailto:   ",
+            "example.com",
+            "/etc/passwd",
+            "\\\\server\\share\\file.pdf",
+            "C:\\Windows\\System32\\cmd.exe",
+            "https://",
+            "http://[invalid",
+            "https://example.com\0/evil",
+            "https://example.com/\r\nX-Injected: 1",
+            " \n https://example.com ",
+            "\thttps://example.com",
+            "https://example.com/\x1fpath",
+            "https://example.com/\x7fpath",
+        ] {
+            assert_eq!(
+                sanitize_pdf_link_uri(invalid),
+                None,
+                "expected invalid URI to be rejected: {invalid:?}"
+            );
+        }
+    }
+}
