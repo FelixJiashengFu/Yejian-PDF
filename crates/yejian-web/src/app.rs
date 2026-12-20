@@ -57,6 +57,9 @@ struct Settings {
     brand_collapsed: bool,
     /// An Apple Pencil writes straight away, without turning on handwriting first.
     pencil_writes: bool,
+    /// Allow bare single-key shortcuts (P for handwriting, G for Focus Flight).
+    /// When false, Alt+Shift+P and Alt+Shift+G still work.
+    single_key_shortcuts: bool,
 }
 
 impl Default for Settings {
@@ -71,6 +74,7 @@ impl Default for Settings {
             strokes: HashMap::new(),
             brand_collapsed: false,
             pencil_writes: true,
+            single_key_shortcuts: true,
         }
     }
 }
@@ -800,10 +804,17 @@ impl WebReaderApp {
                         if glass_ui::icon_button(
                             ui,
                             IconKind::Pen,
-                            tr(
-                                "手写 (P)：手指、鼠标或 Apple Pencil 书写",
-                                "Handwriting (P): write with a finger, mouse or Apple Pencil",
-                            ),
+                            if self.settings.single_key_shortcuts {
+                                tr(
+                                    "手写 (P)：手指、鼠标或 Apple Pencil 书写",
+                                    "Handwriting (P): write with a finger, mouse or Apple Pencil",
+                                )
+                            } else {
+                                tr(
+                                    "手写 (Alt+Shift+P)：手指、鼠标或 Apple Pencil 书写",
+                                    "Handwriting (Alt+Shift+P): write with a finger, mouse or Apple Pencil",
+                                )
+                            },
                             self.ink.active(),
                             palette,
                             button_size,
@@ -1038,6 +1049,23 @@ impl WebReaderApp {
         {
             changed = true;
         }
+        ui.add_space(6.0);
+        if glass_ui::switch_row(
+            ui,
+            &mut self.settings.single_key_shortcuts,
+            RichText::new(tr("单键快捷键 (P / G)", "Single-key shortcuts (P / G)"))
+                .size(12.5)
+                .color(palette.text_secondary),
+            palette,
+        )
+        .on_hover_text(tr(
+            "关闭后停用单键 P/G，改用 Alt+Shift+P（手写）与 Alt+Shift+G（专注飞行），避免语音输入误触",
+            "When off, bare P/G are disabled; use Alt+Shift+P (handwriting) and Alt+Shift+G (Focus Flight)",
+        ))
+        .changed()
+        {
+            changed = true;
+        }
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
@@ -1242,16 +1270,17 @@ impl eframe::App for WebReaderApp {
         }
         self.show_toast(&ctx, &palette);
 
-        // Keyboard: arrows and Page Up/Down step pages; P toggles handwriting; G toggles Focus Flight.
+        // Keyboard: arrows and Page Up/Down step pages; P (or Alt+Shift+P) toggles handwriting;
+        // G (or Alt+Shift+G) toggles Focus Flight.
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+        let allow_single_key = self.settings.single_key_shortcuts;
         let (prev, next, k_p, k_g, k_esc, k_undo) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
-            let no_cmd = !cmd && !i.modifiers.alt;
             (
                 i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
                 i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::P),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
                 i.key_pressed(egui::Key::Escape),
                 cmd && i.key_pressed(egui::Key::Z),
             )
@@ -1309,6 +1338,21 @@ impl eframe::App for WebReaderApp {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
+/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
+fn shortcut_pressed(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
+}
 
 /// Lay out `n` swatches three to a row, each with a caption underneath.
 fn swatch_grid(ui: &mut egui::Ui, n: usize, mut each: impl FnMut(&mut egui::Ui, usize, Rect)) {
@@ -1450,4 +1494,84 @@ fn make_frost(src: &image::RgbaImage) -> image::RgbaImage {
         px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct MemStorage(HashMap<String, String>);
+
+    impl eframe::Storage for MemStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_string(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn settings_default_enables_single_key_shortcuts_and_persists_via_eframe_storage() {
+        let mut storage = MemStorage::default();
+        // Legacy RON stored before single_key_shortcuts existed
+        storage.0.insert(
+            "yejian-web".to_string(),
+            "(lang:\"en\",script_subtitle:false,background:\"sea_salt\",ink:\"original\")"
+                .to_string(),
+        );
+        let parsed: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("legacy settings should load");
+        assert!(parsed.single_key_shortcuts);
+
+        let mut updated = parsed;
+        updated.single_key_shortcuts = false;
+        eframe::set_value(&mut storage, "yejian-web", &updated);
+
+        let roundtrip: Settings =
+            eframe::get_value(&storage, "yejian-web").expect("updated settings should reload");
+        assert!(!roundtrip.single_key_shortcuts);
+    }
+
+    #[test]
+    fn shortcut_pressed_respects_single_key_setting_and_alt_shift_fallback() {
+        let none = egui::Modifiers::NONE;
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        let alt_only = egui::Modifiers {
+            alt: true,
+            ..egui::Modifiers::NONE
+        };
+        let shift_only = egui::Modifiers {
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        let ctrl_only = egui::Modifiers {
+            ctrl: true,
+            ..egui::Modifiers::NONE
+        };
+
+        // Bare shortcuts enabled
+        assert!(shortcut_pressed(none, true, true));
+        assert!(shortcut_pressed(alt_shift, true, true));
+        assert!(!shortcut_pressed(alt_only, true, true));
+        assert!(!shortcut_pressed(shift_only, true, true));
+        assert!(!shortcut_pressed(ctrl_only, true, true));
+        assert!(!shortcut_pressed(none, false, true));
+
+        // Bare shortcuts disabled: bare keys are ignored, Alt+Shift still works
+        assert!(!shortcut_pressed(none, true, false));
+        assert!(shortcut_pressed(alt_shift, true, false));
+        assert!(!shortcut_pressed(alt_only, true, false));
+        assert!(!shortcut_pressed(shift_only, true, false));
+        assert!(!shortcut_pressed(ctrl_only, true, false));
+    }
 }

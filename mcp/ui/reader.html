@@ -3088,6 +3088,30 @@
               <input type="range" id="sharpenSlider" min="0" max="100" step="5" value="0" aria-label="文字锐度" />
             </div>
           </div>
+
+          <!-- Keyboard Shortcuts Accessibility Controls -->
+          <div class="control-card" id="shortcutsControlCard">
+            <div class="section-head" style="margin-bottom:0;">
+              <h3 class="section-label">键盘快捷键</h3>
+              <span class="section-hint">SHORTCUTS</span>
+            </div>
+            <label class="switch-row">
+              <span class="switch-copy">
+                <span class="switch-title">启用单键快捷键</span>
+                <span class="switch-desc">关闭后停用裸字符键，避免语音输入误触</span>
+              </span>
+              <input type="checkbox" id="singleKeyShortcutsToggle" class="switch-input" checked />
+            </label>
+            <div class="slider-head">
+              <label for="shortcutModeSelect">触发方式</label>
+              <select id="shortcutModeSelect" class="select-field" aria-label="单键快捷键模式" style="padding:4px 8px;font-size:11.5px;">
+                <option value="on">直接单键 (默认)</option>
+                <option value="modifier">组合键 (需按 Alt+Shift)</option>
+                <option value="off">全部关闭</option>
+              </select>
+            </div>
+            <span class="switch-desc">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
+          </div>
         </div>
 
         <div class="drawer-footer">
@@ -3603,7 +3627,9 @@
         rotation: 0, // 0 | 90 | 180 | 270
         dualPage: false,
         readingRuler: false,
+        rulerY: null,
         zenFullscreen: false,
+        singleKeyShortcuts: 'on', // 'off' | 'modifier' | 'on'
         pageAspect: 595 / 842,
 
         // Appearance & clarity
@@ -5527,6 +5553,69 @@
         });
       }
 
+      const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = 'yejian_single_key_shortcuts_v1';
+
+      function normalizeShortcutMode(mode) {
+        return mode === 'off' || mode === 'modifier' || mode === 'on' ? mode : 'on';
+      }
+
+      function loadSingleKeyShortcutsMode() {
+        try {
+          const saved = window.localStorage.getItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY);
+          return normalizeShortcutMode(saved);
+        } catch {
+          // Sandboxed MCP iframe can block localStorage; fall back to in-memory state
+          return 'on';
+        }
+      }
+
+      function saveSingleKeyShortcutsMode(mode) {
+        try {
+          window.localStorage.setItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, mode);
+        } catch {
+          // Sandboxed MCP iframe can block localStorage; keep in-memory state
+        }
+      }
+
+      function syncShortcutControlsAndTooltips() {
+        const mode = normalizeShortcutMode(state.singleKeyShortcuts);
+        state.singleKeyShortcuts = mode;
+        const toggle = $('singleKeyShortcutsToggle');
+        const select = $('shortcutModeSelect');
+        if (toggle) toggle.checked = mode === 'on';
+        if (select) select.value = mode;
+
+        const fmt = (base, bareKey, modKey) => {
+          if (mode === 'off') return base;
+          if (mode === 'modifier') return modKey ? `${base} (${modKey})` : base;
+          return `${base} (${bareKey})`;
+        };
+
+        $('toggleDrawerBtn').title = fmt('目录 / 缩略图 / 笔记', 'T', 'Alt+Shift+T');
+        $('toggleDualBtn').title = fmt('单页 / 双页对开模式', 'D', 'Alt+Shift+D');
+        $('toggleRulerBtn').title = fmt('阅读专注标尺', 'R', 'Alt+Shift+R');
+        $('toggleAppearanceBtn').title = fmt('阅读外观与清晰度', 'B', 'Alt+Shift+B');
+        $('toggleFullscreenBtn').title = fmt('禅定全屏', 'F', 'Alt+Shift+F');
+        $('zoomOutBtn').title = fmt('缩小', '-', 'Alt+Shift+-');
+        $('zoomInBtn').title = fmt('放大', '+', 'Alt+Shift++');
+        $('fitWidthBtn').title = fmt('适合宽度', '0', 'Alt+Shift+0');
+        $('rotateBtn').title = fmt('顺时针旋转 90°', 'Shift+R', '');
+
+        const kbdText = (bareKey, modKey) => (mode === 'off' ? '' : mode === 'modifier' ? modKey : bareKey);
+        const moreDualKbd = $('moreDualBtn').querySelector('.more-action-kbd');
+        const moreRulerKbd = $('moreRulerBtn').querySelector('.more-action-kbd');
+        if (moreDualKbd) moreDualKbd.textContent = kbdText('D', 'Alt+Shift+D');
+        if (moreRulerKbd) moreRulerKbd.textContent = kbdText('R', 'Alt+Shift+R');
+        $('moreDualBtn').title = fmt('单页 / 双页对开模式', 'D', 'Alt+Shift+D');
+        $('moreRulerBtn').title = fmt('阅读专注标尺', 'R', 'Alt+Shift+R');
+      }
+
+      function setSingleKeyShortcutsMode(mode) {
+        state.singleKeyShortcuts = normalizeShortcutMode(mode);
+        saveSingleKeyShortcutsMode(state.singleKeyShortcuts);
+        syncShortcutControlsAndTooltips();
+      }
+
       function localNotesStorageKey() {
         return `yejian_notes_v2::${state.docKey || state.fileName}`;
       }
@@ -6670,9 +6759,32 @@
           updateNavigationUi();
           void renderVisiblePages();
         };
+        function setFocusRulerY(yPx) {
+          const rect = $('yejianRoot').getBoundingClientRect();
+          const minY = 48;
+          const maxY = Math.max(minY, rect.height - 48);
+          const clamped = Math.round(clamp(yPx, minY, maxY));
+          state.rulerY = clamped;
+          $('focusRuler').style.setProperty('--ruler-y', `${clamped}px`);
+        }
+
+        function stepFocusRuler(deltaPx) {
+          if (!state.readingRuler) return;
+          const rect = $('yejianRoot').getBoundingClientRect();
+          const currentY =
+            typeof state.rulerY === 'number' && Number.isFinite(state.rulerY)
+              ? state.rulerY
+              : Math.round(rect.height * 0.44);
+          setFocusRulerY(currentY + deltaPx);
+        }
+
         $('toggleRulerBtn').onclick = () => {
           state.readingRuler = !state.readingRuler;
           $('focusRuler').classList.toggle('active', state.readingRuler);
+          if (state.readingRuler && (typeof state.rulerY !== 'number' || !Number.isFinite(state.rulerY))) {
+            const rect = $('yejianRoot').getBoundingClientRect();
+            setFocusRulerY(rect.height * 0.44);
+          }
           updateNavigationUi();
         };
         $('toggleFullscreenBtn').onclick = () => toggleZenFullscreen();
@@ -6681,8 +6793,7 @@
         $('yejianRoot').addEventListener('pointermove', (e) => {
           const rect = $('yejianRoot').getBoundingClientRect();
           if (state.readingRuler) {
-            const y = clamp(e.clientY - rect.top, 48, rect.height - 48);
-            $('focusRuler').style.setProperty('--ruler-y', `${Math.round(y)}px`);
+            setFocusRulerY(e.clientY - rect.top);
           }
           if (state.zenFullscreen) {
             const relY = e.clientY - rect.top;
@@ -6792,6 +6903,12 @@
           $('sharpenVal').textContent = `${state.sharpen}%`;
           scheduleAppearanceReRender(150);
           scheduleSaveState();
+        };
+        $('singleKeyShortcutsToggle').onchange = (e) => {
+          setSingleKeyShortcutsMode(e.target.checked ? 'on' : 'off');
+        };
+        $('shortcutModeSelect').onchange = (e) => {
+          setSingleKeyShortcutsMode(e.target.value);
         };
 
         $('resetAppearanceBtn').onclick = () => {
@@ -7048,6 +7165,7 @@
               if (zoomMenuCtrl) zoomMenuCtrl.close({ restoreFocus: true });
               else closeOverlay('zoomPopover');
             } else if (overlayFocusManager.isOpen('appearanceDrawer')) {
+              toggleAppearanceDrawer(false);
             } else if (overlayFocusManager.isOpen('leftDrawer')) {
               toggleLeftDrawer(false);
             } else if (state.zenFullscreen) {
@@ -7056,47 +7174,121 @@
             return;
           }
 
-          if (inInput || mod || e.altKey) return;
+          if (inInput || mod) return;
 
-          if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          // Reading focus ruler keyboard movement (Shift+ArrowUp / Shift+ArrowDown)
+          if (!e.altKey && e.shiftKey && state.readingRuler) {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              stepFocusRuler(-24);
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              stepFocusRuler(24);
+              return;
+            }
+          }
+
+          // PageUp / PageDown always turn pages when not typing
+          if (!e.altKey && e.key === 'PageUp') {
             e.preventDefault();
             goPageDelta(-1);
-          } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+            return;
+          }
+          if (!e.altKey && e.key === 'PageDown') {
             e.preventDefault();
             goPageDelta(1);
-          } else if (e.key === 'Home') {
-            e.preventDefault();
-            state.page = 1;
-            void renderVisiblePages();
-          } else if (e.key === 'End') {
-            e.preventDefault();
-            state.page = state.totalPages;
-            void renderVisiblePages();
-          } else if (e.key === '+' || e.key === '=') {
+            return;
+          }
+
+          // Scope ArrowLeft, ArrowRight, Home, and End to stage/body focus without horizontal overflow
+          const isStageOrBodyFocused = (() => {
+            if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+              return true;
+            }
+            if (activeEl === stage) return true;
+            if (
+              activeEl.closest &&
+              activeEl.closest(
+                '[role="toolbar"], [role="tablist"], [role="menu"], [role="dialog"], .topbar, .bottombar, .side-drawer, .floating-panel, .zoom-popover, .modal-backdrop'
+              )
+            ) {
+              return false;
+            }
+            return stage.contains(activeEl);
+          })();
+          const stageHasHorizontalOverflow = stage.scrollWidth > stage.clientWidth + 4;
+
+          if (!e.altKey && !e.shiftKey && isStageOrBodyFocused && !stageHasHorizontalOverflow) {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              goPageDelta(-1);
+              return;
+            }
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              goPageDelta(1);
+              return;
+            }
+            if (e.key === 'Home') {
+              e.preventDefault();
+              state.page = 1;
+              void renderVisiblePages();
+              return;
+            }
+            if (e.key === 'End') {
+              e.preventDefault();
+              state.page = state.totalPages;
+              void renderVisiblePages();
+              return;
+            }
+          }
+
+          // Single-character shortcuts gated by state.singleKeyShortcuts ('off' | 'modifier' | 'on')
+          const shortcutMode = state.singleKeyShortcuts;
+          if (shortcutMode === 'off') return;
+          if (shortcutMode === 'on' && e.altKey) return;
+          if (shortcutMode === 'modifier' && !(e.altKey && e.shiftKey)) return;
+
+          const keyLower = (e.key || '').toLowerCase();
+          const code = e.code || '';
+          const matchZoomIn =
+            e.key === '+' || e.key === '=' || (shortcutMode === 'modifier' && (code === 'Equal' || code === 'NumpadAdd'));
+          const matchZoomOut =
+            e.key === '-' || e.key === '_' || (shortcutMode === 'modifier' && (code === 'Minus' || code === 'NumpadSubtract'));
+          const matchZero =
+            e.key === '0' || (shortcutMode === 'modifier' && (code === 'Digit0' || code === 'Numpad0'));
+          const matchChar = (ch, keyCode) => keyLower === ch || (shortcutMode === 'modifier' && code === keyCode);
+
+          if (matchZoomIn) {
             e.preventDefault();
             stepZoom(1);
-          } else if (e.key === '-' || e.key === '_') {
+          } else if (matchZoomOut) {
             e.preventDefault();
             stepZoom(-1);
-          } else if (e.key === '0') {
+          } else if (matchZero) {
             e.preventDefault();
             $('fitWidthBtn').click();
-          } else if (e.key === 'b' || e.key === 'B') {
+          } else if (matchChar('b', 'KeyB')) {
             e.preventDefault();
             toggleAppearanceDrawer();
-          } else if (e.key === 't' || e.key === 'T') {
+          } else if (matchChar('t', 'KeyT')) {
             e.preventDefault();
             toggleLeftDrawer();
-          } else if (e.key === 'd' || e.key === 'D') {
+          } else if (matchChar('d', 'KeyD')) {
             e.preventDefault();
             $('toggleDualBtn').click();
-          } else if (e.key === 'f' || e.key === 'F') {
+          } else if (matchChar('f', 'KeyF')) {
             e.preventDefault();
             toggleZenFullscreen();
-          } else if (e.shiftKey && (e.key === 'R' || e.key === 'r')) {
+          } else if (shortcutMode === 'on' && e.shiftKey && (e.key === 'R' || e.key === 'r')) {
             e.preventDefault();
             $('rotateBtn').click();
-          } else if (!e.shiftKey && (e.key === 'r' || e.key === 'R')) {
+          } else if (
+            (shortcutMode === 'on' && !e.shiftKey && (e.key === 'r' || e.key === 'R')) ||
+            (shortcutMode === 'modifier' && matchChar('r', 'KeyR'))
+          ) {
             e.preventDefault();
             $('toggleRulerBtn').click();
           }
@@ -7160,7 +7352,9 @@
       }
 
       async function init() {
+        state.singleKeyShortcuts = loadSingleKeyShortcutsMode();
         wireEvents();
+        syncShortcutControlsAndTooltips();
         applyBackdropStyles();
 
         // Check URL parameters for optional local HTTP MCP server (standalone mode only)
