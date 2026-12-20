@@ -430,20 +430,8 @@ impl PdfBackendImpl for PdfiumDocument {
                 let Some(raw_ch) = c.unicode_char() else {
                     continue;
                 };
-                if raw_ch == '\0' {
+                let Some(ch) = normalize_pdf_char(raw_ch, &mut prev_was_cr) else {
                     continue;
-                }
-                // Collapse CRLF -> LF cleanly
-                if raw_ch == '\n' && prev_was_cr {
-                    prev_was_cr = false;
-                    continue;
-                }
-                let ch = if raw_ch == '\r' {
-                    prev_was_cr = true;
-                    '\n'
-                } else {
-                    prev_was_cr = false;
-                    raw_ch
                 };
 
                 let rect_pt = c
@@ -482,6 +470,31 @@ impl PdfBackendImpl for PdfiumDocument {
                 chars,
                 words,
             })
+        })
+    }
+
+    fn extract_plain_text(&self, page: u32) -> Result<String> {
+        self.with_doc(|doc| {
+            let p = doc
+                .pages()
+                .get((page - 1) as PdfPageIndex)
+                .map_err(|e| YejianError::Backend(e.to_string()))?;
+
+            let text_obj = p.text().map_err(|e| YejianError::Backend(e.to_string()))?;
+            let pdf_chars = text_obj.chars();
+
+            let mut text = String::with_capacity(pdf_chars.len());
+            let mut prev_was_cr = false;
+            for c in pdf_chars.iter() {
+                let Some(raw_ch) = c.unicode_char() else {
+                    continue;
+                };
+                let Some(ch) = normalize_pdf_char(raw_ch, &mut prev_was_cr) else {
+                    continue;
+                };
+                text.push(ch);
+            }
+            Ok(text)
         })
     }
 
@@ -721,18 +734,45 @@ fn group_chars_into_words(chars: &[CharBox]) -> Vec<TextRect> {
     words
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
+/// Normalize a single PDFium Unicode character by stripping NUL (`\0`) and
+/// collapsing `\r\n` and standalone `\r` into `\n`.
+#[inline]
+fn normalize_pdf_char(raw_ch: char, prev_was_cr: &mut bool) -> Option<char> {
+    if raw_ch == '\0' {
+        return None;
+    }
+    if raw_ch == '\n' && *prev_was_cr {
+        *prev_was_cr = false;
+        return None;
+    }
+    if raw_ch == '\r' {
+        *prev_was_cr = true;
+        Some('\n')
+    } else {
+        *prev_was_cr = false;
+        Some(raw_ch)
+    }
+}
 
+#[cfg(test)]
+mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    use super::candidate_library_paths;
+    use super::normalize_pdf_char;
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::path::PathBuf;
+
+    #[cfg(not(target_arch = "wasm32"))]
     struct CwdGuard(PathBuf);
 
+    #[cfg(not(target_arch = "wasm32"))]
     impl Drop for CwdGuard {
         fn drop(&mut self) {
             let _ = std::env::set_current_dir(&self.0);
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn candidate_library_paths_excludes_cwd_and_ancestors() {
         let original_cwd = std::env::current_dir().expect("current_dir should succeed");
@@ -760,5 +800,26 @@ mod tests {
                 candidate.display()
             );
         }
+    }
+
+    fn normalize_str(input: &str) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut prev_was_cr = false;
+        for raw_ch in input.chars() {
+            if let Some(ch) = normalize_pdf_char(raw_ch, &mut prev_was_cr) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn normalize_pdf_char_handles_crlf_cr_and_nul() {
+        assert_eq!(normalize_str("hello\r\nworld"), "hello\nworld");
+        assert_eq!(normalize_str("line1\rline2\r"), "line1\nline2\n");
+        assert_eq!(normalize_str("a\0b\0\r\n\0c"), "ab\nc");
+        assert_eq!(normalize_str("a\r\0\nb"), "a\nb");
+        assert_eq!(normalize_str("a\r\r\nb"), "a\n\nb");
+        assert_eq!(normalize_str("页间\r\nPDF\0阅读器"), "页间\nPDF阅读器");
     }
 }
