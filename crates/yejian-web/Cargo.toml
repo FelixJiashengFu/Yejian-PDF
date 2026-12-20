@@ -2,6 +2,7 @@
 name = "yejian-web"
 version = "2.4.1"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/FelixJiashengFu/Yejian-PDF"
 description = "Yejian PDF (页间 PDF) in the browser: an installable web reader for iPad and other tablets"
