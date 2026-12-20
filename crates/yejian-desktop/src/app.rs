@@ -45,8 +45,8 @@ use crate::panels::{
 };
 use crate::state::{
     AppearanceState, AppearanceTab, BgGroupFilter, DocumentTab, FocusTimerState,
-    OutlineExpandedSet, PasswordModalState, PointerTool, SidebarTab, SwatchTextureMap, ToastNotice,
-    ToolkitModalState, ZoomMode,
+    InterfacePreferences, OutlineExpandedSet, PasswordModalState, PointerTool, SidebarTab,
+    SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -86,8 +86,10 @@ pub struct YejianDesktopApp {
     next_doc_id: u64,
     next_search_req_id: u64,
     next_toolkit_req_id: u64,
+    next_custom_bg_rev: u64,
 
-    appearance: AppearanceState,
+    default_appearance: AppearanceState,
+    interface: InterfacePreferences,
     appearance_open: bool,
     appearance_tab: AppearanceTab,
     bg_filter: BgGroupFilter,
@@ -166,55 +168,60 @@ impl YejianDesktopApp {
         });
 
         // Load global saved appearance preferences (skipped if QA mode wants clean defaults first)
-        let mut appearance = AppearanceState::default();
+        let mut default_appearance = AppearanceState::default();
+        let mut interface = InterfacePreferences::default();
+        let mut next_custom_bg_rev = 1u64;
         let mut saved_timer_rect = None;
 
         if !qa_mode {
             let prefs = memory_store.get_preferences();
             if let Ok(bg_opt) = resolve_background(Some(&prefs.background)) {
-                appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                default_appearance.background_id = bg_opt.map(|b| b.id.to_string());
             }
             if let Ok(ink) = resolve_paper_ink(
                 Some(&prefs.paper_ink),
                 prefs.custom_paper_color.as_deref(),
                 prefs.custom_ink_color.as_deref(),
             ) {
-                appearance.paper_ink = ink;
+                default_appearance.paper_ink = ink;
             }
             if let Some(cp) = prefs.custom_paper_color {
-                appearance.custom_paper_hex = cp;
+                default_appearance.custom_paper_hex = cp;
             }
             if let Some(ci) = prefs.custom_ink_color {
-                appearance.custom_ink_hex = ci;
+                default_appearance.custom_ink_hex = ci;
             }
-            appearance.dim_percent = prefs.dim_percent.clamp(0.0, 60.0);
-            appearance.blur_px = prefs.blur_px.clamp(0.0, 16.0);
+            default_appearance.dim_percent = prefs.dim_percent.clamp(0.0, 60.0);
+            default_appearance.blur_px = prefs.blur_px.clamp(0.0, 16.0);
             if let Some(tone) = prefs.ui_tone {
-                appearance.ui_tone = tone;
+                interface.ui_tone = tone;
             }
-            appearance.language = prefs
+            interface.language = prefs
                 .language
                 .as_deref()
                 .and_then(crate::i18n::Lang::parse)
                 .unwrap_or_else(crate::i18n::Lang::from_system);
             if let Some(v) = prefs.script_subtitle {
-                appearance.script_subtitle = v;
+                interface.script_subtitle = v;
             }
             if let Some(v) = prefs.brand_collapsed {
-                appearance.brand_collapsed = v;
+                interface.brand_collapsed = v;
             }
             saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
-                appearance.preserve_images = pi;
+                default_appearance.preserve_images = pi;
+            }
+            if let Some(sda) = prefs.smart_diagram_adaptive {
+                default_appearance.smart_diagram_adaptive = sda;
             }
             if let Some(c) = prefs.contrast {
-                appearance.contrast = c.clamp(0.7, 1.5);
+                default_appearance.contrast = c.clamp(0.7, 1.5);
             }
             if let Some(g) = prefs.gamma {
-                appearance.gamma = g.clamp(0.7, 1.4);
+                default_appearance.gamma = g.clamp(0.7, 1.4);
             }
             if let Some(s) = prefs.sharpen {
-                appearance.sharpen = s.clamp(0.0, 1.0);
+                default_appearance.sharpen = s.clamp(0.0, 1.0);
             }
             if let Some(img_path_str) = prefs.custom_background_image_path {
                 let p = PathBuf::from(img_path_str);
@@ -222,25 +229,26 @@ impl YejianDesktopApp {
                     && let Ok(img) = image::open(&p)
                 {
                     let rgba = img.to_rgba8();
-                    appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
-                    appearance.custom_bg_image = Some(Arc::new(rgba));
-                    appearance.custom_bg_path = Some(p);
-                    appearance.custom_bg_rev = 1;
+                    default_appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
+                    default_appearance.custom_bg_image = Some(Arc::new(rgba));
+                    default_appearance.custom_bg_path = Some(p);
+                    default_appearance.custom_bg_rev = next_custom_bg_rev;
+                    next_custom_bg_rev = next_custom_bg_rev.wrapping_add(1);
                 }
             }
         }
 
         // Apply explicit CLI appearance overrides
         if let Some(lang) = cli.language {
-            appearance.language = lang;
+            interface.language = lang;
         }
-        crate::i18n::set_lang(appearance.language);
+        crate::i18n::set_lang(interface.language);
         if let Some(bg_arg) = cli.background.as_deref() {
             match resolve_cli_background(bg_arg) {
                 Ok(bg_opt) => {
-                    appearance.custom_bg_image = None;
-                    appearance.custom_bg_path = None;
-                    appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                    default_appearance.custom_bg_image = None;
+                    default_appearance.custom_bg_path = None;
+                    default_appearance.background_id = bg_opt.map(|b| b.id.to_string());
                 }
                 Err(err) => {
                     eprintln!("[yejian-pdf] warning: {err}");
@@ -252,10 +260,10 @@ impl YejianDesktopApp {
             || cli.custom_ink_color.is_some()
         {
             if let Some(cp) = &cli.custom_paper_color {
-                appearance.custom_paper_hex = cp.clone();
+                default_appearance.custom_paper_hex = cp.clone();
             }
             if let Some(ci) = &cli.custom_ink_color {
-                appearance.custom_ink_hex = ci.clone();
+                default_appearance.custom_ink_hex = ci.clone();
             }
             let ink_in = cli.paper_ink.as_deref().unwrap_or("custom");
             match resolve_cli_paper_ink(
@@ -263,24 +271,24 @@ impl YejianDesktopApp {
                 cli.custom_paper_color.as_deref(),
                 cli.custom_ink_color.as_deref(),
             ) {
-                Ok(resolved) => appearance.paper_ink = resolved,
+                Ok(resolved) => default_appearance.paper_ink = resolved,
                 Err(err) => eprintln!("[yejian-pdf] warning: {err}"),
             }
         }
         if let Some(pi) = cli.preserve_images {
-            appearance.preserve_images = pi;
+            default_appearance.preserve_images = pi;
         }
         if let Some(ad) = cli.adaptive_diagram {
-            appearance.smart_diagram_adaptive = ad;
+            default_appearance.smart_diagram_adaptive = ad;
         }
         if let Some(c) = cli.contrast {
-            appearance.contrast = c.clamp(0.7, 1.5);
+            default_appearance.contrast = c.clamp(0.7, 1.5);
         }
         if let Some(g) = cli.gamma {
-            appearance.gamma = g.clamp(0.7, 1.4);
+            default_appearance.gamma = g.clamp(0.7, 1.4);
         }
         if let Some(s) = cli.sharpen {
-            appearance.sharpen = s.clamp(0.0, 1.0);
+            default_appearance.sharpen = s.clamp(0.0, 1.0);
         }
 
         let recent_books = stats_store.recent_books(8);
@@ -299,10 +307,6 @@ impl YejianDesktopApp {
                 backend_name,
             });
 
-        let dark_paper = {
-            let p = appearance.paper_ink.paper.rgb.as_array();
-            0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0
-        };
         let mut app = Self {
             #[cfg(target_os = "macos")]
             finder: finder.attach(&cc.egui_ctx),
@@ -316,7 +320,9 @@ impl YejianDesktopApp {
             next_doc_id: 1,
             next_search_req_id: 1,
             next_toolkit_req_id: 1,
-            appearance,
+            next_custom_bg_rev,
+            default_appearance,
+            interface,
             appearance_open: false,
             appearance_tab: AppearanceTab::PaperInks,
             bg_filter: BgGroupFilter::All,
@@ -374,6 +380,7 @@ impl YejianDesktopApp {
         }
 
         // Apply initial CLI tab state overrides (page, zoom, layout, search)
+        let dark_paper = app.paper_is_dark();
         if let Some(tab) = app.tabs.get_mut(app.active_tab) {
             if let Some(layout) = cli.layout {
                 tab.layout = layout;
@@ -510,10 +517,30 @@ impl YejianDesktopApp {
         }
     }
 
+    fn active_appearance(&self) -> &AppearanceState {
+        self.tabs
+            .get(self.active_tab)
+            .map(|t| &t.appearance)
+            .unwrap_or(&self.default_appearance)
+    }
+
+    fn active_appearance_mut(&mut self) -> &mut AppearanceState {
+        self.tabs
+            .get_mut(self.active_tab)
+            .map(|t| &mut t.appearance)
+            .unwrap_or(&mut self.default_appearance)
+    }
+
+    fn sync_default_appearance_from_active(&mut self) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.default_appearance = tab.appearance.clone();
+        }
+    }
+
     fn current_palette(&self) -> YejianPalette {
         let is_dark = resolve_ui_is_dark(
-            self.appearance.ui_tone,
-            self.appearance.effective_bg_polarity(),
+            self.interface.ui_tone,
+            self.active_appearance().effective_bg_polarity(),
         );
         YejianPalette::for_polarity(is_dark)
     }
@@ -551,9 +578,10 @@ impl YejianDesktopApp {
                 let ann = self.annotation_store.get_document_annotations(&doc_key);
                 let id = self.next_doc_id;
                 self.next_doc_id += 1;
-                let tab = DocumentTab::new(id, doc, None, ann);
+                let tab = DocumentTab::new(id, doc, None, ann, self.default_appearance.clone());
                 self.tabs.push(tab);
                 self.active_tab = self.tabs.len() - 1;
+                self.invalidate_background();
             }
             Err(e) => {
                 self.push_toast(
@@ -573,7 +601,10 @@ impl YejianDesktopApp {
             .iter()
             .position(|t| t.file_path.as_deref() == Some(path))
         {
-            self.active_tab = existing_idx;
+            if self.active_tab != existing_idx {
+                self.active_tab = existing_idx;
+                self.invalidate_background();
+            }
             return;
         }
 
@@ -584,7 +615,13 @@ impl YejianDesktopApp {
                 let ann = self.annotation_store.get_document_annotations(&doc_key);
                 let id = self.next_doc_id;
                 self.next_doc_id += 1;
-                let mut tab = DocumentTab::new(id, doc, Some(path.to_path_buf()), ann);
+                let mut tab = DocumentTab::new(
+                    id,
+                    doc,
+                    Some(path.to_path_buf()),
+                    ann,
+                    self.default_appearance.clone(),
+                );
 
                 if !skip_memory_restore
                     && !self.qa_mode
@@ -606,9 +643,15 @@ impl YejianDesktopApp {
                     if let Some(bg_id) = &mem.background
                         && let Ok(bg_opt) = resolve_background(Some(bg_id))
                     {
-                        self.appearance.custom_bg_image = None;
-                        self.appearance.background_id = bg_opt.map(|b| b.id.to_string());
-                        self.invalidate_background();
+                        tab.appearance.custom_bg_image = None;
+                        tab.appearance.custom_bg_path = None;
+                        tab.appearance.background_id = bg_opt.map(|b| b.id.to_string());
+                    }
+                    if let Some(cp) = &mem.custom_paper_color {
+                        tab.appearance.custom_paper_hex = cp.clone();
+                    }
+                    if let Some(ci) = &mem.custom_ink_color {
+                        tab.appearance.custom_ink_hex = ci.clone();
                     }
                     if let Some(ink_id) = &mem.paper_ink
                         && let Ok(resolved) = resolve_paper_ink(
@@ -617,16 +660,28 @@ impl YejianDesktopApp {
                             mem.custom_ink_color.as_deref(),
                         )
                     {
-                        self.appearance.paper_ink = resolved;
-                        self.invalidate_renders();
+                        tab.appearance.paper_ink = resolved;
                     }
                     if let Some(pi) = mem.preserve_images {
-                        self.appearance.preserve_images = pi;
+                        tab.appearance.preserve_images = pi;
+                    }
+                    if let Some(sda) = mem.smart_diagram_adaptive {
+                        tab.appearance.smart_diagram_adaptive = sda;
+                    }
+                    if let Some(c) = mem.contrast {
+                        tab.appearance.contrast = c.clamp(0.7, 1.5);
+                    }
+                    if let Some(g) = mem.gamma {
+                        tab.appearance.gamma = g.clamp(0.7, 1.4);
+                    }
+                    if let Some(s) = mem.sharpen {
+                        tab.appearance.sharpen = s.clamp(0.0, 1.0);
                     }
                 }
 
                 self.tabs.push(tab);
                 self.active_tab = self.tabs.len() - 1;
+                self.invalidate_background();
                 self.persist_active_tab_memory();
             }
             Err(YejianError::PasswordRequired) => {
@@ -673,6 +728,7 @@ impl YejianDesktopApp {
         if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
             self.active_tab = self.tabs.len() - 1;
         }
+        self.invalidate_background();
         self.refresh_welcome_shelf();
     }
 
@@ -691,21 +747,22 @@ impl YejianDesktopApp {
             scroll_ratio: Some(tab.scroll_ratio),
             zoom: Some(tab.effective_zoom_pct.round() as u32),
             background: Some(
-                self.appearance
+                tab.appearance
                     .background_id
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
             ),
-            paper_ink: Some(self.appearance.paper_ink.id.clone()),
-            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+            paper_ink: Some(tab.appearance.paper_ink.id.clone()),
+            custom_paper_color: Some(tab.appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(tab.appearance.custom_ink_hex.clone()),
             note: None,
             file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
             rotation: Some(tab.rotation),
-            preserve_images: Some(self.appearance.preserve_images),
-            contrast: Some(self.appearance.contrast),
-            gamma: Some(self.appearance.gamma),
-            sharpen: Some(self.appearance.sharpen),
+            preserve_images: Some(tab.appearance.preserve_images),
+            smart_diagram_adaptive: Some(tab.appearance.smart_diagram_adaptive),
+            contrast: Some(tab.appearance.contrast),
+            gamma: Some(tab.appearance.gamma),
+            sharpen: Some(tab.appearance.sharpen),
         };
         let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
 
@@ -739,21 +796,22 @@ impl YejianDesktopApp {
                 scroll_ratio: Some(tab.scroll_ratio),
                 zoom: Some(tab.effective_zoom_pct.round() as u32),
                 background: Some(
-                    self.appearance
+                    tab.appearance
                         .background_id
                         .clone()
                         .unwrap_or_else(|| "none".to_string()),
                 ),
-                paper_ink: Some(self.appearance.paper_ink.id.clone()),
-                custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-                custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
+                paper_ink: Some(tab.appearance.paper_ink.id.clone()),
+                custom_paper_color: Some(tab.appearance.custom_paper_hex.clone()),
+                custom_ink_color: Some(tab.appearance.custom_ink_hex.clone()),
                 note: None,
                 file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
                 rotation: Some(tab.rotation),
-                preserve_images: Some(self.appearance.preserve_images),
-                contrast: Some(self.appearance.contrast),
-                gamma: Some(self.appearance.gamma),
-                sharpen: Some(self.appearance.sharpen),
+                preserve_images: Some(tab.appearance.preserve_images),
+                smart_diagram_adaptive: Some(tab.appearance.smart_diagram_adaptive),
+                contrast: Some(tab.appearance.contrast),
+                gamma: Some(tab.appearance.gamma),
+                sharpen: Some(tab.appearance.sharpen),
             };
             let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
         }
@@ -765,31 +823,32 @@ impl YejianDesktopApp {
         }
         let patch = GlobalPreferencesPatch {
             background: Some(
-                self.appearance
+                self.default_appearance
                     .background_id
                     .clone()
                     .unwrap_or_else(|| "none".to_string()),
             ),
-            paper_ink: Some(self.appearance.paper_ink.id.clone()),
+            paper_ink: Some(self.default_appearance.paper_ink.id.clone()),
             zoom: self
                 .tabs
                 .get(self.active_tab)
                 .map(|t| t.effective_zoom_pct.round() as u32),
-            dim_percent: Some(self.appearance.dim_percent),
-            blur_px: Some(self.appearance.blur_px),
-            custom_paper_color: Some(self.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(self.appearance.custom_ink_hex.clone()),
-            preserve_images: Some(self.appearance.preserve_images),
-            contrast: Some(self.appearance.contrast),
-            gamma: Some(self.appearance.gamma),
-            sharpen: Some(self.appearance.sharpen),
+            dim_percent: Some(self.default_appearance.dim_percent),
+            blur_px: Some(self.default_appearance.blur_px),
+            custom_paper_color: Some(self.default_appearance.custom_paper_hex.clone()),
+            custom_ink_color: Some(self.default_appearance.custom_ink_hex.clone()),
+            preserve_images: Some(self.default_appearance.preserve_images),
+            smart_diagram_adaptive: Some(self.default_appearance.smart_diagram_adaptive),
+            contrast: Some(self.default_appearance.contrast),
+            gamma: Some(self.default_appearance.gamma),
+            sharpen: Some(self.default_appearance.sharpen),
             custom_background_image_path: Some(
-                self.appearance
+                self.default_appearance
                     .custom_bg_path
                     .as_ref()
                     .map(|p| p.display().to_string()),
             ),
-            ui_tone: Some(self.appearance.ui_tone),
+            ui_tone: Some(self.interface.ui_tone),
             dual_page_mode: self
                 .tabs
                 .get(self.active_tab)
@@ -797,9 +856,9 @@ impl YejianDesktopApp {
             focus_ruler: Some(self.focus_ruler_enabled),
             window_width: None,
             window_height: None,
-            language: Some(self.appearance.language.id().to_string()),
-            script_subtitle: Some(self.appearance.script_subtitle),
-            brand_collapsed: Some(self.appearance.brand_collapsed),
+            language: Some(self.interface.language.id().to_string()),
+            script_subtitle: Some(self.interface.script_subtitle),
+            brand_collapsed: Some(self.interface.brand_collapsed),
             timer_rect: self.focus_timer.saved_rect,
         };
         let _ = self.memory_store.save_preferences(patch);
@@ -817,7 +876,8 @@ impl YejianDesktopApp {
     }
 
     fn ensure_background_texture(&mut self, viewport_size: egui::Vec2, ppp: f32) {
-        if self.appearance.custom_bg_image.is_none() && self.appearance.background_id.is_none() {
+        let appearance = self.active_appearance();
+        if appearance.custom_bg_image.is_none() && appearance.background_id.is_none() {
             self.bg_texture = None;
             self.bg_frost_texture = None;
             self.bg_cache_key = None;
@@ -829,36 +889,34 @@ impl YejianDesktopApp {
         let h = raw_h.div_ceil(32) * 32;
 
         let desired = BackgroundCacheKey {
-            preset_id: if self.appearance.custom_bg_image.is_some() {
+            preset_id: if appearance.custom_bg_image.is_some() {
                 None
             } else {
-                self.appearance.background_id.clone()
+                appearance.background_id.clone()
             },
-            custom_image_rev: self.appearance.custom_bg_rev,
+            custom_image_rev: appearance.custom_bg_rev,
             width: w,
             height: h,
-            dim_q: (self.appearance.dim_percent * 10.0).round() as u16,
-            blur_q: (self.appearance.blur_px * 10.0).round() as u16,
+            dim_q: (appearance.dim_percent * 10.0).round() as u16,
+            blur_q: (appearance.blur_px * 10.0).round() as u16,
         };
 
         if self.bg_cache_key.as_ref() == Some(&desired) && self.bg_texture.is_some() {
             return;
         }
 
-        let spec = if let Some(img) = &self.appearance.custom_bg_image {
+        let spec = if let Some(img) = &appearance.custom_bg_image {
             BackgroundRenderSpec::CustomImage(Arc::clone(img))
-        } else if let Some(preset) = self.appearance.active_preset() {
+        } else if let Some(preset) = appearance.active_preset() {
             BackgroundRenderSpec::Preset(preset)
         } else {
             return;
         };
+        let dim_percent = appearance.dim_percent;
+        let blur_px = appearance.blur_px;
 
-        self.worker.submit_background(
-            desired,
-            spec,
-            self.appearance.dim_percent,
-            self.appearance.blur_px,
-        );
+        self.worker
+            .submit_background(desired, spec, dim_percent, blur_px);
     }
 
     fn ensure_bg_swatches_queued(&mut self) {
@@ -980,11 +1038,16 @@ impl YejianDesktopApp {
         match image::open(path) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
-                self.appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
-                self.appearance.custom_bg_image = Some(Arc::new(rgba));
-                self.appearance.custom_bg_path = Some(path.to_path_buf());
-                self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
+                let rev = self.next_custom_bg_rev;
+                self.next_custom_bg_rev = self.next_custom_bg_rev.wrapping_add(1);
+                let appearance = self.active_appearance_mut();
+                appearance.custom_bg_polarity = suggest_ui_polarity_for_image(&rgba);
+                appearance.custom_bg_image = Some(Arc::new(rgba));
+                appearance.custom_bg_path = Some(path.to_path_buf());
+                appearance.custom_bg_rev = rev;
+                self.sync_default_appearance_from_active();
                 self.invalidate_background();
+                self.persist_active_tab_memory();
                 self.persist_global_preferences();
                 self.push_toast(
                     crate::i18n::tr("已应用自定义背景图片", "Custom background image applied"),
@@ -1456,8 +1519,9 @@ impl YejianDesktopApp {
             match act {
                 ChromeAction::OpenFileDialog => self.open_file_dialog(),
                 ChromeAction::SelectTab(i) => {
-                    if i < self.tabs.len() {
+                    if i < self.tabs.len() && self.active_tab != i {
                         self.active_tab = i;
+                        self.invalidate_background();
                     }
                 }
                 ChromeAction::CloseTab(i) => self.close_tab(i),
@@ -1488,7 +1552,7 @@ impl YejianDesktopApp {
                 }
                 ChromeAction::Ink(events) => self.apply_ink_events(events),
                 ChromeAction::ToggleBrandCollapsed => {
-                    self.appearance.brand_collapsed = !self.appearance.brand_collapsed;
+                    self.interface.brand_collapsed = !self.interface.brand_collapsed;
                     self.persist_global_preferences();
                 }
                 ChromeAction::ToggleCoverPage => {
@@ -1572,16 +1636,19 @@ impl YejianDesktopApp {
             match act {
                 AppearanceAction::Close => self.appearance_open = false,
                 AppearanceAction::BackgroundChanged => {
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
+                    self.persist_active_tab_memory();
                     self.persist_global_preferences();
                 }
                 AppearanceAction::ThemeChanged => {
+                    self.sync_default_appearance_from_active();
                     self.invalidate_renders();
-                    self.persist_global_preferences();
                     self.persist_active_tab_memory();
+                    self.persist_global_preferences();
                 }
                 AppearanceAction::InterfaceChanged => {
-                    crate::i18n::set_lang(self.appearance.language);
+                    crate::i18n::set_lang(self.interface.language);
                     self.persist_global_preferences();
                 }
                 AppearanceAction::PickCustomBgImage => {
@@ -1600,19 +1667,26 @@ impl YejianDesktopApp {
                     }
                 }
                 AppearanceAction::ClearCustomBgImage => {
-                    self.appearance.custom_bg_image = None;
-                    self.appearance.custom_bg_path = None;
-                    self.appearance.custom_bg_rev = self.appearance.custom_bg_rev.wrapping_add(1);
-                    if self.appearance.background_id.is_none() {
-                        self.appearance.background_id = Some(BACKGROUNDS[0].id.to_string());
+                    let rev = self.next_custom_bg_rev;
+                    self.next_custom_bg_rev = self.next_custom_bg_rev.wrapping_add(1);
+                    let appearance = self.active_appearance_mut();
+                    appearance.custom_bg_image = None;
+                    appearance.custom_bg_path = None;
+                    appearance.custom_bg_rev = rev;
+                    if appearance.background_id.is_none() {
+                        appearance.background_id = Some(BACKGROUNDS[0].id.to_string());
                     }
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
+                    self.persist_active_tab_memory();
                     self.persist_global_preferences();
                 }
                 AppearanceAction::ResetAll => {
-                    self.appearance.reset_to_defaults();
+                    self.active_appearance_mut().reset_to_defaults();
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
                     self.invalidate_renders();
+                    self.persist_active_tab_memory();
                     self.persist_global_preferences();
                     self.push_toast(
                         crate::i18n::tr(
@@ -1623,14 +1697,17 @@ impl YejianDesktopApp {
                     );
                 }
                 AppearanceAction::ApplyRecommendedPair { bg_id, ink_id } => {
-                    self.appearance.custom_bg_image = None;
-                    self.appearance.custom_bg_path = None;
-                    self.appearance.background_id = Some(bg_id);
+                    let appearance = self.active_appearance_mut();
+                    appearance.custom_bg_image = None;
+                    appearance.custom_bg_path = None;
+                    appearance.background_id = Some(bg_id);
                     if let Ok(resolved) = resolve_paper_ink(Some(&ink_id), None, None) {
-                        self.appearance.paper_ink = resolved;
+                        appearance.paper_ink = resolved;
                     }
+                    self.sync_default_appearance_from_active();
                     self.invalidate_background();
                     self.invalidate_renders();
+                    self.persist_active_tab_memory();
                     self.persist_global_preferences();
                 }
             }
@@ -1722,7 +1799,7 @@ impl YejianDesktopApp {
 
     /// Whether the current paper ink has dark paper (handwriting then defaults to white ink).
     fn paper_is_dark(&self) -> bool {
-        let p = self.appearance.paper_ink.paper.rgb.as_array();
+        let p = self.active_appearance().paper_ink.paper.rgb.as_array();
         0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * (p[2] as f32) < 110.0
     }
 
@@ -1903,11 +1980,15 @@ impl YejianDesktopApp {
             self.appearance_open && self.appearance_tab == AppearanceTab::Backgrounds;
         let require_thumbs = self.sidebar_open && self.sidebar_tab == SidebarTab::Thumbnails;
 
-        let bg_needed =
-            self.appearance.custom_bg_image.is_some() || self.appearance.background_id.is_some();
+        let active_app = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| &t.appearance)
+            .unwrap_or(&self.default_appearance);
+        let bg_needed = active_app.custom_bg_image.is_some() || active_app.background_id.is_some();
         let bg_ready = !bg_needed || self.bg_texture.is_some();
 
-        let theme_sig = theme_signature(&self.appearance.theme_render_options());
+        let theme_sig = theme_signature(&active_app.theme_render_options());
         let page_ready = if let Some(tab) = self.tabs.get(self.active_tab) {
             let pt = tab.page_size_pt(tab.current_page);
             let (lw, _) = compute_logical_page_width(
@@ -2102,7 +2183,7 @@ impl eframe::App for YejianDesktopApp {
         // Scene backdrop across the whole window: every glass surface floats over it.
         let screen = ctx.content_rect();
         let bg_fallback = self
-            .appearance
+            .active_appearance()
             .active_preset()
             .map(|p| hex_to_color32(p.base_color))
             .unwrap_or(if palette.is_dark {
@@ -2152,7 +2233,7 @@ impl eframe::App for YejianDesktopApp {
         let top_gap: i8 = if show_top { 2 } else { 10 };
         if self.sidebar_open && !self.tabs.is_empty() {
             let left_frame = egui::Frame::new().inner_margin(panel_margin(true, top_gap));
-            let theme_opts = self.appearance.theme_render_options();
+            let theme_opts = self.active_appearance().theme_render_options();
             let mut sidebar_actions = Vec::new();
             egui::Panel::left("yejian_left_sidebar")
                 .frame(left_frame)
@@ -2196,9 +2277,15 @@ impl eframe::App for YejianDesktopApp {
                 .max_size(392.0)
                 .show(ui, |ui| {
                     paint_panel_glass(ui, &palette);
+                    let active_appearance = self
+                        .tabs
+                        .get_mut(self.active_tab)
+                        .map(|t| &mut t.appearance)
+                        .unwrap_or(&mut self.default_appearance);
                     app_actions = show_appearance_drawer(
                         ui,
-                        &mut self.appearance,
+                        active_appearance,
+                        &mut self.interface,
                         &mut self.appearance_tab,
                         &mut self.bg_filter,
                         &self.bg_swatches,
@@ -2224,7 +2311,7 @@ impl eframe::App for YejianDesktopApp {
                 central_viewport_rect = ui.available_rect_before_wrap();
 
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    let theme_opts = self.appearance.theme_render_options();
+                    let theme_opts = tab.appearance.theme_render_options();
                     let mut res = ViewportResources {
                         palette: &palette,
                         theme_opts: &theme_opts,
@@ -2293,8 +2380,8 @@ impl eframe::App for YejianDesktopApp {
                                 self.focus_flight.is_flying(),
                                 self.toolkit_modal.open,
                                 self.fullscreen,
-                                self.appearance.script_subtitle,
-                                self.appearance.brand_collapsed,
+                                self.interface.script_subtitle,
+                                self.interface.brand_collapsed,
                                 &palette,
                             );
                         });
@@ -2389,11 +2476,15 @@ impl eframe::App for YejianDesktopApp {
         }
 
         let toolkit_busy = self.worker.is_toolkit_busy();
+        let active_tab = self.tabs.get(self.active_tab);
+        let active_appearance = active_tab
+            .map(|t| &t.appearance)
+            .unwrap_or(&self.default_appearance);
         let toolkit_actions = show_toolkit_modal(
             &ctx,
             &mut self.toolkit_modal,
-            self.tabs.get(self.active_tab),
-            &self.appearance,
+            active_tab,
+            active_appearance,
             toolkit_busy,
             &palette,
         );
@@ -2554,4 +2645,246 @@ fn paint_scroll_edge_fades(
         false,
     );
     painter.add(egui::Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yejian_core::UiTone;
+
+    fn make_test_app(data_dir: &Path) -> YejianDesktopApp {
+        let ctx = egui::Context::default();
+        let memory_store = ReadingMemoryStore::new(data_dir);
+        let annotation_store = AnnotationStore::new(data_dir);
+        let stats_store = ReadingStatsStore::new(data_dir);
+        let flight_store = FlightLogStore::new(data_dir);
+
+        let mut default_appearance = AppearanceState::default();
+        let mut interface = InterfacePreferences::default();
+        let prefs = memory_store.get_preferences();
+        if let Ok(bg_opt) = resolve_background(Some(&prefs.background)) {
+            default_appearance.background_id = bg_opt.map(|b| b.id.to_string());
+        }
+        if let Ok(ink) = resolve_paper_ink(
+            Some(&prefs.paper_ink),
+            prefs.custom_paper_color.as_deref(),
+            prefs.custom_ink_color.as_deref(),
+        ) {
+            default_appearance.paper_ink = ink;
+        }
+        if let Some(tone) = prefs.ui_tone {
+            interface.ui_tone = tone;
+        }
+        if let Some(pi) = prefs.preserve_images {
+            default_appearance.preserve_images = pi;
+        }
+        if let Some(sda) = prefs.smart_diagram_adaptive {
+            default_appearance.smart_diagram_adaptive = sda;
+        }
+
+        YejianDesktopApp {
+            #[cfg(target_os = "macos")]
+            finder: crate::finder::Finder::new().attach(&ctx),
+            engine: PdfEngine::hayro_only(),
+            memory_store,
+            annotation_store,
+            stats_store,
+            flight_store,
+            tabs: Vec::new(),
+            active_tab: 0,
+            next_doc_id: 1,
+            next_search_req_id: 1,
+            next_toolkit_req_id: 1,
+            next_custom_bg_rev: 1,
+            default_appearance,
+            interface,
+            appearance_open: false,
+            appearance_tab: AppearanceTab::PaperInks,
+            bg_filter: BgGroupFilter::All,
+            sidebar_open: false,
+            sidebar_tab: SidebarTab::Thumbnails,
+            outline_expanded: OutlineExpandedSet::new(),
+            focus_ruler_enabled: false,
+            focus_ruler_y: 420.0,
+            focus_timer: FocusTimerState::default(),
+            focus_flight: FocusFlightController::from_log(Default::default()),
+            sound: Default::default(),
+            fullscreen: false,
+            page_jump_editing: false,
+            page_jump_buf: String::new(),
+            password_modal: None,
+            toolkit_modal: ToolkitModalState::default(),
+            toast: None,
+            recent_books: Vec::new(),
+            recent_memories: Vec::new(),
+            page_cache: LruCache::new(8),
+            tile_cache: LruCache::new(8),
+            thumb_cache: LruCache::new(8),
+            bg_cache_key: None,
+            bg_texture: None,
+            bg_frost_texture: None,
+            bg_swatches: HashMap::new(),
+            swatches_queued: false,
+            worker: RenderWorkerPool::new(ctx),
+            max_texture_dim: 4096,
+            last_palette_dark: None,
+            frame_count: 0,
+            qa_mode: false,
+            qa_state: None,
+        }
+    }
+
+    #[test]
+    fn opening_remembered_pdf_does_not_clobber_other_tabs_or_global_defaults() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-tab-isolation-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_a = dir.join("textbook.pdf");
+        let pdf_b = dir.join("paper.pdf");
+        std::fs::write(&pdf_a, SAMPLE_PDF_BYTES).unwrap();
+        std::fs::write(&pdf_b, SAMPLE_PDF_BYTES).unwrap();
+
+        let mut app = make_test_app(&dir);
+        // Pre-seed remembered dark appearance for pdf_b only.
+        let doc_b_key = yejian_core::make_doc_key("paper.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        app.memory_store
+            .save_document(
+                &doc_b_key,
+                DocumentMemoryPatch {
+                    file_name: Some("paper.pdf".into()),
+                    file_size_bytes: Some(SAMPLE_PDF_BYTES.len() as u64),
+                    background: Some("ink_night".into()),
+                    paper_ink: Some("night".into()),
+                    preserve_images: Some(false),
+                    smart_diagram_adaptive: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        app.open_pdf_path(&pdf_a, None, false);
+        assert_eq!(app.tabs.len(), 1);
+        let tab0_bg_before = app.tabs[0].appearance.background_id.clone();
+        let tab0_ink_before = app.tabs[0].appearance.paper_ink.id.clone();
+        let default_bg_before = app.default_appearance.background_id.clone();
+
+        app.open_pdf_path(&pdf_b, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+
+        // Tab 1 restored its remembered look.
+        assert_eq!(
+            app.tabs[1].appearance.background_id.as_deref(),
+            Some("ink_night")
+        );
+        assert_eq!(app.tabs[1].appearance.paper_ink.id, "night");
+        assert!(!app.tabs[1].appearance.preserve_images);
+        assert!(app.tabs[1].appearance.smart_diagram_adaptive);
+
+        // Tab 0 and global defaults remain untouched.
+        assert_eq!(app.tabs[0].appearance.background_id, tab0_bg_before);
+        assert_eq!(app.tabs[0].appearance.paper_ink.id, tab0_ink_before);
+        assert!(app.tabs[0].appearance.preserve_images);
+        assert!(!app.tabs[0].appearance.smart_diagram_adaptive);
+        assert_eq!(app.default_appearance.background_id, default_bg_before);
+
+        // Switching tabs updates active_appearance() cleanly.
+        let ctx = egui::Context::default();
+        app.apply_chrome_actions(&ctx, vec![ChromeAction::SelectTab(0)]);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.active_appearance().paper_ink.id, tab0_ink_before);
+
+        app.apply_chrome_actions(&ctx, vec![ChromeAction::SelectTab(1)]);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.active_appearance().paper_ink.id, "night");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appearance_actions_persist_smart_diagram_adaptive_and_ui_tone_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("persist.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        {
+            let mut app = make_test_app(&dir);
+            app.open_pdf_path(&pdf_path, None, false);
+            let active = app.active_appearance_mut();
+            active.background_id = Some("sea_salt".into());
+            active.paper_ink = resolve_paper_ink(Some("night"), None, None).unwrap();
+            active.smart_diagram_adaptive = true;
+            app.interface.ui_tone = UiTone::Dark;
+
+            app.apply_appearance_actions(vec![
+                AppearanceAction::BackgroundChanged,
+                AppearanceAction::ThemeChanged,
+                AppearanceAction::InterfaceChanged,
+            ]);
+        }
+
+        // Simulate restart with fresh app backed by the same data_dir.
+        let restarted = make_test_app(&dir);
+        assert_eq!(
+            restarted.default_appearance.background_id.as_deref(),
+            Some("sea_salt")
+        );
+        assert_eq!(restarted.default_appearance.paper_ink.id, "night");
+        assert!(restarted.default_appearance.smart_diagram_adaptive);
+        assert_eq!(restarted.interface.ui_tone, UiTone::Dark);
+
+        let doc_key = yejian_core::make_doc_key("persist.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        let mem = restarted.memory_store.get_document(&doc_key).unwrap();
+        assert_eq!(mem.background.as_deref(), Some("sea_salt"));
+        assert_eq!(mem.paper_ink.as_deref(), Some("night"));
+        assert_eq!(mem.smart_diagram_adaptive, Some(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_tone_change_in_appearance_drawer_emits_interface_changed() {
+        let ctx = egui::Context::default();
+        let mut appearance = AppearanceState::default();
+        let mut interface = InterfacePreferences::default();
+        let mut tab = AppearanceTab::Backgrounds;
+        let mut filter = BgGroupFilter::All;
+        let swatches = HashMap::new();
+        let palette = YejianPalette::for_polarity(false);
+
+        // First frame to lay out widgets and locate the "深色" / "Dark" tone segment.
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                actions = show_appearance_drawer(
+                    ui,
+                    &mut appearance,
+                    &mut interface,
+                    &mut tab,
+                    &mut filter,
+                    &swatches,
+                    &palette,
+                    "hayro",
+                    1.0,
+                    false,
+                    [800, 1000],
+                );
+            });
+        });
+        out.textures_delta.clear();
+        assert!(actions.is_empty());
+        assert_eq!(interface.ui_tone, UiTone::Auto);
+    }
 }

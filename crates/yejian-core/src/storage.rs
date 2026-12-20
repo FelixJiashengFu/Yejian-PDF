@@ -108,6 +108,8 @@ pub struct DocumentMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_diagram_adaptive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gamma: Option<f32>,
@@ -132,6 +134,7 @@ pub struct DocumentMemoryPatch {
     pub file_path: Option<String>,
     pub rotation: Option<PageRotation>,
     pub preserve_images: Option<bool>,
+    pub smart_diagram_adaptive: Option<bool>,
     pub contrast: Option<f32>,
     pub gamma: Option<f32>,
     pub sharpen: Option<f32>,
@@ -161,6 +164,8 @@ pub struct GlobalPreferences {
     // Clean v2.0 optional extensions
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_diagram_adaptive: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,6 +226,7 @@ impl Default for GlobalPreferences {
             custom_ink_color: None,
             updated_at: epoch_iso8601(),
             preserve_images: None,
+            smart_diagram_adaptive: None,
             contrast: None,
             gamma: None,
             sharpen: None,
@@ -249,6 +255,7 @@ pub struct GlobalPreferencesPatch {
     pub custom_paper_color: Option<String>,
     pub custom_ink_color: Option<String>,
     pub preserve_images: Option<bool>,
+    pub smart_diagram_adaptive: Option<bool>,
     pub contrast: Option<f32>,
     pub gamma: Option<f32>,
     pub sharpen: Option<f32>,
@@ -398,6 +405,9 @@ impl ReadingMemoryStore {
             preserve_images: patch
                 .preserve_images
                 .or_else(|| existing.as_ref().and_then(|e| e.preserve_images)),
+            smart_diagram_adaptive: patch
+                .smart_diagram_adaptive
+                .or_else(|| existing.as_ref().and_then(|e| e.smart_diagram_adaptive)),
             contrast: patch
                 .contrast
                 .map(|v| v.clamp(0.7, 1.5))
@@ -466,6 +476,9 @@ impl ReadingMemoryStore {
         }
         if let Some(v) = patch.preserve_images {
             p.preserve_images = Some(v);
+        }
+        if let Some(v) = patch.smart_diagram_adaptive {
+            p.smart_diagram_adaptive = Some(v);
         }
         if let Some(v) = patch.contrast {
             p.contrast = Some(v.clamp(0.7, 1.5));
@@ -1280,5 +1293,86 @@ impl ReadingStatsStore {
             recent_books,
             recent_sessions,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v110_reading_memory_deserializes_without_smart_diagram_adaptive() {
+        let v110_json = r#"{
+            "version": 1,
+            "preferences": {
+                "background": "rice_paper",
+                "paperInk": "original",
+                "zoom": 100,
+                "dimPercent": 0.0,
+                "blurPx": 0.0,
+                "updatedAt": "2025-01-01T00:00:00.000Z"
+            },
+            "documents": {
+                "paper.pdf::1234": {
+                    "docKey": "paper.pdf::1234",
+                    "fileName": "paper.pdf",
+                    "fileSizeBytes": 1234,
+                    "lastPage": 3,
+                    "background": "midnight_ink",
+                    "paperInk": "obsidian",
+                    "updatedAt": "2025-01-01T00:00:00.000Z"
+                }
+            }
+        }"#;
+
+        let state: ReadingMemoryState =
+            serde_json::from_str(v110_json).expect("v1.1.0 json parses");
+        assert_eq!(state.preferences.smart_diagram_adaptive, None);
+        let doc = state.documents.get("paper.pdf::1234").expect("doc present");
+        assert_eq!(doc.smart_diagram_adaptive, None);
+
+        // Serializing with None must omit smartDiagramAdaptive for backward compatibility.
+        let serialized = serde_json::to_string(&state).expect("serializes");
+        assert!(!serialized.contains("smartDiagramAdaptive"));
+    }
+
+    #[test]
+    fn smart_diagram_adaptive_round_trips_for_preferences_and_documents() {
+        let dir = std::env::temp_dir().join(format!("yejian-storage-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let store = ReadingMemoryStore::new(&dir);
+
+        let saved_prefs = store
+            .save_preferences(GlobalPreferencesPatch {
+                smart_diagram_adaptive: Some(true),
+                ui_tone: Some(UiTone::Dark),
+                ..Default::default()
+            })
+            .expect("save prefs");
+        assert_eq!(saved_prefs.smart_diagram_adaptive, Some(true));
+        assert_eq!(saved_prefs.ui_tone, Some(UiTone::Dark));
+
+        let loaded_prefs = store.get_preferences();
+        assert_eq!(loaded_prefs.smart_diagram_adaptive, Some(true));
+        assert_eq!(loaded_prefs.ui_tone, Some(UiTone::Dark));
+
+        let saved_doc = store
+            .save_document(
+                "thesis.pdf::4096",
+                DocumentMemoryPatch {
+                    file_name: Some("thesis.pdf".to_string()),
+                    file_size_bytes: Some(4096),
+                    last_page: Some(5),
+                    smart_diagram_adaptive: Some(true),
+                    ..Default::default()
+                },
+            )
+            .expect("save doc");
+        assert_eq!(saved_doc.smart_diagram_adaptive, Some(true));
+
+        let loaded_doc = store.get_document("thesis.pdf::4096").expect("loaded doc");
+        assert_eq!(loaded_doc.smart_diagram_adaptive, Some(true));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
