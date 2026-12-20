@@ -2929,17 +2929,19 @@
       <!-- Reading Stage -->
       <main class="stage-scroll" id="stageScroll" tabindex="0" aria-label="PDF 页面阅读区">
         <div class="page-spread" id="pageSpread">
-          <div class="page-slot" id="pageSlotA">
+          <div class="page-slot" id="pageSlotA" role="region" aria-label="第 1 页，共 1 页">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
-            <canvas id="pageCanvasA" class="page-canvas crisp-1to1"></canvas>
-            <div class="highlight-layer" id="highlightLayerA"></div>
-            <div class="page-slot-label hidden" id="pageLabelA"></div>
+            <canvas id="pageCanvasA" class="page-canvas crisp-1to1" role="img" aria-label="PDF 页面图像加载中"></canvas>
+            <div class="highlight-layer" id="highlightLayerA" aria-hidden="true"></div>
+            <div class="page-slot-label hidden" id="pageLabelA" aria-hidden="true"></div>
+            <div class="sr-only" id="pageTextLayerA"></div>
           </div>
-          <div class="page-slot hidden" id="pageSlotB">
+          <div class="page-slot hidden" id="pageSlotB" role="region">
             <div class="bookmark-ribbon" aria-hidden="true"></div>
-            <canvas id="pageCanvasB" class="page-canvas crisp-1to1"></canvas>
-            <div class="highlight-layer" id="highlightLayerB"></div>
-            <div class="page-slot-label hidden" id="pageLabelB"></div>
+            <canvas id="pageCanvasB" class="page-canvas crisp-1to1" aria-hidden="true"></canvas>
+            <div class="highlight-layer" id="highlightLayerB" aria-hidden="true"></div>
+            <div class="page-slot-label hidden" id="pageLabelB" aria-hidden="true"></div>
+            <div class="sr-only" id="pageTextLayerB"></div>
           </div>
         </div>
       </main>
@@ -3650,6 +3652,10 @@
         A: null, // { page, img, naturalW, naturalH, dpr, themeApplied, rotationApplied, imageBoxes, requestedZoom }
         B: null,
       };
+
+      const PAGE_TEXT_CACHE_MAX_PAGES = 64;
+      const PAGE_TEXT_CACHE_MAX_DOCS = 5;
+      const pageTextCache = new Map(); // docKey -> Map<pageNum, string>
 
       let renderSeq = 0;
       let zoomRenderTimer = null;
@@ -4378,7 +4384,20 @@
         if (name === 'yejian_app_read_pages') {
           const s = clamp(Number(a.start_page) || 1, 1, 4);
           const e = clamp(Number(a.end_page) || s, s, 4);
-          return { text: DEMO_PAGES_TEXT.slice(s - 1, e).join('\n\n') };
+          const pages = [];
+          for (let p = s; p <= e; p++) {
+            pages.push({ page: p, text: DEMO_PAGES_TEXT[p - 1] || '' });
+          }
+          return {
+            docKey: 'yejian-demo.pdf::204800',
+            fileName: '安静的力量 · 页间示例.pdf',
+            startPage: s,
+            endPage: e,
+            totalPages: 4,
+            truncated: false,
+            text: pages.map((entry) => entry.text).join('\n\n'),
+            pages,
+          };
         }
         if (name === 'yejian_app_save_state' || name === 'yejian_app_save_memory') {
           return { saved: true };
@@ -4676,6 +4695,224 @@
       /* =========================================================================
          8. Rendering Visible Pages (Single & Dual-Page Book Spread)
          ========================================================================= */
+      function getCurrentTextCacheDocKey() {
+        return state.docKey || state.docId || state.filePath || state.fileName || 'default';
+      }
+
+      function getCachedPageText(docKey, pageNum) {
+        const docMap = pageTextCache.get(docKey);
+        if (!docMap || !docMap.has(pageNum)) return undefined;
+        const text = docMap.get(pageNum);
+        // Refresh LRU recency
+        docMap.delete(pageNum);
+        docMap.set(pageNum, text);
+        pageTextCache.delete(docKey);
+        pageTextCache.set(docKey, docMap);
+        return text;
+      }
+
+      function setCachedPageText(docKey, pageNum, text) {
+        let docMap = pageTextCache.get(docKey);
+        if (!docMap) {
+          docMap = new Map();
+          pageTextCache.set(docKey, docMap);
+          while (pageTextCache.size > PAGE_TEXT_CACHE_MAX_DOCS) {
+            const oldestDoc = pageTextCache.keys().next().value;
+            pageTextCache.delete(oldestDoc);
+          }
+        } else {
+          pageTextCache.delete(docKey);
+          pageTextCache.set(docKey, docMap);
+        }
+        if (docMap.has(pageNum)) {
+          docMap.delete(pageNum);
+        }
+        docMap.set(pageNum, String(text || ''));
+        while (docMap.size > PAGE_TEXT_CACHE_MAX_PAGES) {
+          const oldestPage = docMap.keys().next().value;
+          docMap.delete(oldestPage);
+        }
+      }
+
+      function formatPageRegionLabel(pageNum, totalPages) {
+        return `第 ${pageNum} 页，共 ${totalPages} 页`;
+      }
+
+      function parseTextToParagraphs(rawText) {
+        if (typeof rawText !== 'string') return [];
+        const normalized = rawText.replace(/\r\n?/g, '\n').trim();
+        if (!normalized) return [];
+        return normalized
+          .split(/\n\s*\n+/)
+          .map((block) => block.trim())
+          .filter(Boolean);
+      }
+
+      function updateSlotAccessibility(slotKey, pageNum, textState) {
+        const slot = $(slotKey === 'A' ? 'pageSlotA' : 'pageSlotB');
+        const canvas = $(slotKey === 'A' ? 'pageCanvasA' : 'pageCanvasB');
+        const textLayer = $(slotKey === 'A' ? 'pageTextLayerA' : 'pageTextLayerB');
+        if (!slot || !canvas || !textLayer) return;
+
+        const totalPages = Math.max(1, state.totalPages);
+        slot.setAttribute('aria-label', formatPageRegionLabel(pageNum, totalPages));
+
+        const frag = document.createDocumentFragment();
+        const heading = document.createElement('h2');
+        heading.textContent = `第 ${pageNum} 页（共 ${totalPages} 页）`;
+        frag.appendChild(heading);
+
+        const paragraphs =
+          textState && textState.status === 'ok' ? parseTextToParagraphs(textState.text) : [];
+
+        if (paragraphs.length > 0) {
+          for (const para of paragraphs) {
+            const p = document.createElement('p');
+            p.textContent = para;
+            frag.appendChild(p);
+          }
+          canvas.setAttribute('aria-hidden', 'true');
+          canvas.removeAttribute('role');
+          canvas.removeAttribute('aria-label');
+        } else {
+          const notice = document.createElement('p');
+          let canvasLabel;
+          if (textState && textState.status === 'unsupported') {
+            notice.textContent = '当前 MCP 服务不支持页面文本提取，无法提供屏幕阅读器文本层。';
+            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，当前 MCP 服务不支持文本提取`;
+          } else if (textState && textState.status === 'error') {
+            notice.textContent = '本页文本提取失败，屏幕阅读器文本层暂不可用。';
+            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，文本提取失败`;
+          } else {
+            notice.textContent = '本页未检测到可提取文本（可能为扫描件或纯图片页面）。';
+            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，未检测到可提取文本，可能为扫描件或纯图片页面`;
+          }
+          frag.appendChild(notice);
+          canvas.removeAttribute('aria-hidden');
+          canvas.setAttribute('role', 'img');
+          canvas.setAttribute('aria-label', canvasLabel);
+        }
+
+        textLayer.textContent = '';
+        textLayer.appendChild(frag);
+      }
+
+      function clearSlotBTextLayer() {
+        const slotB = $('pageSlotB');
+        const canvasB = $('pageCanvasB');
+        const textLayerB = $('pageTextLayerB');
+        if (slotB) slotB.removeAttribute('aria-label');
+        if (textLayerB) textLayerB.textContent = '';
+        if (canvasB) {
+          canvasB.setAttribute('aria-hidden', 'true');
+          canvasB.removeAttribute('role');
+          canvasB.removeAttribute('aria-label');
+        }
+      }
+
+      async function requestPageTextBatch(startPage, endPage, maxChars) {
+        const res = await invokeRawTool('yejian_app_read_pages', {
+          doc_id: state.docId || undefined,
+          file_path: state.filePath || undefined,
+          use_sample: state.useSample ? true : undefined,
+          password: state.password || undefined,
+          start_page: startPage,
+          end_page: endPage,
+          max_chars: maxChars,
+        });
+        const extracted = new Map();
+        if (res && Array.isArray(res.pages)) {
+          for (const entry of res.pages) {
+            if (!entry || typeof entry !== 'object') continue;
+            const p = Number(entry.page);
+            if (Number.isInteger(p) && p >= startPage && p <= endPage) {
+              extracted.set(p, typeof entry.text === 'string' ? entry.text : '');
+            }
+          }
+        } else if (res && typeof res.text === 'string' && startPage === endPage) {
+          extracted.set(startPage, res.text);
+        }
+        return { extracted, truncated: Boolean(res && res.truncated) };
+      }
+
+      async function fetchPageTextsForRange(startPage, endPage, options = {}) {
+        const docKey = getCurrentTextCacheDocKey();
+        const pages = new Map();
+        const missing = [];
+        for (let p = startPage; p <= endPage; p++) {
+          const cached = getCachedPageText(docKey, p);
+          if (cached !== undefined) {
+            pages.set(p, { status: 'ok', text: cached });
+          } else {
+            missing.push(p);
+          }
+        }
+        if (!missing.length) {
+          return { status: 'ok', pages };
+        }
+        if (!state.serverSupportsReadPagesTool) {
+          for (const p of missing) {
+            pages.set(p, { status: 'unsupported', text: '' });
+          }
+          return { status: 'unsupported', pages };
+        }
+
+        const missingStart = missing[0];
+        const missingEnd = missing[missing.length - 1];
+        const defaultMaxChars = missingEnd > missingStart ? 16000 : 8000;
+        const maxChars = typeof options.maxChars === 'number' ? options.maxChars : defaultMaxChars;
+
+        try {
+          const { extracted, truncated } = await requestPageTextBatch(missingStart, missingEnd, maxChars);
+          for (const [p, txt] of extracted.entries()) {
+            setCachedPageText(docKey, p, txt);
+            pages.set(p, { status: 'ok', text: txt });
+          }
+
+          // If a batched spread was truncated before reaching trailing pages, fetch omitted pages individually
+          const stillMissing = missing.filter((p) => !pages.has(p));
+          if (stillMissing.length && truncated && missingEnd > missingStart) {
+            for (const p of stillMissing) {
+              const single = await requestPageTextBatch(p, p, 8000);
+              const txt = single.extracted.has(p) ? single.extracted.get(p) : '';
+              setCachedPageText(docKey, p, txt);
+              pages.set(p, { status: 'ok', text: txt });
+            }
+          } else {
+            for (const p of stillMissing) {
+              setCachedPageText(docKey, p, '');
+              pages.set(p, { status: 'ok', text: '' });
+            }
+          }
+          return { status: 'ok', pages };
+        } catch (err) {
+          const msg = String(err && err.message ? err.message : err);
+          const isUnsupported = /(not found|unknown tool|unsupported|-32601|-32602)/i.test(msg);
+          if (isUnsupported) {
+            state.serverSupportsReadPagesTool = false;
+          }
+          const status = isUnsupported ? 'unsupported' : 'error';
+          for (const p of missing) {
+            if (!pages.has(p)) {
+              pages.set(p, { status, text: '', error: msg });
+            }
+          }
+          return { status, pages, error: msg };
+        }
+      }
+
+      async function syncVisiblePageTextLayers(pageA, pageB, seq) {
+        const endPage = pageB !== null ? pageB : pageA;
+        const result = await fetchPageTextsForRange(pageA, endPage);
+        if (seq !== renderSeq) return;
+        updateSlotAccessibility('A', pageA, result.pages.get(pageA) || { status: result.status, text: '' });
+        if (pageB !== null) {
+          updateSlotAccessibility('B', pageB, result.pages.get(pageB) || { status: result.status, text: '' });
+        } else {
+          clearSlotBTextLayer();
+        }
+      }
+
       async function fetchRenderedPage(pageNum, seq) {
         const dpr = getDeviceDpr();
         const targetLogicalW = computeTargetLogicalWidth();
@@ -4779,33 +5016,42 @@
           setStatus(hasPageB ? `正在高清渲染第 ${pageA}–${pageB} / ${state.totalPages} 页…` : `正在高清渲染第 ${pageA} / ${state.totalPages} 页…`);
         }
 
+        $('pageSlotA').setAttribute('aria-label', formatPageRegionLabel(pageA, state.totalPages));
         $('pageSlotB').classList.toggle('hidden', !hasPageB);
         $('pageLabelA').classList.toggle('hidden', !hasPageB);
         $('pageLabelB').classList.toggle('hidden', !hasPageB);
         if (hasPageB) {
+          $('pageSlotB').setAttribute('aria-label', formatPageRegionLabel(pageB, state.totalPages));
           $('pageLabelA').textContent = `P.${pageA}`;
           $('pageLabelB').textContent = `P.${pageB}`;
+        } else {
+          clearSlotBTextLayer();
         }
 
         try {
           const jobs = [fetchRenderedPage(pageA, seq)];
           if (hasPageB) jobs.push(fetchRenderedPage(pageB, seq));
-          const results = await Promise.all(jobs);
-          if (seq !== renderSeq) return;
+          const textJob = syncVisiblePageTextLayers(pageA, pageB, seq);
+          const imageJob = Promise.all(jobs).then((results) => {
+            if (seq !== renderSeq) return false;
+            if (results[0]) {
+              renderCache.A = results[0];
+              paintSlotCanvas('A');
+              renderSearchHighlightsForSlot('A', pageA);
+            }
+            if (hasPageB && results[1]) {
+              renderCache.B = results[1];
+              paintSlotCanvas('B');
+              renderSearchHighlightsForSlot('B', pageB);
+            } else {
+              renderCache.B = null;
+              $('highlightLayerB').innerHTML = '';
+            }
+            return true;
+          });
 
-          if (results[0]) {
-            renderCache.A = results[0];
-            paintSlotCanvas('A');
-            renderSearchHighlightsForSlot('A', pageA);
-          }
-          if (hasPageB && results[1]) {
-            renderCache.B = results[1];
-            paintSlotCanvas('B');
-            renderSearchHighlightsForSlot('B', pageB);
-          } else {
-            renderCache.B = null;
-            $('highlightLayerB').innerHTML = '';
-          }
+          const [painted] = await Promise.all([imageJob, textJob]);
+          if (seq !== renderSeq || !painted) return;
 
           updateZoomControls();
           updateBookmarkIndicators();
@@ -6354,6 +6600,7 @@
           $('mcpApiKeyInput').value = '';
           state.mode = 'http-mcp';
           state.httpConnection = null;
+          state.serverSupportsReadPagesTool = true;
           closeOverlay('openPopover');
           setStatus(`正在连接 ${url}…`);
           await openPdfSource({ use_sample: true });
@@ -6614,21 +6861,10 @@
         // AI Summary button (MCP host message bridge)
         $('askAiBtn').onclick = async () => {
           let excerpt = '';
-          if (state.serverSupportsReadPagesTool) {
-            try {
-              const r = await invokeRawTool('yejian_app_read_pages', {
-                doc_id: state.docId || undefined,
-                file_path: state.filePath || undefined,
-                use_sample: state.useSample ? true : undefined,
-                password: state.password || undefined,
-                start_page: state.page,
-                end_page: state.page,
-                max_chars: 3000,
-              });
-              if (r && typeof r.text === 'string') excerpt = r.text.slice(0, 1200);
-            } catch {
-              state.serverSupportsReadPagesTool = false;
-            }
+          const textResult = await fetchPageTextsForRange(state.page, state.page, { maxChars: 3000 });
+          const pageEntry = textResult.pages.get(state.page);
+          if (pageEntry && pageEntry.status === 'ok' && typeof pageEntry.text === 'string') {
+            excerpt = pageEntry.text.slice(0, 1200);
           }
           try {
             const prompt = excerpt
