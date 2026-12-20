@@ -1669,19 +1669,42 @@
        Password Modal & Drag-Drop Overlay
        ========================================================================= */
     .modal-backdrop {
-      position: absolute;
+      position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.58);
-      backdrop-filter: blur(6px);
+      width: auto;
+      height: auto;
+      max-width: 100vw;
+      max-height: 100vh;
+      margin: auto;
+      padding: 16px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      overflow: visible;
       z-index: 60;
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 16px;
     }
 
+    .modal-backdrop[open],
     .modal-backdrop.open {
       display: flex;
+    }
+
+    .modal-backdrop::backdrop {
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(6px);
+    }
+
+    .modal-backdrop.fallback-open {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      background: rgba(0, 0, 0, 0.58);
+      backdrop-filter: blur(6px);
     }
 
     .modal-card {
@@ -2466,7 +2489,13 @@
     }
 
     /* Dialog: resting glass over a dimmed, blurred scene. */
-    .modal-backdrop {
+    .modal-backdrop::backdrop {
+      background: rgba(0, 0, 0, 0.32);
+      -webkit-backdrop-filter: blur(10px) saturate(1.2);
+      backdrop-filter: blur(10px) saturate(1.2);
+    }
+
+    .modal-backdrop.fallback-open {
       background: rgba(0, 0, 0, 0.32);
       -webkit-backdrop-filter: blur(10px) saturate(1.2);
       backdrop-filter: blur(10px) saturate(1.2);
@@ -3133,7 +3162,7 @@
     </footer>
 
     <!-- Encrypted PDF Password Modal (Never Bypassed) -->
-    <div class="modal-backdrop" id="passwordModal" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+    <dialog class="modal-backdrop" id="passwordModal" aria-labelledby="passwordModalTitle">
       <div class="modal-card">
         <div class="row-flex" style="gap:8px;">
           <svg class="icon-svg" aria-hidden="true" focusable="false" style="color:var(--accent);" viewBox="0 0 24 24">
@@ -3146,13 +3175,13 @@
           请输入打开密码以继续阅读。
         </p>
         <label class="sr-only" for="passwordInput">文档密码</label>
-        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" aria-describedby="passwordPromptHint" autocomplete="off" />
+        <input type="password" id="passwordInput" class="input-field" placeholder="输入文档密码…" aria-describedby="passwordPromptHint" autocomplete="off" autofocus />
         <div class="row-flex" style="justify-content:flex-end;gap:8px;">
-          <button class="btn outlined" id="passwordCancelBtn">取消</button>
-          <button class="btn btn-accent" id="passwordSubmitBtn">解锁并打开</button>
+          <button class="btn outlined" id="passwordCancelBtn" type="button">取消</button>
+          <button class="btn btn-accent" id="passwordSubmitBtn" type="button">解锁并打开</button>
         </div>
       </div>
-    </div>
+    </dialog>
   </div>
 
   <script>
@@ -3296,12 +3325,13 @@
         return { sync, activateTab, tabs };
       }
 
-      function createMenuPopoverController({ trigger, menu, itemSelector, onSelect }) {
+      function createMenuPopoverController({ trigger, menu, itemSelector, onSelect, overlayManager = null, overlayId = null }) {
         const items = Array.from(menu.querySelectorAll(itemSelector));
         trigger.setAttribute('aria-haspopup', 'menu');
         if (menu.id) trigger.setAttribute('aria-controls', menu.id);
 
         function isOpen() {
+          if (overlayManager && overlayId) return overlayManager.isOpen(overlayId);
           return menu.classList.contains('open');
         }
 
@@ -3316,8 +3346,12 @@
         }
 
         function open({ focusStrategy = 'checked' } = {}) {
-          menu.classList.add('open');
-          trigger.setAttribute('aria-expanded', 'true');
+          if (overlayManager && overlayId) {
+            overlayManager.open(overlayId, { trigger, skipInitialFocus: true });
+          } else {
+            menu.classList.add('open');
+            trigger.setAttribute('aria-expanded', 'true');
+          }
           const checkedIdx = getCheckedIndex();
           if (focusStrategy === 'last') {
             focusItem(checkedIdx >= 0 ? checkedIdx : items.length - 1);
@@ -3327,6 +3361,10 @@
         }
 
         function close({ restoreFocus = false } = {}) {
+          if (overlayManager && overlayId) {
+            overlayManager.close(overlayId, { restoreFocus, forceRestore: restoreFocus });
+            return;
+          }
           const wasOpen = isOpen();
           menu.classList.remove('open');
           trigger.setAttribute('aria-expanded', 'false');
@@ -4889,25 +4927,29 @@
         // 24 Reading Backgrounds (6 per group)
         const bgGrid = $('bgGrid');
         const filtered = BACKGROUNDS.filter((b) => b.group === state.bgGroup);
-        bgGrid.innerHTML = filtered
-          .map((b) => {
-            const active = !state.customBgUrl && b.id === state.background;
-            return `
-            <button class="bg-card ${active ? 'active' : ''}" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})" aria-pressed="${active}">
-              <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
-              <span class="bg-card-name">${b.nameZh}</span>
-            </button>`;
-          })
-          .join('');
+        if (bgGrid.dataset.renderedGroup !== state.bgGroup || bgGrid.querySelectorAll('[data-bg]').length !== filtered.length) {
+          bgGrid.innerHTML = filtered
+            .map(
+              (b) => `
+              <button class="bg-card" data-bg="${b.id}" title="${b.nameZh} (${b.nameEn})" aria-pressed="false">
+                <span class="bg-swatch" style="background:${escapeHtml(b.css)}"></span>
+                <span class="bg-card-name">${b.nameZh}</span>
+              </button>`
+            )
+            .join('');
+          bgGrid.dataset.renderedGroup = state.bgGroup;
+          bgGrid.querySelectorAll('[data-bg]').forEach((btn) => {
+            btn.onclick = () => {
+              state.background = btn.dataset.bg;
+              state.customBgUrl = null;
+              applyBackdropStyles();
+              scheduleSaveState();
+            };
+          });
+        }
 
         bgGrid.querySelectorAll('[data-bg]').forEach((btn) => {
           setPressedState(btn, !state.customBgUrl && btn.dataset.bg === state.background);
-          btn.onclick = () => {
-            state.background = btn.dataset.bg;
-            state.customBgUrl = null;
-            applyBackdropStyles();
-            scheduleSaveState();
-          };
         });
 
         if (bgGroupTabsCtrl) {
@@ -4923,31 +4965,35 @@
 
         // 15 Paper-Ink Aa Preview Cards
         const inkGrid = $('inkGrid');
-        inkGrid.innerHTML = PAPER_INKS.map((p) => {
-          const active = p.id === state.paperInk;
-          return `
-          <button class="ink-card ${active ? 'active' : ''}" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})" aria-pressed="${active}">
-            <span class="ink-preview" style="background:${p.paperColor};color:${p.inkColor};">
-              <span class="ink-aa">Aa</span>
-              <span class="ink-lines">
-                <span class="ink-line" style="background:${p.inkColor};"></span>
-                <span class="ink-line short" style="background:${p.inkColor};"></span>
+        if (inkGrid.dataset.rendered !== '1' || inkGrid.querySelectorAll('[data-ink]').length !== PAPER_INKS.length) {
+          inkGrid.innerHTML = PAPER_INKS.map(
+            (p) => `
+            <button class="ink-card" data-ink="${p.id}" title="${p.nameZh} (${p.nameEn})" aria-pressed="false">
+              <span class="ink-preview" style="background:${p.paperColor};color:${p.inkColor};">
+                <span class="ink-aa">Aa</span>
+                <span class="ink-lines">
+                  <span class="ink-line" style="background:${p.inkColor};"></span>
+                  <span class="ink-line short" style="background:${p.inkColor};"></span>
+                </span>
+                ${p.badge ? `<span class="ink-color-badge">${p.badge}</span>` : ''}
               </span>
-              ${p.badge ? `<span class="ink-color-badge">${p.badge}</span>` : ''}
-            </span>
-            <span class="ink-card-name">${p.nameZh}</span>
-          </button>`;
-        }).join('');
+              <span class="ink-card-name">${p.nameZh}</span>
+            </button>`
+          ).join('');
+          inkGrid.dataset.rendered = '1';
+          inkGrid.querySelectorAll('[data-ink]').forEach((btn) => {
+            btn.onclick = () => {
+              state.paperInk = btn.dataset.ink;
+              updateAppearanceSummary();
+              renderAppearanceGrids();
+              scheduleAppearanceReRender(80);
+              scheduleSaveState();
+            };
+          });
+        }
 
         inkGrid.querySelectorAll('[data-ink]').forEach((btn) => {
           setPressedState(btn, btn.dataset.ink === state.paperInk);
-          btn.onclick = () => {
-            state.paperInk = btn.dataset.ink;
-            updateAppearanceSummary();
-            renderAppearanceGrids();
-            scheduleAppearanceReRender(80);
-            scheduleSaveState();
-          };
         });
       }
 
@@ -5292,67 +5338,163 @@
         renderBookmarksAndNotes();
       }
 
+      function createBookmarkRowElement(b) {
+        const chip = document.createElement('div');
+        chip.className = 'bookmark-chip';
+        chip.dataset.bmPage = String(b.page);
+        chip.innerHTML = `
+          <button class="bookmark-jump" data-bm-jump="${b.page}">
+            <span style="font-family:var(--font-mono);color:var(--accent);font-weight:600;">P.${b.page}</span>
+            <span class="bookmark-title">${escapeHtml(b.title || `第 ${b.page} 页书签`)}</span>
+          </button>
+          <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="删除第 ${b.page} 页书签">
+            <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>`;
+        const jumpBtn = chip.querySelector('[data-bm-jump]');
+        const delBtn = chip.querySelector('[data-bm-del]');
+        jumpBtn.onclick = () => {
+          state.page = clamp(Number(jumpBtn.dataset.bmJump), 1, state.totalPages);
+          void renderVisiblePages();
+        };
+        delBtn.onclick = () => void toggleBookmarkForPage(Number(delBtn.dataset.bmDel), false);
+        return chip;
+      }
+
+      function createNoteCardElement(n) {
+        const card = document.createElement('div');
+        card.className = 'note-card';
+        card.dataset.notePage = String(n.page);
+        card.innerHTML = `
+          <div class="note-card-head">
+            <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 6px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
+            <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记">
+              <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+          <div class="note-card-body"></div>`;
+        card.querySelector('.note-card-body').textContent = n.content;
+        const jumpBtn = card.querySelector('[data-note-jump]');
+        const delBtn = card.querySelector('[data-note-del]');
+        jumpBtn.onclick = () => {
+          state.page = clamp(Number(jumpBtn.dataset.noteJump), 1, state.totalPages);
+          void renderVisiblePages();
+        };
+        delBtn.onclick = () => void deleteNoteForPage(Number(delBtn.dataset.noteDel));
+        return card;
+      }
+
       function renderBookmarksAndNotes() {
+        const activeEl = document.activeElement;
+
+        // Reconcile bookmarks in place so surviving rows keep DOM identity and focus
         const bmBox = $('bookmarksList');
+        const bmFocused = Boolean(activeEl && bmBox.contains(activeEl));
+        let bmFocusInfo = null;
+        if (bmFocused) {
+          const chips = Array.from(bmBox.querySelectorAll('.bookmark-chip'));
+          const chip = activeEl.closest('.bookmark-chip');
+          bmFocusInfo = {
+            idx: chip ? chips.indexOf(chip) : 0,
+            kind: activeEl.matches('[data-bm-del]') ? 'del' : 'jump',
+          };
+        }
+
         const sortedBms = [...state.bookmarks].sort((a, b) => a.page - b.page);
         if (!sortedBms.length) {
           bmBox.innerHTML = '<div class="empty-state" style="padding:12px;">点击下方胶囊栏书签图标或「收藏当前页」添加书签</div>';
         } else {
-          bmBox.innerHTML = sortedBms
-            .map(
-              (b) => `
-              <div class="bookmark-chip">
-                <button class="bookmark-jump" data-bm-jump="${b.page}">
-                  <span style="font-family:var(--font-mono);color:var(--accent);font-weight:600;">P.${b.page}</span>
-                  <span>${escapeHtml(b.title || `第 ${b.page} 页书签`)}</span>
-                </button>
-                <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="删除第 ${b.page} 页书签">
-                  <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
-              </div>`
-            )
-            .join('');
-          bmBox.querySelectorAll('[data-bm-jump]').forEach((btn) => {
-            btn.onclick = () => {
-              state.page = clamp(Number(btn.dataset.bmJump), 1, state.totalPages);
-              void renderVisiblePages();
-            };
+          bmBox.querySelectorAll('.empty-state').forEach((el) => el.remove());
+          const existingChips = new Map();
+          bmBox.querySelectorAll('.bookmark-chip').forEach((el) => {
+            existingChips.set(Number(el.dataset.bmPage), el);
           });
-          bmBox.querySelectorAll('[data-bm-del]').forEach((btn) => {
-            btn.onclick = () => void toggleBookmarkForPage(Number(btn.dataset.bmDel), false);
+          const wantedPages = new Set(sortedBms.map((b) => b.page));
+          existingChips.forEach((el, page) => {
+            if (!wantedPages.has(page)) el.remove();
+          });
+          sortedBms.forEach((b, index) => {
+            let chip = existingChips.get(b.page);
+            if (!chip) {
+              chip = createBookmarkRowElement(b);
+            } else {
+              const titleEl = chip.querySelector('.bookmark-title');
+              if (titleEl) titleEl.textContent = b.title || `第 ${b.page} 页书签`;
+            }
+            const refNode = bmBox.children[index] || null;
+            if (chip !== refNode) {
+              bmBox.insertBefore(chip, refNode);
+            }
           });
         }
 
+        if (bmFocused && !bmBox.contains(document.activeElement)) {
+          const remaining = Array.from(bmBox.querySelectorAll('.bookmark-chip'));
+          if (remaining.length > 0) {
+            const targetIdx = clamp(bmFocusInfo ? bmFocusInfo.idx : 0, 0, remaining.length - 1);
+            const selector = bmFocusInfo && bmFocusInfo.kind === 'del' ? '[data-bm-del]' : '[data-bm-jump]';
+            const nextBtn = remaining[targetIdx].querySelector(selector) || remaining[targetIdx].querySelector('button');
+            if (nextBtn) nextBtn.focus();
+          } else {
+            $('toggleBookmarkBtn').focus();
+          }
+        }
+
+        // Reconcile notes in place so surviving rows keep DOM identity and focus
         const notesBox = $('notesList');
+        const notesFocused = Boolean(activeEl && notesBox.contains(activeEl));
+        let noteFocusInfo = null;
+        if (notesFocused) {
+          const cards = Array.from(notesBox.querySelectorAll('.note-card'));
+          const card = activeEl.closest('.note-card');
+          noteFocusInfo = {
+            idx: card ? cards.indexOf(card) : 0,
+            kind: activeEl.matches('[data-note-del]') ? 'del' : 'jump',
+          };
+        }
+
         const sortedNotes = [...state.notes].sort((a, b) => a.page - b.page);
         $('notesCountHint').textContent = `${sortedNotes.length} 条`;
         if (!sortedNotes.length) {
           notesBox.innerHTML = '<div class="empty-state" style="padding:14px;">还没有阅读笔记</div>';
         } else {
-          notesBox.innerHTML = sortedNotes
-            .map(
-              (n) => `
-              <div class="note-card">
-                <div class="note-card-head">
-                  <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 6px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
-                  <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记">
-                    <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                  </button>
-                </div>
-                <div class="note-card-body">${escapeHtml(n.content)}</div>
-              </div>`
-            )
-            .join('');
-          notesBox.querySelectorAll('[data-note-jump]').forEach((btn) => {
-            btn.onclick = () => {
-              state.page = clamp(Number(btn.dataset.noteJump), 1, state.totalPages);
-              void renderVisiblePages();
-            };
+          notesBox.querySelectorAll('.empty-state').forEach((el) => el.remove());
+          const existingCards = new Map();
+          notesBox.querySelectorAll('.note-card').forEach((el) => {
+            existingCards.set(Number(el.dataset.notePage), el);
           });
-          notesBox.querySelectorAll('[data-note-del]').forEach((btn) => {
-            btn.onclick = () => void deleteNoteForPage(Number(btn.dataset.noteDel));
+          const wantedNotePages = new Set(sortedNotes.map((n) => n.page));
+          existingCards.forEach((el, page) => {
+            if (!wantedNotePages.has(page)) el.remove();
+          });
+          sortedNotes.forEach((n, index) => {
+            let card = existingCards.get(n.page);
+            if (!card) {
+              card = createNoteCardElement(n);
+            } else {
+              const bodyEl = card.querySelector('.note-card-body');
+              if (bodyEl && bodyEl.textContent !== n.content) {
+                bodyEl.textContent = n.content;
+              }
+            }
+            const refNode = notesBox.children[index] || null;
+            if (card !== refNode) {
+              notesBox.insertBefore(card, refNode);
+            }
           });
         }
+
+        if (notesFocused && !notesBox.contains(document.activeElement)) {
+          const remaining = Array.from(notesBox.querySelectorAll('.note-card'));
+          if (remaining.length > 0) {
+            const targetIdx = clamp(noteFocusInfo ? noteFocusInfo.idx : 0, 0, remaining.length - 1);
+            const selector = noteFocusInfo && noteFocusInfo.kind === 'del' ? '[data-note-del]' : '[data-note-jump]';
+            const nextBtn = remaining[targetIdx].querySelector(selector) || remaining[targetIdx].querySelector('button');
+            if (nextBtn) nextBtn.focus();
+          } else {
+            $('noteInput').focus();
+          }
+        }
+
         updateBookmarkIndicators();
       }
 
@@ -5523,6 +5665,7 @@
           state.searchMatches = matches;
           if (!matches.length) {
             announceLiveStatus(counter, '未找到匹配内容');
+            out._renderedMatches = null;
             out.innerHTML = '<div class="empty-state" style="padding:14px;">无匹配结果，请尝试更换关键词</div>';
             renderSearchHighlightsForSlot('A', state.page);
             return;
@@ -5543,23 +5686,27 @@
         const totalPagesHit = state.searchMatches.length;
         announceLiveStatus($('searchCounter'), `第 ${state.searchActiveIdx + 1} / ${totalPagesHit} 页命中（共 ${totalHits} 处）`);
 
-        out.innerHTML = state.searchMatches
-          .map((m, idx) => {
-            const snippet = (Array.isArray(m.snippets) && m.snippets[0]) || '';
-            const isCurrent = idx === state.searchActiveIdx;
-            return `<button class="search-hit ${isCurrent ? 'current' : ''}"${isCurrent ? ' aria-current="true"' : ''} data-hit-idx="${idx}">
-              <div class="search-hit-head">
-                <span>第 ${m.page} 页</span>
-                <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${m.count || 1} 处</span>
-              </div>
-              <div class="search-snippet">${highlightSnippet(snippet, state.searchQuery, state.searchRegex, state.searchCase)}</div>
-            </button>`;
-          })
-          .join('');
+        if (out._renderedMatches !== state.searchMatches || out.querySelectorAll('[data-hit-idx]').length !== totalPagesHit) {
+          out.innerHTML = state.searchMatches
+            .map((m, idx) => {
+              const snippet = (Array.isArray(m.snippets) && m.snippets[0]) || '';
+              return `<button class="search-hit" data-hit-idx="${idx}">
+                <div class="search-hit-head">
+                  <span>第 ${m.page} 页</span>
+                  <span style="font-family:var(--font-mono);font-size:11px;color:var(--accent);">${m.count || 1} 处</span>
+                </div>
+                <div class="search-snippet">${highlightSnippet(snippet, state.searchQuery, state.searchRegex, state.searchCase)}</div>
+              </button>`;
+            })
+            .join('');
+          out._renderedMatches = state.searchMatches;
+          out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
+            btn.onclick = () => jumpToSearchMatch(Number(btn.dataset.hitIdx));
+          });
+        }
 
         out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
           setCurrentState(btn, Number(btn.dataset.hitIdx) === state.searchActiveIdx, 'true', 'current');
-          btn.onclick = () => jumpToSearchMatch(Number(btn.dataset.hitIdx));
         });
       }
 
@@ -5682,8 +5829,7 @@
             $('passwordPromptHint').textContent = msg;
             $('passwordInput').value = '';
             $('passwordInput').dataset.pendingArgs = JSON.stringify(args);
-            $('passwordModal').classList.add('open');
-            window.setTimeout(() => $('passwordInput').focus(), 20);
+            overlayFocusManager.open('passwordModal');
           }
           setStatus(msg, 5000);
         }
@@ -5743,45 +5889,291 @@
       }
 
       /* =========================================================================
-         13. UI Overlays, Zen Fullscreen, Drag-to-Pan & Keyboard Shortcuts
+         13. UI Overlays, Shared Focus Manager, Zen Fullscreen & Keyboard Shortcuts
          ========================================================================= */
-      function closeOverlay(id) {
-        const el = $(id);
-        if (!el) return;
-        el.classList.remove('open');
-        if (id === 'openPopover') $('openMenuBtn').setAttribute('aria-expanded', 'false');
-        if (id === 'searchBar') {
-          $('toggleSearchBtn').classList.remove('active');
-          $('toggleSearchBtn').setAttribute('aria-expanded', 'false');
+      const FOCUSABLE_SELECTOR = [
+        'a[href]',
+        'button:not([disabled])',
+        'input:not([disabled]):not([type="hidden"])',
+        'select:not([disabled])',
+        'textarea:not([disabled])',
+        '[tabindex]:not([tabindex="-1"])',
+      ].join(',');
+
+      function isElementFocusable(el) {
+        if (!el || !el.isConnected || el.disabled) return false;
+        if (el.closest('.hidden, [hidden], [inert]')) return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      }
+
+      function getFocusableElements(container) {
+        if (!container) return [];
+        return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusable);
+      }
+
+      class OverlayFocusManager {
+        constructor() {
+          this.entries = new Map();
+          this.inertSnapshots = new Map();
+          this.trapHandlers = new Map();
         }
-        if (id === 'leftDrawer') {
-          $('toggleDrawerBtn').classList.remove('active');
-          $('toggleDrawerBtn').setAttribute('aria-expanded', 'false');
+
+        register(id, config) {
+          this.entries.set(id, {
+            id,
+            triggerId: config.triggerId || null,
+            initialFocusSelectors: Array.isArray(config.initialFocusSelectors)
+              ? config.initialFocusSelectors
+              : config.initialFocusSelector
+              ? [config.initialFocusSelector]
+              : [],
+            selectOnFocus: Boolean(config.selectOnFocus),
+            toggleActiveClass: Boolean(config.toggleActiveClass),
+            isModal: Boolean(config.isModal),
+            lastTrigger: null,
+          });
         }
-        if (id === 'appearanceDrawer') {
-          $('toggleAppearanceBtn').classList.remove('active');
-          $('toggleAppearanceBtn').setAttribute('aria-expanded', 'false');
+
+        isOpen(id) {
+          const el = $(id);
+          if (!el) return false;
+          return Boolean(el.open || el.classList.contains('open'));
         }
-        if (id === 'zoomPopover') {
-          if (zoomMenuCtrl) zoomMenuCtrl.close({ restoreFocus: false });
-          else $('zoomBtn').setAttribute('aria-expanded', 'false');
+
+        resolveInitialFocus(el, entry) {
+          for (const selector of entry.initialFocusSelectors) {
+            const candidate = el.querySelector(selector);
+            if (isElementFocusable(candidate)) return candidate;
+          }
+          const focusables = getFocusableElements(el);
+          return focusables[0] || null;
         }
-        if (id === 'moreActionsPopover') {
-          $('moreActionsBtn').classList.remove('active');
-          $('moreActionsBtn').setAttribute('aria-expanded', 'false');
+
+        resolveTrigger(entry) {
+          if (entry.isModal && entry.lastTrigger && isElementFocusable(entry.lastTrigger)) {
+            return entry.lastTrigger;
+          }
+          if (entry.triggerId) {
+            const trigger = $(entry.triggerId);
+            if (isElementFocusable(trigger)) return trigger;
+          }
+          if (entry.lastTrigger && isElementFocusable(entry.lastTrigger)) {
+            return entry.lastTrigger;
+          }
+          return null;
+        }
+
+        enableModalTabTrap(id, modalEl) {
+          if (this.trapHandlers.has(id)) return;
+          const onTrapKeydown = (e) => {
+            if (e.key !== 'Tab' || !this.isOpen(id)) return;
+            const focusables = getFocusableElements(modalEl);
+            if (!focusables.length) {
+              e.preventDefault();
+              return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (!modalEl.contains(active)) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+              return;
+            }
+            if (e.shiftKey && active === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && active === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          };
+          document.addEventListener('keydown', onTrapKeydown, true);
+          this.trapHandlers.set(id, onTrapKeydown);
+        }
+
+        enableFallbackModalIsolation(id, modalEl) {
+          const supportsInert = 'inert' in HTMLElement.prototype;
+          if (supportsInert) {
+            const root = $('yejianRoot');
+            if (root && !this.inertSnapshots.has(id)) {
+              const snapshot = [];
+              Array.from(root.children).forEach((child) => {
+                if (child === modalEl) return;
+                snapshot.push([child, Boolean(child.inert)]);
+                child.inert = true;
+              });
+              this.inertSnapshots.set(id, snapshot);
+            }
+          }
+          this.enableModalTabTrap(id, modalEl);
+        }
+
+        disableFallbackModalIsolation(id) {
+          const snapshot = this.inertSnapshots.get(id);
+          if (snapshot) {
+            snapshot.forEach(([child, prevInert]) => {
+              if (child && child.isConnected) child.inert = prevInert;
+            });
+            this.inertSnapshots.delete(id);
+          }
+          const trapHandler = this.trapHandlers.get(id);
+          if (trapHandler) {
+            document.removeEventListener('keydown', trapHandler, true);
+            this.trapHandlers.delete(id);
+          }
+        }
+
+        open(id, options = {}) {
+          const entry = this.entries.get(id);
+          const el = $(id);
+          if (!entry || !el) return;
+
+          const active = document.activeElement;
+          if (
+            options.trigger &&
+            isElementFocusable(options.trigger) &&
+            !el.contains(options.trigger)
+          ) {
+            entry.lastTrigger = options.trigger;
+          } else if (
+            active &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !el.contains(active) &&
+            isElementFocusable(active)
+          ) {
+            entry.lastTrigger = active;
+          } else if (entry.triggerId) {
+            entry.lastTrigger = $(entry.triggerId);
+          }
+
+          if (entry.isModal) {
+            const supportsNativeDialog = typeof el.showModal === 'function' && typeof el.close === 'function';
+            if (supportsNativeDialog) {
+              el.classList.remove('fallback-open');
+              el.classList.add('open');
+              if (!el.open) el.showModal();
+              this.enableModalTabTrap(id, el);
+            } else {
+              el.setAttribute('role', 'dialog');
+              el.setAttribute('aria-modal', 'true');
+              el.classList.add('open', 'fallback-open');
+              this.enableFallbackModalIsolation(id, el);
+            }
+          } else {
+            el.classList.add('open');
+            if (entry.triggerId) {
+              const trigger = $(entry.triggerId);
+              if (trigger) {
+                if (entry.toggleActiveClass) trigger.classList.add('active');
+                trigger.setAttribute('aria-expanded', 'true');
+              }
+            }
+          }
+
+          if (!options.skipInitialFocus) {
+            const target = this.resolveInitialFocus(el, entry);
+            if (target) {
+              target.focus();
+              if (entry.selectOnFocus && typeof target.select === 'function') {
+                target.select();
+              }
+            }
+          }
+        }
+
+        close(id, options = {}) {
+          const entry = this.entries.get(id);
+          const el = $(id);
+          if (!entry || !el) return;
+
+          const wasOpen = this.isOpen(id);
+          const active = document.activeElement;
+          const wasInside = Boolean(active && el.contains(active));
+          const focusWasLost = !active || active === document.body || active === document.documentElement;
+
+          if (entry.isModal) {
+            if (el.open && typeof el.close === 'function') {
+              el.close();
+            }
+            el.classList.remove('open', 'fallback-open');
+            this.disableFallbackModalIsolation(id);
+          } else {
+            el.classList.remove('open');
+            if (entry.triggerId) {
+              const trigger = $(entry.triggerId);
+              if (trigger) {
+                if (entry.toggleActiveClass) trigger.classList.remove('active');
+                trigger.setAttribute('aria-expanded', 'false');
+              }
+            }
+          }
+
+          if (!wasOpen && !options.forceRestore) return;
+          if (options.restoreFocus === false) return;
+
+          const shouldRestore = entry.isModal || wasInside || focusWasLost || Boolean(options.forceRestore);
+          if (shouldRestore) {
+            const trigger = this.resolveTrigger(entry);
+            if (trigger) trigger.focus();
+          }
+          if (entry.isModal) {
+            entry.lastTrigger = null;
+          }
         }
       }
 
+      const overlayFocusManager = new OverlayFocusManager();
+      overlayFocusManager.register('openPopover', {
+        triggerId: 'openMenuBtn',
+        initialFocusSelectors: ['#openFileBtn', '#closeOpenPopoverBtn'],
+      });
+      overlayFocusManager.register('searchBar', {
+        triggerId: 'toggleSearchBtn',
+        initialFocusSelectors: ['#searchInput'],
+        selectOnFocus: true,
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('leftDrawer', {
+        triggerId: 'toggleDrawerBtn',
+        initialFocusSelectors: ['.seg-tab.active', '[data-lefttab]', '#closeLeftDrawerBtn'],
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('appearanceDrawer', {
+        triggerId: 'toggleAppearanceBtn',
+        initialFocusSelectors: ['#closeAppearanceBtn', '.underline-tab.active'],
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('moreActionsPopover', {
+        triggerId: 'moreActionsBtn',
+        initialFocusSelectors: ['#moreDualBtn', '#closeMoreActionsBtn'],
+        toggleActiveClass: true,
+      });
+      overlayFocusManager.register('zoomPopover', {
+        triggerId: 'zoomBtn',
+        initialFocusSelectors: ['.zoom-preset-btn.active', '.zoom-preset-btn'],
+      });
+      overlayFocusManager.register('passwordModal', {
+        triggerId: 'openMenuBtn',
+        initialFocusSelectors: ['#passwordInput'],
+        isModal: true,
+      });
+
+      function closeOverlay(id, options = {}) {
+        overlayFocusManager.close(id, options);
+      }
+
       function toggleLeftDrawer(forceOpen = null) {
-        const drawer = $('leftDrawer');
-        const open = forceOpen !== null ? forceOpen : !drawer.classList.contains('open');
-        drawer.classList.toggle('open', open);
-        $('toggleDrawerBtn').classList.toggle('active', open);
-        $('toggleDrawerBtn').setAttribute('aria-expanded', String(open));
+        const open = forceOpen !== null ? forceOpen : !overlayFocusManager.isOpen('leftDrawer');
         if (open) {
+          overlayFocusManager.open('leftDrawer');
           if (state.leftTab === 'thumbs') void loadThumbnailsBatch(false);
           else if (state.leftTab === 'outline') void loadOutline();
           else renderBookmarksAndNotes();
+        } else {
+          overlayFocusManager.close('leftDrawer');
         }
         window.setTimeout(() => scheduleHiDpiZoomRender(220), 60);
       }
@@ -5808,11 +6200,12 @@
       }
 
       function toggleAppearanceDrawer(forceOpen = null) {
-        const drawer = $('appearanceDrawer');
-        const open = forceOpen !== null ? forceOpen : !drawer.classList.contains('open');
-        drawer.classList.toggle('open', open);
-        $('toggleAppearanceBtn').classList.toggle('active', open);
-        $('toggleAppearanceBtn').setAttribute('aria-expanded', String(open));
+        const open = forceOpen !== null ? forceOpen : !overlayFocusManager.isOpen('appearanceDrawer');
+        if (open) {
+          overlayFocusManager.open('appearanceDrawer');
+        } else {
+          overlayFocusManager.close('appearanceDrawer');
+        }
         window.setTimeout(() => scheduleHiDpiZoomRender(220), 60);
       }
 
@@ -5833,18 +6226,13 @@
       }
 
       function toggleSearchBar(forceOpen = null) {
-        const bar = $('searchBar');
-        const open = forceOpen !== null ? forceOpen : !bar.classList.contains('open');
-        closeOverlay('openPopover');
-        closeOverlay('moreActionsPopover');
-        bar.classList.toggle('open', open);
-        $('toggleSearchBtn').classList.toggle('active', open);
-        $('toggleSearchBtn').setAttribute('aria-expanded', String(open));
+        const open = forceOpen !== null ? forceOpen : !overlayFocusManager.isOpen('searchBar');
+        closeOverlay('openPopover', { restoreFocus: false });
+        closeOverlay('moreActionsPopover', { restoreFocus: false });
         if (open) {
-          window.setTimeout(() => {
-            $('searchInput').focus();
-            $('searchInput').select();
-          }, 15);
+          overlayFocusManager.open('searchBar');
+        } else {
+          overlayFocusManager.close('searchBar');
         }
       }
 
@@ -5853,9 +6241,9 @@
         state.zenFullscreen = next;
         $('yejianRoot').classList.toggle('zen-mode', next);
         if (next) {
-          closeOverlay('openPopover');
-          closeOverlay('moreActionsPopover');
-          closeOverlay('zoomPopover');
+          closeOverlay('openPopover', { restoreFocus: false });
+          closeOverlay('moreActionsPopover', { restoreFocus: false });
+          closeOverlay('zoomPopover', { restoreFocus: false });
           if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
             document.documentElement.requestFullscreen().catch(() => {});
           }
@@ -5893,34 +6281,31 @@
       function wireEvents() {
         // Topbar buttons
         $('openMenuBtn').onclick = () => {
-          const pop = $('openPopover');
-          const next = !pop.classList.contains('open');
-          closeOverlay('searchBar');
-          closeOverlay('moreActionsPopover');
-          pop.classList.toggle('open', next);
-          $('openMenuBtn').setAttribute('aria-expanded', String(next));
-          $('standaloneServerBox').classList.toggle('hidden', state.mode === 'mcp-host');
-          renderRecentList();
+          const next = !overlayFocusManager.isOpen('openPopover');
+          closeOverlay('searchBar', { restoreFocus: false });
+          closeOverlay('moreActionsPopover', { restoreFocus: false });
+          if (next) {
+            $('standaloneServerBox').classList.toggle('hidden', state.mode === 'mcp-host');
+            renderRecentList();
+            overlayFocusManager.open('openPopover');
+          } else {
+            closeOverlay('openPopover');
+          }
         };
         $('closeOpenPopoverBtn').onclick = () => closeOverlay('openPopover');
 
         // Narrow-viewport overflow menu (<= 780px)
         const closeMoreActions = (restoreFocus = false) => {
-          closeOverlay('moreActionsPopover');
-          if (restoreFocus && $('moreActionsBtn').offsetParent !== null) {
-            $('moreActionsBtn').focus();
-          }
+          closeOverlay('moreActionsPopover', { restoreFocus, forceRestore: restoreFocus });
         };
         $('moreActionsBtn').onclick = () => {
-          const pop = $('moreActionsPopover');
-          const next = !pop.classList.contains('open');
-          closeOverlay('openPopover');
-          closeOverlay('searchBar');
-          pop.classList.toggle('open', next);
-          $('moreActionsBtn').classList.toggle('active', next);
-          $('moreActionsBtn').setAttribute('aria-expanded', String(next));
+          const next = !overlayFocusManager.isOpen('moreActionsPopover');
+          closeOverlay('openPopover', { restoreFocus: false });
+          closeOverlay('searchBar', { restoreFocus: false });
           if (next) {
-            window.setTimeout(() => $('moreDualBtn').focus(), 15);
+            overlayFocusManager.open('moreActionsPopover');
+          } else {
+            closeOverlay('moreActionsPopover');
           }
         };
         $('closeMoreActionsBtn').onclick = () => closeMoreActions(true);
@@ -6198,6 +6583,8 @@
           trigger: $('zoomBtn'),
           menu: $('zoomPopover'),
           itemSelector: '.zoom-preset-btn',
+          overlayManager: overlayFocusManager,
+          overlayId: 'zoomPopover',
           onSelect: (btn) => {
             state.fitMode = 'custom';
             state.zoom = Number(btn.dataset.zoom);
@@ -6209,13 +6596,13 @@
         $('fitWidthBtn').onclick = () => {
           state.fitMode = 'width';
           state.zoom = 100;
-          closeOverlay('zoomPopover');
+          closeOverlay('zoomPopover', { restoreFocus: false });
           updateNavigationUi();
           scheduleHiDpiZoomRender(60);
         };
         $('fitPageBtn').onclick = () => {
           state.fitMode = 'page';
-          closeOverlay('zoomPopover');
+          closeOverlay('zoomPopover', { restoreFocus: false });
           updateNavigationUi();
           scheduleHiDpiZoomRender(60);
         };
@@ -6254,12 +6641,22 @@
           }
         };
 
-        // Password modal
-        $('passwordCancelBtn').onclick = () => $('passwordModal').classList.remove('open');
+        // Password modal (native <dialog> + cancel/close lifecycle)
+        const passwordModalEl = $('passwordModal');
+        passwordModalEl.addEventListener('cancel', (e) => {
+          e.preventDefault();
+          overlayFocusManager.close('passwordModal');
+        });
+        passwordModalEl.addEventListener('close', () => {
+          if (overlayFocusManager.isOpen('passwordModal')) {
+            overlayFocusManager.close('passwordModal');
+          }
+        });
+        $('passwordCancelBtn').onclick = () => overlayFocusManager.close('passwordModal');
         $('passwordSubmitBtn').onclick = () => {
           const input = $('passwordInput');
           state.password = input.value;
-          $('passwordModal').classList.remove('open');
+          overlayFocusManager.close('passwordModal');
           let rawArgs = { use_sample: true };
           try {
             if (input.dataset.pendingArgs) rawArgs = JSON.parse(input.dataset.pendingArgs);
@@ -6334,25 +6731,25 @@
           if (file) void handleLocalPdfFile(file);
         });
 
-        // Close popovers on outside click
+        // Close popovers on outside click (skip focus restoration so clicked control keeps focus)
         document.addEventListener('pointerdown', (e) => {
           const t = e.target;
-          if ($('openPopover').classList.contains('open') && !$('openPopover').contains(t) && !$('openMenuBtn').contains(t)) {
-            closeOverlay('openPopover');
+          if (overlayFocusManager.isOpen('openPopover') && !$('openPopover').contains(t) && !$('openMenuBtn').contains(t)) {
+            closeOverlay('openPopover', { restoreFocus: false });
           }
-          if ($('moreActionsPopover').classList.contains('open') && !$('moreActionsPopover').contains(t) && !$('moreActionsBtn').contains(t)) {
-            closeOverlay('moreActionsPopover');
+          if (overlayFocusManager.isOpen('moreActionsPopover') && !$('moreActionsPopover').contains(t) && !$('moreActionsBtn').contains(t)) {
+            closeOverlay('moreActionsPopover', { restoreFocus: false });
           }
-          if ($('zoomPopover').classList.contains('open') && !$('zoomPopover').contains(t) && !$('zoomBtn').contains(t)) {
-            closeOverlay('zoomPopover');
+          if (overlayFocusManager.isOpen('zoomPopover') && !$('zoomPopover').contains(t) && !$('zoomBtn').contains(t)) {
+            closeOverlay('zoomPopover', { restoreFocus: false });
           }
         });
 
         // Window resize & DPR monitor change -> HiDPI re-render
         let resizeTimer = null;
         window.addEventListener('resize', () => {
-          if (window.innerWidth > 780 && $('moreActionsPopover').classList.contains('open')) {
-            closeOverlay('moreActionsPopover');
+          if (window.innerWidth > 780 && overlayFocusManager.isOpen('moreActionsPopover')) {
+            closeOverlay('moreActionsPopover', { restoreFocus: false });
           }
           updateAllDisplaySizes();
           if (resizeTimer !== null) window.clearTimeout(resizeTimer);
@@ -6376,6 +6773,14 @@
 
         // Complete Keyboard Shortcuts Contract
         window.addEventListener('keydown', (e) => {
+          if (overlayFocusManager.isOpen('passwordModal')) {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              overlayFocusManager.close('passwordModal');
+            }
+            return;
+          }
+
           const mod = e.ctrlKey || e.metaKey;
           const activeEl = document.activeElement;
           const inInput =
@@ -6397,20 +6802,17 @@
           }
 
           if (e.key === 'Escape') {
-            if ($('passwordModal').classList.contains('open')) {
-              $('passwordModal').classList.remove('open');
-            } else if ($('searchBar').classList.contains('open')) {
+            if (overlayFocusManager.isOpen('searchBar')) {
               closeOverlay('searchBar');
-            } else if ($('moreActionsPopover').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('moreActionsPopover')) {
               closeMoreActions(true);
-            } else if ($('openPopover').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('openPopover')) {
               closeOverlay('openPopover');
-            } else if ($('zoomPopover').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('zoomPopover')) {
               if (zoomMenuCtrl) zoomMenuCtrl.close({ restoreFocus: true });
               else closeOverlay('zoomPopover');
-            } else if ($('appearanceDrawer').classList.contains('open')) {
-              toggleAppearanceDrawer(false);
-            } else if ($('leftDrawer').classList.contains('open')) {
+            } else if (overlayFocusManager.isOpen('appearanceDrawer')) {
+            } else if (overlayFocusManager.isOpen('leftDrawer')) {
               toggleLeftDrawer(false);
             } else if (state.zenFullscreen) {
               toggleZenFullscreen(false);
