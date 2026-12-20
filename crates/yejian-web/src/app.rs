@@ -11,8 +11,8 @@ use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
     BACKGROUNDS, FlightLogState, InkStroke, PAPER_INKS, PageRotation, PdfEngine, Polarity,
-    RenderPageRequest, ThemeRenderOptions, YejianDocument, current_unix_secs_f64, find_airport,
-    render_background, resolve_paper_ink,
+    RenderPageRequest, ThemeRenderOptions, YejianDocument, YejianError, current_unix_secs_f64,
+    find_airport, render_background, resolve_paper_ink,
 };
 
 use crate::flight::{
@@ -22,9 +22,9 @@ use crate::flight::{
 use crate::glass::{self, Surface};
 use crate::glass_ui::{self, Seg};
 use crate::i18n::{Lang, tr};
-use crate::icons::{IconKind, draw_yejian_seal};
+use crate::icons::{IconKind, draw_yejian_seal, paint_icon};
 use crate::ink::{InkEvent, InkMode, InkState};
-use crate::platform::{self, Inbox};
+use crate::platform::{self, Inbox, Incoming};
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, floating_glass,
     hex_to_color32, kai,
@@ -38,6 +38,12 @@ const MAX_ZOOM: f32 = 4.0;
 const MAX_TEXTURE_PX: f32 = 4096.0;
 /// Pages kept as textures on each side of what is on screen.
 const KEEP_AROUND: u32 = 4;
+/// Maximum automatic render attempts per page before showing an inline recovery card.
+const MAX_PAGE_RENDER_ATTEMPTS: u8 = 2;
+/// Minimum vertical gap between a toast and the floating chrome beneath it (>= 12 px).
+const TOAST_GAP: f32 = 16.0;
+const TOAST_MIN_BOTTOM_MARGIN: f32 = 18.0;
+const TOAST_ESTIMATED_HEIGHT: f32 = 38.0;
 
 /// Settings kept in the browser's local storage.
 #[derive(Clone, Serialize, Deserialize)]
@@ -149,6 +155,58 @@ struct PageTexture {
     ink: String,
 }
 
+enum PageRenderState {
+    Pending { attempts: u8 },
+    Ready(PageTexture),
+    Failed { attempts: u8, error: String },
+}
+
+impl PageRenderState {
+    fn record_failure(prev: Option<&Self>, error: String) -> (Self, bool) {
+        let prev_attempts = match prev {
+            Some(Self::Pending { attempts }) => *attempts,
+            Some(Self::Failed { attempts, .. }) => *attempts,
+            _ => 0,
+        };
+        let attempts = prev_attempts.saturating_add(1);
+        if attempts >= MAX_PAGE_RENDER_ATTEMPTS {
+            let already_failed = matches!(prev, Some(Self::Failed { .. }));
+            (Self::Failed { attempts, error }, !already_failed)
+        } else {
+            (Self::Pending { attempts }, false)
+        }
+    }
+}
+
+/// Transient in-memory state for unlocking an encrypted PDF (never persisted to storage).
+struct WebPasswordModal {
+    name: String,
+    bytes: Vec<u8>,
+    password_input: String,
+    error_message: Option<String>,
+    focus_requested: bool,
+}
+
+enum WebPasswordAction {
+    Submit {
+        name: String,
+        bytes: Vec<u8>,
+        password: String,
+    },
+    Cancel,
+}
+
+/// Active floating HUD geometry collected during a frame so toasts never collide with chrome.
+#[derive(Debug, Clone, Copy)]
+struct ActiveHudChrome {
+    screen: Rect,
+    top_bar_bottom: f32,
+    bottom_pill: Option<Rect>,
+    ink_toolbar: Option<Rect>,
+    flight_hud: Option<Rect>,
+    drawer: Option<Rect>,
+}
+
 struct Backdrop {
     key: (String, u32, u32),
     tex: TextureHandle,
@@ -166,7 +224,7 @@ pub struct WebReaderApp {
     settings: Settings,
     engine: PdfEngine,
     doc: Option<OpenDoc>,
-    pages: HashMap<u32, PageTexture>,
+    pages: HashMap<u32, PageRenderState>,
     inbox: Inbox,
     backdrop: Option<Backdrop>,
     drawer_open: bool,
@@ -181,7 +239,8 @@ pub struct WebReaderApp {
     last_offset: Vec2,
     current_page: u32,
     jump_to: Option<u32>,
-    toast: Option<(String, f64)>,
+    toast: Option<(String, f64, bool)>,
+    password_modal: Option<WebPasswordModal>,
     loading: bool,
     dev: DevArgs,
     shot_requested: bool,
@@ -232,6 +291,7 @@ impl WebReaderApp {
             current_page: 1,
             jump_to: None,
             toast: None,
+            password_modal: None,
             loading: false,
             dev,
             shot_requested: false,
@@ -247,17 +307,16 @@ impl WebReaderApp {
             platform::fetch_sample(&app.inbox, &cc.egui_ctx);
         } else if let Some(p) = app.dev.pdf.clone() {
             #[cfg(not(target_arch = "wasm32"))]
-            app.inbox.push(
-                std::fs::read(&p)
-                    .map(|b| {
-                        let name = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        (name, b)
-                    })
-                    .map_err(|e| e.to_string()),
-            );
+            app.inbox.push(match std::fs::read(&p) {
+                Ok(bytes) => {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    Incoming::Loaded { name, bytes }
+                }
+                Err(e) => Incoming::Error(e.to_string()),
+            });
             #[cfg(target_arch = "wasm32")]
             let _ = p;
         }
@@ -286,12 +345,23 @@ impl WebReaderApp {
     }
 
     fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), ctx.input(|i| i.time)));
+        self.toast = Some((msg.into(), ctx.input(|i| i.time), false));
     }
 
-    fn open_bytes(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
-        match self.engine.open_bytes(bytes, name, None) {
+    fn toast_error(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), ctx.input(|i| i.time), true));
+    }
+
+    fn open_bytes(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) {
+        match self.engine.open_bytes(bytes.clone(), name.clone(), password) {
             Ok(doc) => {
+                self.password_modal = None;
                 let count = doc.page_count();
                 let sizes = (1..=count)
                     .map(|p| {
@@ -316,9 +386,34 @@ impl WebReaderApp {
                     self.toast(ctx, msg);
                 }
             }
+            Err(YejianError::PasswordRequired) => {
+                self.password_modal = Some(WebPasswordModal {
+                    name,
+                    bytes,
+                    password_input: String::new(),
+                    error_message: None,
+                    focus_requested: true,
+                });
+            }
+            Err(YejianError::InvalidPassword) => {
+                self.password_modal = Some(WebPasswordModal {
+                    name,
+                    bytes,
+                    password_input: String::new(),
+                    error_message: Some(
+                        tr(
+                            "密码不正确，请重新输入。",
+                            "Wrong password. Please try again.",
+                        )
+                        .to_string(),
+                    ),
+                    focus_requested: true,
+                });
+            }
             Err(e) => {
+                self.password_modal = None;
                 let msg = crate::trf!("无法打开 PDF：{}", "Could not open PDF: {}", e);
-                self.toast(ctx, msg);
+                self.toast_error(ctx, msg);
             }
         }
     }
@@ -331,10 +426,11 @@ impl WebReaderApp {
         for item in self.inbox.drain() {
             self.loading = false;
             match item {
-                Ok((name, bytes)) => self.open_bytes(ctx, name, bytes),
-                Err(e) => {
+                Incoming::Loaded { name, bytes } => self.open_bytes(ctx, name, bytes, None),
+                Incoming::Cancelled => {}
+                Incoming::Error(e) => {
                     let msg = crate::trf!("读取失败：{}", "Could not read the file: {}", e);
-                    self.toast(ctx, msg);
+                    self.toast_error(ctx, msg);
                 }
             }
         }
@@ -399,14 +495,27 @@ impl WebReaderApp {
                 );
                 self.pages.insert(
                     page,
-                    PageTexture {
+                    PageRenderState::Ready(PageTexture {
                         tex,
                         width_px,
                         ink: ink.id,
-                    },
+                    }),
                 );
             }
-            Err(e) => log::warn!("page {page}: {e}"),
+            Err(e) => {
+                log::warn!("page {page}: {e}");
+                let (next, entered_failed) =
+                    PageRenderState::record_failure(self.pages.get(&page), e.to_string());
+                self.pages.insert(page, next);
+                if entered_failed {
+                    let msg = crate::trf!(
+                        "第 {} 页渲染失败，请点击页面上的「重试」再试一次。",
+                        "Page {} failed to render. Click Retry on the page to try again.",
+                        page
+                    );
+                    self.toast_error(ctx, msg);
+                }
+            }
         }
     }
 
@@ -533,6 +642,8 @@ impl WebReaderApp {
         let paper = self.paper_ink().paper.rgb.as_array();
         let paper = Color32::from_rgb(paper[0], paper[1], paper[2]);
         let mut wanted: Option<(u32, u32, f32)> = None; // (page, width_px, distance)
+        let mut pending_count = 0usize;
+        let mut retry_pages: Vec<u32> = Vec::new();
         let mut visible = (u32::MAX, 0u32);
         let mut center_page = self.current_page;
         let mut ink_events: Vec<InkEvent> = Vec::new();
@@ -579,8 +690,9 @@ impl WebReaderApp {
                 painter.rect_filled(rect, CornerRadius::same(2), paper);
 
                 let want_px = (size.x * ppp).round().min(MAX_TEXTURE_PX) as u32;
+                let mut is_failed = false;
                 match pages.get(&page) {
-                    Some(t) => {
+                    Some(PageRenderState::Ready(t)) => {
                         painter.image(
                             t.tex.id(),
                             rect,
@@ -591,11 +703,22 @@ impl WebReaderApp {
                             || (settled
                                 && (t.width_px as f32 - want_px as f32).abs()
                                     > want_px as f32 * 0.12);
-                        if stale && wanted.is_none_or(|w| dist < w.2) {
-                            wanted = Some((page, want_px, dist));
+                        if stale {
+                            pending_count += 1;
+                            if wanted.is_none_or(|w| dist < w.2) {
+                                wanted = Some((page, want_px, dist));
+                            }
                         }
                     }
-                    None => {
+                    Some(PageRenderState::Failed { attempts, error }) => {
+                        is_failed = true;
+                        if glass_ui::page_render_error_card(
+                            ui, rect, page, *attempts, error, palette,
+                        ) {
+                            retry_pages.push(page);
+                        }
+                    }
+                    None | Some(PageRenderState::Pending { .. }) => {
                         let spinner = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
                         painter.text(
                             spinner.center(),
@@ -605,25 +728,34 @@ impl WebReaderApp {
                             palette.text_muted,
                         );
                         // While zooming, a fresh page renders at the current size anyway.
+                        pending_count += 1;
                         if wanted.is_none_or(|w| dist < w.2) {
                             wanted = Some((page, want_px, dist));
                         }
                     }
                 }
 
-                crate::ink::paint_page_strokes(&painter, strokes, page, PageRotation::Deg0, rect);
-                if drawing {
-                    let erase = ink_state.mode == InkMode::Erase;
-                    ink_events.extend(crate::ink::handle_page_input(
-                        ui,
-                        &resp,
-                        ink_state,
-                        page,
-                        rect,
-                        PageRotation::Deg0,
+                if !is_failed {
+                    crate::ink::paint_page_strokes(
+                        &painter,
                         strokes,
-                        erase,
-                    ));
+                        page,
+                        PageRotation::Deg0,
+                        rect,
+                    );
+                    if drawing {
+                        let erase = ink_state.mode == InkMode::Erase;
+                        ink_events.extend(crate::ink::handle_page_input(
+                            ui,
+                            &resp,
+                            ink_state,
+                            page,
+                            rect,
+                            PageRotation::Deg0,
+                            strokes,
+                            erase,
+                        ));
+                    }
                 }
             }
         });
@@ -633,10 +765,21 @@ impl WebReaderApp {
         self.last_offset = out.state.clamped_offset();
         self.current_page = center_page;
 
+        if !retry_pages.is_empty() {
+            for page in retry_pages {
+                self.pages.remove(&page);
+            }
+            ui.ctx().request_repaint();
+        }
+
         // One page per frame keeps the interface responsive while pages render.
         if let Some((page, px, _)) = wanted {
             self.render_page_texture(ui.ctx(), page, px);
-            ui.ctx().request_repaint();
+            if pending_count > 1
+                || !matches!(self.pages.get(&page), Some(PageRenderState::Failed { .. }))
+            {
+                ui.ctx().request_repaint();
+            }
         }
         // Free textures far from the screen.
         if visible.0 != u32::MAX {
@@ -763,13 +906,13 @@ impl WebReaderApp {
 
     // -------------------------------------------------------- bottom controls
 
-    fn show_bottom_pill(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
-        let Some(doc) = &self.doc else { return };
+    fn show_bottom_pill(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> Option<Rect> {
+        let Some(doc) = &self.doc else { return None };
         let total = doc.doc.page_count();
         let screen = ctx.content_rect();
         let small = screen.width() < 385.0;
         let button_size = if small { 27.0 } else { 34.0 };
-        egui::Area::new(egui::Id::unique("yejian-web-bottom"))
+        let inner = egui::Area::new(egui::Id::unique("yejian-web-bottom"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0))
             .constrain_to(screen)
@@ -832,6 +975,7 @@ impl WebReaderApp {
                     });
                 });
             });
+        Some(inner.response.rect)
     }
 
     // ------------------------------------------------------------- welcome
@@ -869,11 +1013,11 @@ impl WebReaderApp {
 
     // ------------------------------------------------------------- drawer
 
-    fn show_drawer(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> bool {
+    fn show_drawer(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> (bool, Rect) {
         let screen = ctx.content_rect();
         let width = (screen.width() - 24.0).min(340.0);
         let mut changed = false;
-        egui::Area::new(egui::Id::unique("yejian-web-drawer"))
+        let inner = egui::Area::new(egui::Id::unique("yejian-web-drawer"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP_BAR_H + 4.0))
             .show(ctx, |ui| {
@@ -936,7 +1080,7 @@ impl WebReaderApp {
                     },
                 );
             });
-        changed
+        (changed, inner.response.rect)
     }
 
     fn backdrop_grid(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) -> bool {
@@ -1050,14 +1194,25 @@ impl WebReaderApp {
         changed
     }
 
-    fn show_ink_toolbar(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
+    fn show_ink_toolbar(
+        &mut self,
+        ctx: &egui::Context,
+        bottom_pill: Option<Rect>,
+        palette: &YejianPalette,
+    ) -> Option<Rect> {
         if !self.ink.active() || self.doc.is_none() {
-            return;
+            return None;
         }
+        let screen = ctx.content_rect();
+        let y_offset = match bottom_pill {
+            Some(pill) => -((screen.bottom() - pill.top()) + 12.0),
+            None => -76.0,
+        };
         let mut events = Vec::new();
-        egui::Area::new(egui::Id::unique("yejian-web-ink"))
+        let inner = egui::Area::new(egui::Id::unique("yejian-web-ink"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -76.0))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, y_offset))
+            .constrain_to(screen)
             .show(ctx, |ui| {
                 floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
                     events = crate::ink::toolbar(ui, &mut self.ink, palette);
@@ -1068,10 +1223,142 @@ impl WebReaderApp {
         {
             self.apply_ink(&key, events);
         }
+        Some(inner.response.rect)
     }
 
-    fn show_toast(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
-        let Some((msg, at)) = self.toast.clone() else {
+    fn show_password_modal(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
+        let Some(mut modal) = self.password_modal.take() else {
+            return;
+        };
+        let mut action: Option<WebPasswordAction> = None;
+
+        egui::Modal::new(egui::Id::unique("yejian_web_password_modal"))
+            .frame(egui::Frame::NONE)
+            .backdrop_color(glass_ui::scrim(palette))
+            .show(ctx, |ui| {
+                glass_ui::card(
+                    ui,
+                    palette
+                        .glass(Surface::Panel)
+                        .radius(26.0)
+                        .frost(false)
+                        .cover(0.95),
+                    Margin::same(20),
+                    |ui| {
+                        ui.set_width((ctx.content_rect().width() - 72.0).clamp(212.0, 360.0));
+                        ui.horizontal(|ui| {
+                            let (ir, _) =
+                                ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                            ui.painter().add(
+                                palette
+                                    .glass(Surface::Lens)
+                                    .radius(12.0)
+                                    .tint(palette.accent)
+                                    .shape(ui.ctx(), ir),
+                            );
+                            paint_icon(
+                                ui.painter(),
+                                ir.shrink(10.0),
+                                IconKind::Lock,
+                                palette.accent_fg,
+                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new(tr("受密码保护的 PDF", "Password-protected PDF"))
+                                        .size(15.0)
+                                        .strong()
+                                        .color(palette.text_primary),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&modal.name)
+                                            .size(12.0)
+                                            .color(palette.text_secondary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&modal.name);
+                            });
+                        });
+
+                        ui.add_space(10.0);
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut modal.password_input)
+                                .password(true)
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(12, 8))
+                                .hint_text(tr("输入打开密码", "Enter the PDF password")),
+                        );
+                        if modal.focus_requested {
+                            resp.request_focus();
+                            modal.focus_requested = false;
+                        }
+
+                        if let Some(err) = &modal.error_message {
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(err).size(12.0).color(palette.danger),
+                                )
+                                .wrap(),
+                            );
+                        }
+
+                        ui.add_space(10.0);
+                        let submit_enter =
+                            resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 30.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                if glass_ui::button(ui, tr("解锁打开", "Unlock"), true, palette)
+                                    .clicked()
+                                    || submit_enter
+                                {
+                                    action = Some(WebPasswordAction::Submit {
+                                        name: modal.name.clone(),
+                                        bytes: modal.bytes.clone(),
+                                        password: modal.password_input.clone(),
+                                    });
+                                }
+                                if glass_ui::button(ui, tr("取消", "Cancel"), false, palette)
+                                    .clicked()
+                                {
+                                    action = Some(WebPasswordAction::Cancel);
+                                }
+                            },
+                        );
+                    },
+                );
+            });
+
+        match action {
+            Some(WebPasswordAction::Submit {
+                name,
+                bytes,
+                password,
+            }) => {
+                self.open_bytes(ctx, name, bytes, Some(password.as_str()));
+            }
+            Some(WebPasswordAction::Cancel) => {
+                // Dropping `modal` clears the pending PDF bytes and password from memory.
+                self.password_modal = None;
+            }
+            None => {
+                self.password_modal = Some(modal);
+            }
+        }
+    }
+
+    fn show_toast(
+        &mut self,
+        ctx: &egui::Context,
+        chrome: &ActiveHudChrome,
+        palette: &YejianPalette,
+    ) {
+        let Some((msg, at, is_error)) = self.toast.clone() else {
             return;
         };
         let now = ctx.input(|i| i.time);
@@ -1079,12 +1366,35 @@ impl WebReaderApp {
             self.toast = None;
             return;
         }
+        let max_w = (chrome.screen.width() - 32.0).clamp(180.0, 440.0);
+        let est_w = (msg.chars().count() as f32 * 8.0 + 48.0).clamp(160.0, max_w);
+        let anchor_offset = compute_toast_anchor_offset(chrome, est_w);
         egui::Area::new(egui::Id::unique("yejian-web-toast"))
             .order(egui::Order::Tooltip)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -86.0))
+            .anchor(Align2::CENTER_BOTTOM, anchor_offset)
+            .constrain_to(chrome.screen)
+            .interactable(false)
             .show(ctx, |ui| {
-                floating_glass(ui, palette, 16.0, Margin::symmetric(14, 8), |ui| {
-                    ui.label(RichText::new(msg).size(13.0).color(palette.text_primary));
+                floating_glass(ui, palette, 18.0, Margin::symmetric(14, 8), |ui| {
+                    ui.set_max_width(max_w);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let dot_color = if is_error {
+                            palette.accent_warm
+                        } else {
+                            palette.accent
+                        };
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 4.0, dot_color);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(msg).size(13.0).color(palette.text_primary),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
             });
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -1099,10 +1409,15 @@ impl WebReaderApp {
         if self.shot_requested {
             return;
         }
+        let settled_pages = self
+            .pages
+            .values()
+            .filter(|s| matches!(s, PageRenderState::Ready(_) | PageRenderState::Failed { .. }))
+            .count();
         let pages_ready = self
             .doc
             .as_ref()
-            .is_none_or(|d| self.pages.len() >= (d.doc.page_count() as usize).min(2));
+            .is_none_or(|d| settled_pages >= (d.doc.page_count() as usize).min(2));
         let wants_doc = self.dev.sample || self.dev.pdf.is_some();
         let doc_ready = !wants_doc || self.doc.is_some();
         if (self.frames > 30 && pages_ready && doc_ready) || self.frames > 600 {
@@ -1192,7 +1507,7 @@ impl eframe::App for WebReaderApp {
             });
 
         // Top bar floats over the pages.
-        egui::Area::new(egui::Id::unique("yejian-web-top"))
+        let top_bar_resp = egui::Area::new(egui::Id::unique("yejian-web-top"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos2(screen.left() + 12.0, screen.top() + 10.0))
             .show(&ctx, |ui| {
@@ -1200,12 +1515,17 @@ impl eframe::App for WebReaderApp {
                 ui.set_height(TOP_BAR_H - 16.0);
                 self.show_top_bar(ui, &palette);
             });
-        self.show_bottom_pill(&ctx, &palette);
-        self.show_ink_toolbar(&ctx, &palette);
+        let bottom_pill = self.show_bottom_pill(&ctx, &palette);
+        let ink_toolbar = self.show_ink_toolbar(&ctx, bottom_pill, &palette);
         if self.focus_flight.is_flying() && self.doc.is_some() {
             self.focus_flight.note_page_visit(self.current_page);
         }
         show_flight_mini_hud(&ctx, &mut self.focus_flight, screen, false, &palette);
+        let flight_hud = if self.focus_flight.is_flying() && !self.focus_flight.open {
+            ctx.memory(|m| m.area_rect(egui::Id::unique(("yejian_focus_flight_mini_hud", false))))
+        } else {
+            None
+        };
         let flight_doc = self
             .doc
             .as_ref()
@@ -1237,10 +1557,26 @@ impl eframe::App for WebReaderApp {
         if self.focus_flight.log.sound.reading && self.current_page != previous_page {
             self.sound.play(crate::sound::Cue::Page);
         }
-        if self.drawer_open && self.show_drawer(&ctx, &palette) {
-            self.pages.retain(|_, t| t.ink == self.settings.ink);
+        let mut drawer_rect = None;
+        if self.drawer_open {
+            let (changed, rect) = self.show_drawer(&ctx, &palette);
+            drawer_rect = Some(rect);
+            if changed {
+                self.pages.retain(|_, state| {
+                    matches!(state, PageRenderState::Ready(t) if t.ink == self.settings.ink)
+                });
+            }
         }
-        self.show_toast(&ctx, &palette);
+        self.show_password_modal(&ctx, &palette);
+        let hud_chrome = ActiveHudChrome {
+            screen,
+            top_bar_bottom: top_bar_resp.response.rect.bottom().max(screen.top() + TOP_BAR_H),
+            bottom_pill,
+            ink_toolbar,
+            flight_hud,
+            drawer: drawer_rect,
+        };
+        self.show_toast(&ctx, &hud_chrome, &palette);
 
         // Keyboard: arrows and Page Up/Down step pages; P toggles handwriting; G toggles Focus Flight.
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
@@ -1257,9 +1593,11 @@ impl eframe::App for WebReaderApp {
             )
         });
         let typing = ctx.egui_wants_keyboard_input();
-        if k_esc && self.focus_flight.open {
+        if k_esc && self.password_modal.is_some() {
+            self.password_modal = None;
+        } else if k_esc && self.focus_flight.open {
             self.focus_flight.open = false;
-        } else if !typing && !self.focus_flight.open {
+        } else if !typing && !self.focus_flight.open && self.password_modal.is_none() {
             if k_g {
                 self.focus_flight.open = true;
             }
@@ -1450,4 +1788,145 @@ fn make_frost(src: &image::RgbaImage) -> image::RgbaImage {
         px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
     }
     out
+}
+
+/// Compute the `(x, -y)` anchor offset from `Align2::CENTER_BOTTOM` for the Web toast notice.
+/// Ensures at least 12 px (`TOAST_GAP` = 16 px) of vertical clearance above any overlapping
+/// bottom chrome (bottom pill, ink toolbar, Focus Flight mini HUD), shifts horizontally away
+/// from an open appearance drawer when space permits, and never clips the top bar.
+fn compute_toast_anchor_offset(chrome: &ActiveHudChrome, toast_width: f32) -> Vec2 {
+    let screen = chrome.screen;
+    let half_w = toast_width * 0.5;
+    let mut x_offset = 0.0f32;
+
+    if let Some(drawer) = chrome.drawer {
+        let centered_right = screen.center().x + half_w;
+        if centered_right > drawer.left() - 12.0 {
+            let safe_left = screen.left() + 12.0;
+            let safe_right = drawer.left() - 12.0;
+            if safe_right - safe_left >= toast_width {
+                let target_center = (safe_left + safe_right) * 0.5;
+                x_offset = target_center - screen.center().x;
+            }
+        }
+    }
+
+    let toast_center_x = screen.center().x + x_offset;
+    let toast_left = toast_center_x - half_w;
+    let toast_right = toast_center_x + half_w;
+
+    let mut bottom_offset = TOAST_MIN_BOTTOM_MARGIN;
+    for obstacle in [chrome.bottom_pill, chrome.ink_toolbar, chrome.flight_hud]
+        .into_iter()
+        .flatten()
+    {
+        if obstacle.right() > toast_left && obstacle.left() < toast_right {
+            let needed = (screen.bottom() - obstacle.top()) + TOAST_GAP;
+            bottom_offset = bottom_offset.max(needed);
+        }
+    }
+
+    let max_bottom_offset = (screen.bottom() - (chrome.top_bar_bottom + 8.0) - TOAST_ESTIMATED_HEIGHT)
+        .max(TOAST_MIN_BOTTOM_MARGIN);
+    bottom_offset = bottom_offset.min(max_bottom_offset);
+
+    vec2(x_offset, -bottom_offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_render_state_caps_retries_at_two_attempts() {
+        let (s1, entered1) = PageRenderState::record_failure(None, "decode error".into());
+        assert!(!entered1);
+        assert!(matches!(s1, PageRenderState::Pending { attempts: 1 }));
+
+        let (s2, entered2) = PageRenderState::record_failure(Some(&s1), "decode error".into());
+        assert!(entered2);
+        assert!(matches!(
+            s2,
+            PageRenderState::Failed {
+                attempts: MAX_PAGE_RENDER_ATTEMPTS,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn inbox_cancel_event_drains_cleanly() {
+        let inbox = Inbox::default();
+        inbox.push(Incoming::Cancelled);
+        let items = inbox.drain();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0], Incoming::Cancelled));
+    }
+
+    #[test]
+    fn toast_clears_ink_toolbar_by_at_least_12px() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0));
+        let bottom_pill = Rect::from_min_max(pos2(490.0, 758.0), pos2(790.0, 802.0));
+        let ink_toolbar = Rect::from_min_max(pos2(480.0, 704.0), pos2(800.0, 746.0));
+        let chrome = ActiveHudChrome {
+            screen,
+            top_bar_bottom: 58.0,
+            bottom_pill: Some(bottom_pill),
+            ink_toolbar: Some(ink_toolbar),
+            flight_hud: None,
+            drawer: None,
+        };
+        let offset = compute_toast_anchor_offset(&chrome, 320.0);
+        let toast_bottom_y = screen.bottom() + offset.y;
+        let clearance = ink_toolbar.top() - toast_bottom_y;
+        assert!(
+            clearance >= 12.0,
+            "expected >= 12px clearance above ink toolbar, got {clearance}"
+        );
+        assert!(toast_bottom_y - TOAST_ESTIMATED_HEIGHT >= chrome.top_bar_bottom);
+    }
+
+    #[test]
+    fn toast_shifts_clear_of_open_appearance_drawer() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 760.0));
+        let drawer = Rect::from_min_max(pos2(548.0, 62.0), pos2(888.0, 680.0));
+        let bottom_pill = Rect::from_min_max(pos2(300.0, 698.0), pos2(600.0, 742.0));
+        let chrome = ActiveHudChrome {
+            screen,
+            top_bar_bottom: 58.0,
+            bottom_pill: Some(bottom_pill),
+            ink_toolbar: None,
+            flight_hud: None,
+            drawer: Some(drawer),
+        };
+        let toast_w = 300.0;
+        let offset = compute_toast_anchor_offset(&chrome, toast_w);
+        let toast_right = screen.center().x + offset.x + toast_w * 0.5;
+        assert!(
+            toast_right <= drawer.left() - 12.0 + 1e-3,
+            "expected toast right ({toast_right}) left of drawer ({})",
+            drawer.left()
+        );
+    }
+
+    #[test]
+    fn toast_never_clips_top_bar_on_short_viewport() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(480.0, 220.0));
+        let flight_hud = Rect::from_min_max(pos2(16.0, 40.0), pos2(288.0, 180.0));
+        let chrome = ActiveHudChrome {
+            screen,
+            top_bar_bottom: 58.0,
+            bottom_pill: None,
+            ink_toolbar: None,
+            flight_hud: Some(flight_hud),
+            drawer: None,
+        };
+        let offset = compute_toast_anchor_offset(&chrome, 260.0);
+        let toast_top = screen.bottom() + offset.y - TOAST_ESTIMATED_HEIGHT;
+        assert!(
+            toast_top >= chrome.top_bar_bottom + 8.0 - 1e-3,
+            "toast top ({toast_top}) clipped top bar ({})",
+            chrome.top_bar_bottom
+        );
+    }
 }

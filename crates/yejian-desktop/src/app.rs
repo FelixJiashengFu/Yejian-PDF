@@ -21,8 +21,8 @@ use yejian_core::{
 };
 
 use crate::cache::{
-    BASE_BACKDROP_MAX_PX, BackgroundCacheKey, CachedTexture, LruCache, PageCacheKey, ThumbCacheKey,
-    TileCacheKey, compute_physical_page_size, theme_signature,
+    BASE_BACKDROP_MAX_PX, BackgroundCacheKey, CachedTexture, LruCache, PageCacheKey,
+    PageRenderState, ThumbCacheKey, TileCacheKey, compute_physical_page_size, theme_signature,
 };
 use crate::cli::{
     CliArgs, InitialPanel, LayoutMode, resolve_cli_background, resolve_cli_paper_ink,
@@ -115,8 +115,8 @@ pub struct YejianDesktopApp {
     recent_memories: Vec<DocumentMemory>,
 
     // GPU texture caches & background worker pool
-    page_cache: LruCache<PageCacheKey, CachedTexture>,
-    tile_cache: LruCache<TileCacheKey, CachedTexture>,
+    page_cache: LruCache<PageCacheKey, PageRenderState>,
+    tile_cache: LruCache<TileCacheKey, PageRenderState>,
     thumb_cache: LruCache<ThumbCacheKey, CachedTexture>,
     bg_cache_key: Option<BackgroundCacheKey>,
     bg_texture: Option<TextureHandle>,
@@ -807,6 +807,8 @@ impl YejianDesktopApp {
 
     fn invalidate_renders(&mut self) {
         self.worker.bump_render_generation();
+        self.page_cache
+            .retain(|_, v| matches!(v, PageRenderState::Ready(_)));
         self.tile_cache.clear();
         self.thumb_cache.clear();
     }
@@ -1034,16 +1036,29 @@ impl YejianDesktopApp {
                     );
                     self.page_cache.insert(
                         key,
-                        CachedTexture {
+                        PageRenderState::Ready(CachedTexture {
                             handle: tex,
                             phys_w: image.width(),
                             phys_h: image.height(),
-                        },
+                        }),
                     );
                 }
-                WorkerEvent::FullPageFailed { error, .. } => {
+                WorkerEvent::FullPageFailed { key, error } => {
                     if error != "cancelled" {
-                        tracing::warn!("page render failed: {error}");
+                        tracing::warn!("page {} render failed: {error}", key.page);
+                        let (next, entered_failed) =
+                            PageRenderState::record_failure(self.page_cache.peek(&key), error);
+                        self.page_cache.insert(key, next);
+                        if entered_failed {
+                            self.push_toast(
+                                crate::trf!(
+                                    "第 {} 页渲染失败，请点击页面上的「重试」再试一次。",
+                                    "Page {} failed to render. Click Retry on the page to try again.",
+                                    key.page
+                                ),
+                                true,
+                            );
+                        }
                     }
                 }
                 WorkerEvent::TileReady { key, image } => {
@@ -1063,16 +1078,19 @@ impl YejianDesktopApp {
                     );
                     self.tile_cache.insert(
                         key,
-                        CachedTexture {
+                        PageRenderState::Ready(CachedTexture {
                             handle: tex,
                             phys_w: image.width(),
                             phys_h: image.height(),
-                        },
+                        }),
                     );
                 }
-                WorkerEvent::TileFailed { error, .. } => {
+                WorkerEvent::TileFailed { key, error } => {
                     if error != "cancelled" {
-                        tracing::warn!("tile render failed: {error}");
+                        tracing::warn!("tile render failed (page {}): {error}", key.page);
+                        let (next, _) =
+                            PageRenderState::record_failure(self.tile_cache.peek(&key), error);
+                        self.tile_cache.insert(key, next);
                     }
                 }
                 WorkerEvent::ThumbnailReady { key, image } => {
@@ -1808,6 +1826,13 @@ impl YejianDesktopApp {
                 ViewportAction::ZoomBy { factor, anchor } => {
                     self.zoom_active_by(factor, anchor);
                 }
+                ViewportAction::RetryPageRender { doc_id, page } => {
+                    self.page_cache
+                        .retain(|k, _| !(k.doc_id == doc_id && k.page == page));
+                    self.tile_cache
+                        .retain(|k, _| !(k.doc_id == doc_id && k.page == page));
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -1928,7 +1953,10 @@ impl YejianDesktopApp {
                     rotation: tab.rotation,
                     theme_sig,
                 };
-                self.page_cache.contains(&key)
+                matches!(
+                    self.page_cache.peek(&key),
+                    Some(PageRenderState::Ready(_) | PageRenderState::Failed { .. })
+                )
             }
         } else {
             true

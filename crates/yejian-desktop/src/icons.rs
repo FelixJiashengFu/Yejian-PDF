@@ -50,6 +50,7 @@ pub enum IconKind {
     Highlighter,
     Eraser,
     Undo,
+    Warning,
 }
 
 /// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
@@ -562,6 +563,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
                 vec![pt(6.2, 3.8), pt(3.6, 6.4), pt(6.2, 9.0)],
                 thin,
             ));
+        }
+        IconKind::Warning => {
+            // Rounded equilateral warning triangle with an exclamation mark inside.
+            painter.add(egui::Shape::closed_line(
+                vec![pt(8.0, 2.2), pt(14.0, 13.0), pt(2.0, 13.0)],
+                stroke,
+            ));
+            painter.line_segment([pt(8.0, 6.0), pt(8.0, 9.6)], stroke);
+            painter.circle_filled(pt(8.0, 11.4), 0.95 * u, color);
         }
     }
 }

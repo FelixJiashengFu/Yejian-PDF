@@ -268,12 +268,46 @@ pub struct BackgroundCacheKey {
     pub blur_q: u16,
 }
 
+/// Maximum automatic render attempts per page/tile before showing an inline recovery card.
+pub const MAX_PAGE_RENDER_ATTEMPTS: u8 = 2;
+
 /// Stored GPU texture entry with exact physical resolution metadata.
 #[derive(Clone)]
 pub struct CachedTexture {
     pub handle: TextureHandle,
     pub phys_w: u32,
     pub phys_h: u32,
+}
+
+/// Per-page / per-tile render lifecycle state machine.
+#[derive(Clone)]
+pub enum PageRenderState {
+    /// Render in progress or scheduled for automatic retry.
+    Pending { attempts: u8 },
+    /// Render succeeded and GPU texture is ready to paint.
+    Ready(CachedTexture),
+    /// Render failed after reaching [`MAX_PAGE_RENDER_ATTEMPTS`]; waits for manual Retry.
+    Failed { attempts: u8, error: String },
+}
+
+impl PageRenderState {
+    /// Record a failed render attempt and advance the state machine.
+    /// Returns `(next_state, entered_failed)` where `entered_failed` is true on the transition
+    /// into [`PageRenderState::Failed`].
+    pub fn record_failure(prev: Option<&Self>, error: String) -> (Self, bool) {
+        let prev_attempts = match prev {
+            Some(Self::Pending { attempts }) => *attempts,
+            Some(Self::Failed { attempts, .. }) => *attempts,
+            _ => 0,
+        };
+        let attempts = prev_attempts.saturating_add(1);
+        if attempts >= MAX_PAGE_RENDER_ATTEMPTS {
+            let already_failed = matches!(prev, Some(Self::Failed { .. }));
+            (Self::Failed { attempts, error }, !already_failed)
+        } else {
+            (Self::Pending { attempts }, false)
+        }
+    }
 }
 
 /// Simple, deterministic, O(n)-tiny-capacity LRU cache keyed by `K`.
@@ -305,6 +339,10 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
 
     pub fn contains(&self, key: &K) -> bool {
         self.entries.contains_key(key)
+    }
+
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
     }
 
     pub fn get(&mut self, key: &K) -> Option<&V> {
@@ -361,7 +399,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
 /// Find the closest already-rendered full-page texture for `(doc_id, page)` to display as a smooth
 /// bilinear (`LINEAR`) preview while the exact HiDPI/themed texture renders in the background.
 pub fn find_fallback_page_texture<'a>(
-    cache: &'a LruCache<PageCacheKey, CachedTexture>,
+    cache: &'a LruCache<PageCacheKey, PageRenderState>,
     doc_id: u64,
     page: u32,
     rotation: PageRotation,
@@ -370,6 +408,9 @@ pub fn find_fallback_page_texture<'a>(
 ) -> Option<&'a CachedTexture> {
     let mut best: Option<(u8, u32, &'a CachedTexture)> = None;
     for (k, v) in cache.iter() {
+        let PageRenderState::Ready(tex) = v else {
+            continue;
+        };
         if k.doc_id != doc_id || k.page != page || k.rotation != rotation {
             continue;
         }
@@ -384,7 +425,7 @@ pub fn find_fallback_page_texture<'a>(
             Some((bt, bd, _)) => (tier, dist) < (bt, bd),
         };
         if better {
-            best = Some((tier, dist, v));
+            best = Some((tier, dist, tex));
         }
     }
     best.map(|(_, _, tex)| tex)
@@ -485,5 +526,27 @@ mod tests {
         o3.contrast = 1.2;
         assert_ne!(theme_signature(&o1), theme_signature(&o2));
         assert_ne!(theme_signature(&o1), theme_signature(&o3));
+    }
+
+    #[test]
+    fn page_render_state_stops_after_two_automatic_attempts() {
+        let (s1, entered1) = PageRenderState::record_failure(None, "corrupt stream".into());
+        assert!(!entered1);
+        assert!(matches!(s1, PageRenderState::Pending { attempts: 1 }));
+
+        let (s2, entered2) = PageRenderState::record_failure(Some(&s1), "corrupt stream".into());
+        assert!(entered2);
+        assert!(matches!(
+            s2,
+            PageRenderState::Failed {
+                attempts: MAX_PAGE_RENDER_ATTEMPTS,
+                ..
+            }
+        ));
+
+        // Subsequent failure on an already-failed state does not re-trigger the failure transition.
+        let (s3, entered3) = PageRenderState::record_failure(Some(&s2), "corrupt stream".into());
+        assert!(!entered3);
+        assert!(matches!(s3, PageRenderState::Failed { .. }));
     }
 }
