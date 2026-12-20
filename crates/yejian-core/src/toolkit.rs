@@ -813,7 +813,8 @@ fn read_info_str(dict: &Dictionary, key: &[u8]) -> Option<String> {
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
+                    .copied()
+                    .map(u16::from_be_bytes)
                     .collect();
                 let s = String::from_utf16_lossy(&u16s).trim().to_string();
                 (!s.is_empty()).then_some(s)

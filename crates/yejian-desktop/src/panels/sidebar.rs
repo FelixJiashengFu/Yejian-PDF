@@ -761,7 +761,7 @@ fn annotation_header(
             let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             paint_icon(ui.painter(), r, IconKind::BookmarkFilled, YEJIAN_SEAL_BG);
         }
-        let w = ui.available_width() - if edit.is_some() { 58.0 } else { 29.0 };
+        let w = ui.available_width() - if edit.is_some() { 64.0 } else { 32.0 };
         let label = egui::Label::new(RichText::new(title).size(12.0).color(if current {
             palette.accent
         } else {
@@ -778,6 +778,7 @@ fn annotation_header(
         let edit = edit.is_some_and(|(active, tip)| {
             glass_ui::icon_button(ui, IconKind::Pen, tip, active, palette, 26.0).clicked()
         });
+        ui.add_space(4.0);
         let delete =
             glass_ui::icon_button(ui, IconKind::Trash, delete_tip, false, palette, 26.0).clicked();
         AnnotationAction { jump, edit, delete }

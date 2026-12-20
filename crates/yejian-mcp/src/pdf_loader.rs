@@ -324,11 +324,10 @@ pub async fn load_pdf_source(
                 )));
             }
             if meta.len() as usize > max_pdf_bytes {
-                return Err(YejianError::InvalidPdf(format!(
-                    "PDF exceeds maximum allowed size ({} > {} bytes)",
-                    meta.len(),
-                    max_pdf_bytes
-                )));
+                return Err(YejianError::FileTooLarge {
+                    actual_bytes: meta.len(),
+                    max_bytes: max_pdf_bytes as u64,
+                });
             }
             let source_key = SourceCacheKey::LocalFile {
                 canonical_path: safe_path.clone(),
@@ -346,7 +345,6 @@ pub async fn load_pdf_source(
         {
             return Ok(cached);
         }
-
         let engine = Arc::clone(engine);
         let loaded = tokio::task::spawn_blocking(move || -> std::result::Result<_, YejianError> {
             let bytes = fs::read(&safe_path)?;
@@ -430,11 +428,10 @@ pub async fn load_pdf_source(
                 .decode(cleaned.as_bytes())
                 .map_err(|e| YejianError::InvalidPdf(format!("Invalid base64 PDF payload: {e}")))?;
             if bytes.len() > max_pdf_bytes {
-                return Err(YejianError::InvalidPdf(format!(
-                    "Base64 PDF exceeds maximum allowed size ({} > {} bytes)",
-                    bytes.len(),
-                    max_pdf_bytes
-                )));
+                return Err(YejianError::FileTooLarge {
+                    actual_bytes: bytes.len() as u64,
+                    max_bytes: max_pdf_bytes as u64,
+                });
             }
             validate_pdf_magic_header(&bytes)?;
             let safe_name = file_name_arg
@@ -652,9 +649,10 @@ where
         if let Some(len) = resp.content_length()
             && len as usize > max_pdf_bytes
         {
-            return Err(YejianError::InvalidPdf(format!(
-                "Remote PDF exceeds maximum allowed size ({len} > {max_pdf_bytes} bytes)"
-            )));
+            return Err(YejianError::FileTooLarge {
+                actual_bytes: len,
+                max_bytes: max_pdf_bytes as u64,
+            });
         }
 
         let mut buf = Vec::new();
@@ -665,9 +663,10 @@ where
                 reason: format!("Failed while streaming remote PDF: {e}"),
             })?;
             if buf.len().saturating_add(chunk.len()) > max_pdf_bytes {
-                return Err(YejianError::InvalidPdf(format!(
-                    "Remote PDF stream exceeded maximum allowed size ({max_pdf_bytes} bytes)"
-                )));
+                return Err(YejianError::FileTooLarge {
+                    actual_bytes: buf.len().saturating_add(chunk.len()) as u64,
+                    max_bytes: max_pdf_bytes as u64,
+                });
             }
             buf.extend_from_slice(&chunk);
         }

@@ -838,15 +838,30 @@ async fn live_http_streamable_sse_and_auth_test() {
             .body(serde_json::to_vec(body).unwrap())
     }
 
-    // 1. Unauthenticated /health & /.well-known/mcp.json
+    // 1. Unauthenticated /health, /reader & /.well-known/mcp.json
     let health = client.get(format!("{base}/health")).send().await.unwrap();
     assert_eq!(health.status(), 200);
     let health_json = read_json(health).await;
     assert_eq!(health_json["status"], json!("ok"));
+    assert_eq!(health_json["endpoints"]["reader"], json!("/reader"));
     assert_eq!(health_json["counts"]["tools"], json!(23));
     assert_eq!(health_json["counts"]["resources"], json!(9));
     assert_eq!(health_json["authRequired"], json!(true));
     assert_eq!(health_json["transports"], json!(["streamable-http", "sse"]));
+
+    // Unauthenticated GET /reader must return 200 text/html even when api_key is enabled
+    let reader_resp = client.get(format!("{base}/reader")).send().await.unwrap();
+    assert_eq!(reader_resp.status(), 200);
+    assert_eq!(
+        reader_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let reader_html = reader_resp.text().await.unwrap();
+    assert!(reader_html.contains("<!DOCTYPE html>"));
+    assert!(reader_html.contains("openPopover"));
 
     let disc = client
         .get(format!("{base}/.well-known/mcp.json"))
@@ -886,6 +901,19 @@ async fn live_http_streamable_sse_and_auth_test() {
         .await
         .unwrap();
     assert_eq!(origin_denied.status(), 403);
+
+    // Origin: null (e.g. file://) must remain rejected by default
+    let null_origin_denied = post_json(
+        &client,
+        format!("{base}/mcp"),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+    )
+    .header("Origin", "null")
+    .header("X-API-Key", "super-secret-yejian-key")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(null_origin_denied.status(), 403);
 
     let unsupported_version = post_json(
         &client,
@@ -1104,6 +1132,41 @@ async fn live_http_streamable_sse_and_auth_test() {
     );
 
     drop(stream);
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_reader_route_respects_app_html_override() {
+    let tmp = TempDir::new().unwrap();
+    let custom_html_path = tmp.path().join("custom-reader.html");
+    let custom_html = "<!DOCTYPE html><html><body>custom-yejian-reader-override</body></html>";
+    fs::write(&custom_html_path, custom_html).unwrap();
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("data"));
+    cfg.port = 0;
+    cfg.app_html_path = Some(custom_html_path);
+
+    let mcp = Arc::new(McpServer::new(cfg));
+    let running = start_http_server(mcp).await.expect("start axum server");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("http client");
+
+    let resp = client
+        .get(format!("{}/reader", running.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(resp.text().await.unwrap(), custom_html);
+
     running.shutdown().await;
 }
 
@@ -2768,5 +2831,94 @@ async fn remote_pdf_fetches_reuse_pooled_http_connection() {
         accepted_conns.load(Ordering::SeqCst),
         1,
         "Expected sequential remote PDF fetches to reuse 1 pooled TCP connection"
+    );
+}
+
+
+#[tokio::test]
+async fn language_preference_and_structured_error_codes_test() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    cfg.max_pdf_bytes = 64; // tiny limit to trigger FILE_TOO_LARGE
+    let server = McpServer::new(cfg);
+
+    // 1. Save language preference via yejian_app_save_state and restore via yejian_app_bootstrap
+    let saved = call_tool_ok(
+        &server,
+        "yejian_app_save_state",
+        json!({ "language": "en", "zoom": 125 }),
+    )
+    .await;
+    assert_eq!(saved["structuredContent"]["preferences"]["language"], json!("en"));
+
+    let boot = call_tool_ok(&server, "yejian_app_bootstrap", json!({})).await;
+    assert_eq!(boot["structuredContent"]["preferences"]["language"], json!("en"));
+    assert_eq!(boot["structuredContent"]["preferences"]["zoom"], json!(125));
+
+    // 2. FILE_TOO_LARGE structured error code on oversized base64 PDF
+    let b64_large = base64::engine::general_purpose::STANDARD.encode(EMBEDDED_SAMPLE_PDF);
+    let large_resp = rpc_call(
+        &server,
+        2,
+        "tools/call",
+        json!({
+            "name": "yejian_app_open_pdf",
+            "arguments": { "pdf_base64": b64_large, "file_name": "big.pdf" }
+        }),
+    )
+    .await;
+    assert_eq!(large_resp["result"]["isError"], json!(true));
+    assert!(
+        large_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Error: ")
+    );
+    assert_eq!(
+        large_resp["result"]["structuredContent"]["errorCode"],
+        json!("FILE_TOO_LARGE")
+    );
+    assert_eq!(
+        large_resp["result"]["structuredContent"]["params"]["maxBytes"],
+        json!(64)
+    );
+
+    // 3. PATH_DENIED structured error code when path is outside allowed_dirs
+    let denied_resp = rpc_call(
+        &server,
+        3,
+        "tools/call",
+        json!({
+            "name": "yejian_app_open_pdf",
+            "arguments": { "file_path": "/etc/hosts" }
+        }),
+    )
+    .await;
+    assert_eq!(denied_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        denied_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+
+    // 4. PAGE_OUT_OF_RANGE structured error code on embedded sample PDF
+    let range_resp = rpc_call(
+        &server,
+        4,
+        "tools/call",
+        json!({
+            "name": "yejian_app_render_page",
+            "arguments": { "use_sample": true, "page": 999 }
+        }),
+    )
+    .await;
+    assert_eq!(range_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        range_resp["result"]["structuredContent"]["errorCode"],
+        json!("PAGE_OUT_OF_RANGE")
+    );
+    assert_eq!(
+        range_resp["result"]["structuredContent"]["params"]["page"],
+        json!(999)
     );
 }

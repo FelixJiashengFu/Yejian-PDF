@@ -107,6 +107,11 @@ pub fn now_iso8601() -> String {
     Timestamp::now().to_string()
 }
 
+/// Generate a fresh unique annotation ID (UUID v4).
+pub fn new_annotation_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
 /// Platform default Yejian data directory matching v1.1.0 paths:
 /// - macOS: `~/Library/Application Support/Yejian-PDF-MCP`
 /// - Windows: `%LOCALAPPDATA%\Yejian-PDF-MCP`
@@ -173,6 +178,8 @@ pub struct DocumentMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_images: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_diagram_adaptive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gamma: Option<f32>,
@@ -197,6 +204,7 @@ pub struct DocumentMemoryPatch {
     pub file_path: Option<String>,
     pub rotation: Option<PageRotation>,
     pub preserve_images: Option<bool>,
+    pub smart_diagram_adaptive: Option<bool>,
     pub contrast: Option<f32>,
     pub gamma: Option<f32>,
     pub sharpen: Option<f32>,
@@ -226,6 +234,8 @@ pub struct GlobalPreferences {
     // Clean v2.0 optional extensions
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_diagram_adaptive: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contrast: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +296,7 @@ impl Default for GlobalPreferences {
             custom_ink_color: None,
             updated_at: epoch_iso8601(),
             preserve_images: None,
+            smart_diagram_adaptive: None,
             contrast: None,
             gamma: None,
             sharpen: None,
@@ -314,6 +325,7 @@ pub struct GlobalPreferencesPatch {
     pub custom_paper_color: Option<String>,
     pub custom_ink_color: Option<String>,
     pub preserve_images: Option<bool>,
+    pub smart_diagram_adaptive: Option<bool>,
     pub contrast: Option<f32>,
     pub gamma: Option<f32>,
     pub sharpen: Option<f32>,
@@ -456,6 +468,9 @@ impl ReadingMemoryStore {
                 preserve_images: patch
                     .preserve_images
                     .or_else(|| existing.as_ref().and_then(|e| e.preserve_images)),
+                smart_diagram_adaptive: patch
+                    .smart_diagram_adaptive
+                    .or_else(|| existing.as_ref().and_then(|e| e.smart_diagram_adaptive)),
                 contrast: patch
                     .contrast
                     .map(|v| v.clamp(0.7, 1.5))
@@ -522,6 +537,9 @@ impl ReadingMemoryStore {
             }
             if let Some(v) = patch.preserve_images {
                 p.preserve_images = Some(v);
+            }
+            if let Some(v) = patch.smart_diagram_adaptive {
+                p.smart_diagram_adaptive = Some(v);
             }
             if let Some(v) = patch.contrast {
                 p.contrast = Some(v.clamp(0.7, 1.5));
@@ -879,8 +897,83 @@ impl AnnotationStore {
                     doc_key: doc_key.to_string(),
                     ..Default::default()
                 });
-            doc_ann.ink.push(stroke.clone());
+            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+                doc_ann.ink.push(stroke.clone());
+            }
             stroke
+        })
+    }
+
+    /// Save multiple handwriting strokes in a single atomic write, deduplicating by ID.
+    pub fn add_ink_batch(&self, doc_key: &str, strokes: &[InkStroke]) -> Result<usize> {
+        if strokes.is_empty() {
+            return Ok(0);
+        }
+        self.store.update_if(|state| {
+            let doc_ann = state
+                .documents
+                .entry(doc_key.to_string())
+                .or_insert_with(|| DocumentAnnotations {
+                    doc_key: doc_key.to_string(),
+                    ..Default::default()
+                });
+            let mut added = 0usize;
+            for stroke in strokes {
+                if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+                    doc_ann.ink.push(stroke.clone());
+                    added += 1;
+                }
+            }
+            (added > 0, added)
+        })
+    }
+
+    /// Persist or restore an existing bookmark entry (preserving its ID and timestamp).
+    pub fn restore_bookmark(&self, doc_key: &str, entry: BookmarkEntry) -> Result<()> {
+        self.store.update(|state| {
+            let doc_ann = state
+                .documents
+                .entry(doc_key.to_string())
+                .or_insert_with(|| DocumentAnnotations {
+                    doc_key: doc_key.to_string(),
+                    ..Default::default()
+                });
+            if !doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
+                doc_ann.bookmarks.push(entry);
+                doc_ann.bookmarks.sort_by_key(|b| b.page);
+            }
+        })
+    }
+
+    /// Persist or restore an existing highlight entry (preserving its ID, quote, color, and note).
+    pub fn restore_highlight(&self, doc_key: &str, entry: HighlightEntry) -> Result<()> {
+        self.store.update(|state| {
+            let doc_ann = state
+                .documents
+                .entry(doc_key.to_string())
+                .or_insert_with(|| DocumentAnnotations {
+                    doc_key: doc_key.to_string(),
+                    ..Default::default()
+                });
+            if !doc_ann.highlights.iter().any(|h| h.id == entry.id) {
+                doc_ann.highlights.push(entry);
+            }
+        })
+    }
+
+    /// Persist or restore an existing page note entry (preserving its ID, content, and anchor).
+    pub fn restore_note(&self, doc_key: &str, entry: PageNoteEntry) -> Result<()> {
+        self.store.update(|state| {
+            let doc_ann = state
+                .documents
+                .entry(doc_key.to_string())
+                .or_insert_with(|| DocumentAnnotations {
+                    doc_key: doc_key.to_string(),
+                    ..Default::default()
+                });
+            if !doc_ann.notes.iter().any(|n| n.id == entry.id) {
+                doc_ann.notes.push(entry);
+            }
         })
     }
 
@@ -1310,5 +1403,198 @@ impl ReadingStatsStore {
             recent_books,
             recent_sessions,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v110_reading_memory_deserializes_without_smart_diagram_adaptive() {
+        let v110_json = r#"{
+            "version": 1,
+            "preferences": {
+                "background": "rice_paper",
+                "paperInk": "original",
+                "zoom": 100,
+                "dimPercent": 0.0,
+                "blurPx": 0.0,
+                "updatedAt": "2025-01-01T00:00:00.000Z"
+            },
+            "documents": {
+                "paper.pdf::1234": {
+                    "docKey": "paper.pdf::1234",
+                    "fileName": "paper.pdf",
+                    "fileSizeBytes": 1234,
+                    "lastPage": 3,
+                    "background": "midnight_ink",
+                    "paperInk": "obsidian",
+                    "updatedAt": "2025-01-01T00:00:00.000Z"
+                }
+            }
+        }"#;
+
+        let state: ReadingMemoryState =
+            serde_json::from_str(v110_json).expect("v1.1.0 json parses");
+        assert_eq!(state.preferences.smart_diagram_adaptive, None);
+        let doc = state.documents.get("paper.pdf::1234").expect("doc present");
+        assert_eq!(doc.smart_diagram_adaptive, None);
+
+        // Serializing with None must omit smartDiagramAdaptive for backward compatibility.
+        let serialized = serde_json::to_string(&state).expect("serializes");
+        assert!(!serialized.contains("smartDiagramAdaptive"));
+    }
+
+    #[test]
+    fn smart_diagram_adaptive_round_trips_for_preferences_and_documents() {
+        let dir = std::env::temp_dir().join(format!("yejian-storage-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let store = ReadingMemoryStore::new(&dir);
+
+        let saved_prefs = store
+            .save_preferences(GlobalPreferencesPatch {
+                smart_diagram_adaptive: Some(true),
+                ui_tone: Some(UiTone::Dark),
+                ..Default::default()
+            })
+            .expect("save prefs");
+        assert_eq!(saved_prefs.smart_diagram_adaptive, Some(true));
+        assert_eq!(saved_prefs.ui_tone, Some(UiTone::Dark));
+
+        let loaded_prefs = store.get_preferences();
+        assert_eq!(loaded_prefs.smart_diagram_adaptive, Some(true));
+        assert_eq!(loaded_prefs.ui_tone, Some(UiTone::Dark));
+
+        let saved_doc = store
+            .save_document(
+                "thesis.pdf::4096",
+                DocumentMemoryPatch {
+                    file_name: Some("thesis.pdf".to_string()),
+                    file_size_bytes: Some(4096),
+                    last_page: Some(5),
+                    smart_diagram_adaptive: Some(true),
+                    ..Default::default()
+                },
+            )
+            .expect("save doc");
+        assert_eq!(saved_doc.smart_diagram_adaptive, Some(true));
+
+        let loaded_doc = store.get_document("thesis.pdf::4096").expect("loaded doc");
+        assert_eq!(loaded_doc.smart_diagram_adaptive, Some(true));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_ink_and_annotation_restore_preserve_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "notes.pdf::1024";
+
+        let s1 = InkStroke::new(4, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+        let s2 = InkStroke::new(4, InkTool::Pen, "#C8463A", 0.0026, vec![[0.3, 0.4, 0.5]]);
+        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 2);
+        // Deduplicates on repeat batch restore.
+        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 0);
+        assert_eq!(store.get_document_annotations(doc).ink.len(), 2);
+
+        // Remove and restore bookmark, highlight, and page note with original metadata.
+        let bm = store.add_bookmark(doc, 4, "Stationary States").unwrap();
+        assert!(store.remove_bookmark(doc, &bm.id).unwrap());
+        assert!(store.get_document_annotations(doc).bookmarks.is_empty());
+        store.restore_bookmark(doc, bm.clone()).unwrap();
+        assert_eq!(store.get_document_annotations(doc).bookmarks, vec![bm]);
+
+        let hl = store
+            .add_highlight(
+                doc,
+                4,
+                HighlightColor::Yellow,
+                "discrete spectrum",
+                Some("key theorem".into()),
+                vec![NormRect {
+                    x: 0.1,
+                    y: 0.2,
+                    width: 0.4,
+                    height: 0.05,
+                }],
+            )
+            .unwrap();
+        assert!(store.remove_highlight(doc, &hl.id).unwrap());
+        store.restore_highlight(doc, hl.clone()).unwrap();
+        assert_eq!(store.get_document_annotations(doc).highlights, vec![hl]);
+
+        let note = store.add_note(doc, 4, "Verify Hermiticity proof", None).unwrap();
+        assert!(store.remove_note(doc, &note.id).unwrap());
+        store.restore_note(doc, note.clone()).unwrap();
+        assert_eq!(store.get_document_annotations(doc).notes, vec![note]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_directory_surfaces_error_on_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "readonly.pdf::512";
+        let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+        store.add_ink(doc, s1).unwrap();
+
+        // Make directory read-only so atomic write / lock fails.
+        let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+        perms.set_mode(0o555);
+        fs::set_permissions(dir.path(), perms).unwrap();
+
+        let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.5, 0.6, 0.5]]);
+        let write_result = store.add_ink(doc, s2);
+
+        // Restore permissions so tempdir cleans up cleanly.
+        let mut restore = fs::metadata(dir.path()).unwrap().permissions();
+        restore.set_mode(0o755);
+        fs::set_permissions(dir.path(), restore).unwrap();
+
+        assert!(write_result.is_err(), "writing to a read-only store must return Err");
+    }
+
+    #[test]
+    fn language_preference_persists_across_store_reloads() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "yejian_lang_pref_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+
+        let store = ReadingMemoryStore::new(&dir);
+        assert_eq!(store.get_preferences().language, None);
+
+        let saved = store
+            .save_preferences(GlobalPreferencesPatch {
+                language: Some("en".to_string()),
+                ..Default::default()
+            })
+            .expect("save language preference");
+        assert_eq!(saved.language.as_deref(), Some("en"));
+
+        // Reload from disk via a fresh store handle
+        let reloaded = ReadingMemoryStore::new(&dir).get_preferences();
+        assert_eq!(reloaded.language.as_deref(), Some("en"));
+
+        // Update to zh-CN and verify other fields stay intact
+        let updated = store
+            .save_preferences(GlobalPreferencesPatch {
+                language: Some("zh-CN".to_string()),
+                ..Default::default()
+            })
+            .expect("update language preference");
+        assert_eq!(updated.language.as_deref(), Some("zh-CN"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
