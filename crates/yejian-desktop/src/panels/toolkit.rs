@@ -20,6 +20,7 @@ use crate::style::YejianPalette;
 use crate::worker::{ToolkitOutcome, ToolkitRequest};
 
 #[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ToolkitUiAction {
     Close,
     Submit(ToolkitRequest),

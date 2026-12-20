@@ -83,6 +83,7 @@ impl ActiveFlight {
         (self.planned_secs - self.accumulated_secs).max(0.0).ceil() as u64
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_airport(&self) -> &'static Airport {
         find_airport(&self.from_iata).unwrap_or_else(default_departure_airport)
     }
@@ -109,6 +110,64 @@ pub enum FlightUiAction {
     Toast(String),
 }
 
+/// Viewport corner where the floating Focus Flight mini HUD docks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudDockCorner {
+    BottomLeft,
+    TopLeft,
+    TopRight,
+    BottomRight,
+}
+
+impl HudDockCorner {
+    /// Minimum top clearance so the HUD never overlaps the 58 px floating top bar.
+    pub const TOP_CLEARANCE: f32 = 68.0;
+    /// Horizontal margin from the viewport edges.
+    pub const EDGE_INSET: f32 = 16.0;
+    /// Bottom clearance on narrow viewports so the navigation pill stays reachable.
+    pub const NARROW_BOTTOM_CLEARANCE: f32 = 86.0;
+    /// Bottom clearance on wide viewports.
+    pub const WIDE_BOTTOM_CLEARANCE: f32 = 20.0;
+
+    pub fn default_for(with_timer: bool) -> Self {
+        if with_timer {
+            Self::BottomRight
+        } else {
+            Self::BottomLeft
+        }
+    }
+
+    /// Cycle clockwise around the four viewport corners.
+    pub fn next_cw(self) -> Self {
+        match self {
+            Self::BottomLeft => Self::TopLeft,
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::BottomRight,
+            Self::BottomRight => Self::BottomLeft,
+        }
+    }
+
+    /// Compute the `egui::Area` pivot and anchor position for this corner inside `viewport_rect`.
+    pub fn anchor(self, viewport_rect: Rect) -> (Align2, Pos2) {
+        let bottom_pad = if viewport_rect.width() < 1110.0 {
+            Self::NARROW_BOTTOM_CLEARANCE
+        } else {
+            Self::WIDE_BOTTOM_CLEARANCE
+        };
+        let left_x = (viewport_rect.left() + Self::EDGE_INSET).min(viewport_rect.right());
+        let right_x = (viewport_rect.right() - Self::EDGE_INSET).max(viewport_rect.left());
+        let top_y = (viewport_rect.top() + Self::TOP_CLEARANCE).min(viewport_rect.bottom());
+        let bottom_y = (viewport_rect.bottom() - bottom_pad).max(viewport_rect.top());
+
+        match self {
+            Self::BottomLeft => (Align2::LEFT_BOTTOM, pos2(left_x, bottom_y)),
+            Self::TopLeft => (Align2::LEFT_TOP, pos2(left_x, top_y)),
+            Self::TopRight => (Align2::RIGHT_TOP, pos2(right_x, top_y)),
+            Self::BottomRight => (Align2::RIGHT_BOTTOM, pos2(right_x, bottom_y)),
+        }
+    }
+}
+
 /// Complete cross-platform Focus Flight controller owned by the application.
 #[derive(Debug, Clone)]
 pub struct FocusFlightController {
@@ -128,6 +187,8 @@ pub struct FocusFlightController {
     pub seats_open: bool,
     pub window_view: bool,
     mini_collapsed: bool,
+    mini_dock: Option<HudDockCorner>,
+    mini_snap_pending: bool,
     preview: Option<crate::sound::Cue>,
     audio_unavailable: bool,
 }
@@ -180,9 +241,23 @@ impl FocusFlightController {
             seats_open: false,
             window_view: false,
             mini_collapsed: false,
+            mini_dock: None,
+            mini_snap_pending: false,
             preview: None,
             audio_unavailable: false,
         }
+    }
+
+    pub fn mini_dock_corner(&self, with_timer: bool) -> HudDockCorner {
+        self.mini_dock
+            .unwrap_or_else(|| HudDockCorner::default_for(with_timer))
+    }
+
+    pub fn cycle_mini_dock(&mut self, with_timer: bool) -> HudDockCorner {
+        let next = self.mini_dock_corner(with_timer).next_cw();
+        self.mini_dock = Some(next);
+        self.mini_snap_pending = true;
+        next
     }
 
     pub fn open_boarding(&mut self) {
@@ -198,6 +273,7 @@ impl FocusFlightController {
         self.active.as_ref().is_some_and(|f| !f.paused)
     }
 
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_airport(&self) -> &'static Airport {
         find_airport(&self.from_iata).unwrap_or_else(default_departure_airport)
     }
@@ -602,34 +678,28 @@ pub fn show_flight_mini_hud(
     let dest_code = if flight.mystery { "???" } else { to.iata };
 
     let mut reopen = false;
-    // Use the opposite corner from the Pomodoro card. Separate area ids preserve a
-    // dragged position in both layouts. Keep the navigation pill reachable at small widths.
-    let pad = if viewport_rect.width() < 1110.0 {
-        86.0
-    } else {
-        20.0
-    };
-    let pivot = if with_timer {
-        Align2::RIGHT_BOTTOM
-    } else {
-        Align2::LEFT_BOTTOM
-    };
-    let x = if with_timer {
-        viewport_rect.right() - 16.0
-    } else {
-        viewport_rect.left() + 16.0
-    };
-    egui::Area::new(egui::Id::unique((
+    let mut cycle_corner = false;
+    // Use the opposite corner from the Pomodoro card by default, or the user's chosen
+    // dock corner. Separate area ids preserve a dragged position in both layouts.
+    let dock_corner = ctrl
+        .mini_dock
+        .unwrap_or_else(|| HudDockCorner::default_for(with_timer));
+    let (pivot, anchor_pos) = dock_corner.anchor(viewport_rect);
+    let mut area = egui::Area::new(egui::Id::unique((
         "yejian_focus_flight_mini_hud",
         with_timer,
     )))
     .pivot(pivot)
-    .default_pos(pos2(x, viewport_rect.bottom() - pad))
+    .default_pos(anchor_pos)
     .default_size(vec2(272.0, 130.0))
     .movable(true)
     .constrain_to(screen)
-    .order(egui::Order::Foreground)
-    .show(ctx, |ui| {
+    .order(egui::Order::Foreground);
+    if ctrl.mini_snap_pending {
+        area = area.current_pos(anchor_pos);
+        ctrl.mini_snap_pending = false;
+    }
+    area.show(ctx, |ui| {
         ui.style_mut().interaction.selectable_labels = false;
         if ctrl.mini_collapsed {
             floating_glass(ui, palette, 20.0, Margin::symmetric(10, 5), |ui| {
@@ -657,6 +727,18 @@ pub fn show_flight_mini_hud(
                         .clicked()
                     {
                         reopen = true;
+                    }
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::DockCorner,
+                        tr("切换停靠角落", "Move to next corner"),
+                        false,
+                        palette,
+                        27.0,
+                    )
+                    .clicked()
+                    {
+                        cycle_corner = true;
                     }
                 });
             });
@@ -707,6 +789,18 @@ pub fn show_flight_mini_hud(
                     .clicked()
                     {
                         ctrl.mini_collapsed = true;
+                    }
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::DockCorner,
+                        tr("切换停靠角落", "Move to next corner"),
+                        false,
+                        palette,
+                        24.0,
+                    )
+                    .clicked()
+                    {
+                        cycle_corner = true;
                     }
                     if glass_ui::chip(ui, None, tr("航图", "Map"), false, palette, 23.0).clicked()
                     {
@@ -773,6 +867,11 @@ pub fn show_flight_mini_hud(
             );
         });
     });
+
+    if cycle_corner {
+        ctrl.cycle_mini_dock(with_timer);
+        ctx.request_repaint();
+    }
 
     if reopen {
         ctrl.window_view = false;
@@ -2593,5 +2692,149 @@ mod tests {
         assert!(!rec.completed);
         assert_eq!(ctrl.log.summary().completed_flights, 0);
         assert_eq!(ctrl.log.summary().diverted_flights, 1);
+    }
+
+    #[test]
+    fn hud_dock_corner_defaults_and_clockwise_wraparound() {
+        let mut ctrl = FocusFlightController::default();
+        assert_eq!(ctrl.mini_dock, None);
+        assert!(!ctrl.mini_snap_pending);
+        assert_eq!(ctrl.mini_dock_corner(false), HudDockCorner::BottomLeft);
+        assert_eq!(ctrl.mini_dock_corner(true), HudDockCorner::BottomRight);
+
+        // Full 4-corner clockwise cycle starting from BottomLeft (with_timer = false).
+        assert_eq!(ctrl.cycle_mini_dock(false), HudDockCorner::TopLeft);
+        assert!(ctrl.mini_snap_pending);
+        ctrl.mini_snap_pending = false;
+
+        assert_eq!(ctrl.cycle_mini_dock(false), HudDockCorner::TopRight);
+        assert!(ctrl.mini_snap_pending);
+        ctrl.mini_snap_pending = false;
+
+        assert_eq!(ctrl.cycle_mini_dock(false), HudDockCorner::BottomRight);
+        assert!(ctrl.mini_snap_pending);
+        ctrl.mini_snap_pending = false;
+
+        assert_eq!(ctrl.cycle_mini_dock(false), HudDockCorner::BottomLeft);
+        assert!(ctrl.mini_snap_pending);
+
+        // Full 4-corner clockwise cycle starting from BottomRight (with_timer = true).
+        let mut with_timer_ctrl = FocusFlightController::default();
+        assert_eq!(
+            with_timer_ctrl.cycle_mini_dock(true),
+            HudDockCorner::BottomLeft
+        );
+        assert!(with_timer_ctrl.mini_snap_pending);
+        assert_eq!(with_timer_ctrl.cycle_mini_dock(true), HudDockCorner::TopLeft);
+        assert_eq!(
+            with_timer_ctrl.cycle_mini_dock(true),
+            HudDockCorner::TopRight
+        );
+        assert_eq!(
+            with_timer_ctrl.cycle_mini_dock(true),
+            HudDockCorner::BottomRight
+        );
+    }
+
+    #[test]
+    fn hud_dock_corner_anchor_clearance_wide_and_narrow() {
+        let wide = Rect::from_min_max(pos2(10.0, 20.0), pos2(1310.0, 820.0)); // 1300 x 800
+        let narrow = Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 700.0)); // 900 x 700
+
+        // Wide viewport: 20 px bottom clearance, 68 px top clearance, 16 px horizontal inset.
+        assert_eq!(
+            HudDockCorner::BottomLeft.anchor(wide),
+            (Align2::LEFT_BOTTOM, pos2(26.0, 800.0))
+        );
+        assert_eq!(
+            HudDockCorner::BottomRight.anchor(wide),
+            (Align2::RIGHT_BOTTOM, pos2(1294.0, 800.0))
+        );
+        assert_eq!(
+            HudDockCorner::TopLeft.anchor(wide),
+            (Align2::LEFT_TOP, pos2(26.0, 88.0))
+        );
+        assert_eq!(
+            HudDockCorner::TopRight.anchor(wide),
+            (Align2::RIGHT_TOP, pos2(1294.0, 88.0))
+        );
+
+        // Narrow viewport (< 1110 px): 86 px bottom clearance, >= 68 px top clearance.
+        let (bl_pivot, bl_pos) = HudDockCorner::BottomLeft.anchor(narrow);
+        assert_eq!(bl_pivot, Align2::LEFT_BOTTOM);
+        assert_eq!(bl_pos, pos2(16.0, 700.0 - 86.0));
+
+        let (br_pivot, br_pos) = HudDockCorner::BottomRight.anchor(narrow);
+        assert_eq!(br_pivot, Align2::RIGHT_BOTTOM);
+        assert_eq!(br_pos, pos2(900.0 - 16.0, 700.0 - 86.0));
+
+        for corner in [HudDockCorner::TopLeft, HudDockCorner::TopRight] {
+            let (_, pos) = corner.anchor(narrow);
+            assert!(
+                pos.y - narrow.top() >= 68.0,
+                "top corner {corner:?} must clear the 58 px floating top bar"
+            );
+            assert!(narrow.contains(pos));
+        }
+    }
+
+    #[test]
+    fn show_flight_mini_hud_snaps_and_clears_pending_flag() {
+        let ctx = egui::Context::default();
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0));
+        let palette = crate::style::YejianPalette::for_polarity(false);
+
+        let mut ctrl = FocusFlightController {
+            auto_hide_on_takeoff: true,
+            ..Default::default()
+        };
+        assert!(ctrl.start_flight(&FlightDocContext::default()));
+        assert!(!ctrl.open);
+
+        let area_id = egui::Id::unique(("yejian_focus_flight_mini_hud", false));
+        let run_frame = |ctrl: &mut FocusFlightController| {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show_flight_mini_hud(ui.ctx(), ctrl, viewport, false, &palette);
+            });
+            output.textures_delta.clear();
+            egui::AreaState::load(&ctx, area_id).map(|s| s.rect())
+        };
+
+        // Initial frame docks at BottomLeft.
+        let r0 = run_frame(&mut ctrl).expect("HUD area should render");
+        assert!(r0.left() < viewport.center().x);
+        assert!(r0.bottom() > viewport.center().y);
+
+        // Cycle to TopLeft and render: snap flag activates and is cleared after the snap frame.
+        ctrl.cycle_mini_dock(false);
+        assert!(ctrl.mini_snap_pending);
+        let r1 = run_frame(&mut ctrl).expect("HUD area should render at TopLeft");
+        assert!(!ctrl.mini_snap_pending);
+        assert!(r1.left() < viewport.center().x);
+        assert!(r1.top() >= 68.0 - 1.0 && r1.top() < viewport.center().y);
+
+        // Cycle to TopRight.
+        ctrl.cycle_mini_dock(false);
+        let r2 = run_frame(&mut ctrl).expect("HUD area should render at TopRight");
+        assert!(!ctrl.mini_snap_pending);
+        assert!(r2.right() > viewport.center().x);
+        assert!(r2.top() >= 68.0 - 1.0 && r2.top() < viewport.center().y);
+
+        // Cycle to BottomRight and verify collapsed pill stays snapped on subsequent frames.
+        ctrl.mini_collapsed = true;
+        ctrl.cycle_mini_dock(false);
+        let r3 = run_frame(&mut ctrl).expect("Collapsed HUD pill should render at BottomRight");
+        assert!(!ctrl.mini_snap_pending);
+        assert!(r3.right() > viewport.center().x);
+        assert!(r3.bottom() > viewport.center().y);
+
+        let r4 = run_frame(&mut ctrl).expect("Subsequent frame should preserve docked position");
+        assert!(!ctrl.mini_snap_pending);
+        assert!(r4.right() > viewport.center().x);
+        assert!(r4.bottom() > viewport.center().y);
     }
 }

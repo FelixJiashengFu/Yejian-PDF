@@ -231,8 +231,9 @@ pub fn is_private_ipv4(ip: Ipv4Addr) -> bool {
         || in_range([224, 0, 0, 0], [255, 255, 255, 255]) // multicast / reserved
 }
 
-/// Returns `true` if `ip` is private, loopback, unspecified, link-local, ULA, multicast, or
-/// IPv4-mapped private/reserved.
+/// Returns `true` if `ip` is private, loopback, unspecified, link-local, site-local, ULA,
+/// multicast, NAT64, 6to4, Teredo, documentation, benchmarking, discard-only, or
+/// IPv4-mapped/IPv4-compatible private/reserved.
 pub fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
         return true;
@@ -244,7 +245,8 @@ pub fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4() {
         return is_private_ipv4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let segs = ip.segments();
+    let seg0 = segs[0];
     // Unique local fc00::/7
     if (seg0 & 0xfe00) == 0xfc00 {
         return true;
@@ -253,8 +255,46 @@ pub fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if (seg0 & 0xffc0) == 0xfe80 {
         return true;
     }
+    // Site-local (deprecated) fec0::/10
+    if (seg0 & 0xffc0) == 0xfec0 {
+        return true;
+    }
     // Multicast ff00::/8
     if (seg0 & 0xff00) == 0xff00 {
+        return true;
+    }
+    // NAT64 well-known prefix 64:ff9b::/96
+    if segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0
+    {
+        return true;
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001 {
+        return true;
+    }
+    // 6to4 2002::/16
+    if seg0 == 0x2002 {
+        return true;
+    }
+    // Teredo 2001:0000::/32
+    if seg0 == 0x2001 && segs[1] == 0x0000 {
+        return true;
+    }
+    // Documentation 2001:db8::/32
+    if seg0 == 0x2001 && segs[1] == 0x0db8 {
+        return true;
+    }
+    // Benchmarking 2001:0002::/48
+    if seg0 == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000 {
+        return true;
+    }
+    // Discard-only 100::/64
+    if seg0 == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
         return true;
     }
     false
@@ -459,11 +499,11 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     // Fold any trailing bytes of the longer slice to keep work proportional to max len
     if a.len() > cmp_len {
         for &byte in &a[cmp_len..] {
-            diff |= byte ^ byte;
+            diff |= std::hint::black_box(byte) ^ byte;
         }
     } else if b.len() > cmp_len {
         for &byte in &b[cmp_len..] {
-            diff |= byte ^ byte;
+            diff |= std::hint::black_box(byte) ^ byte;
         }
     }
     std::hint::black_box(diff) == 0 && len_eq
@@ -501,4 +541,127 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> Result<()> {
         return Err(err.into());
     }
     Ok(())
+}
+
+/// Validate and normalize an external PDF `/URI` link target against a strict scheme allowlist.
+///
+/// Only `http`, `https`, and `mailto` schemes are permitted. Any input containing ASCII/Unicode
+/// control characters (including NUL, CR, LF, TAB) or failing `url::Url::parse` is rejected.
+pub fn sanitize_pdf_link_uri(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let parsed = Url::parse(trimmed).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => Some(parsed.into()),
+        "mailto" => {
+            if parsed.path().trim().is_empty() && parsed.query().is_none() {
+                return None;
+            }
+            Some(parsed.into())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_pdf_link_uri;
+
+    #[test]
+    fn sanitize_pdf_link_uri_allows_http_https_and_mailto() {
+        assert_eq!(
+            sanitize_pdf_link_uri("http://example.com/docs?q=1#top").as_deref(),
+            Some("http://example.com/docs?q=1#top")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("https://example.com/path").as_deref(),
+            Some("https://example.com/path")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("  https://example.com/padded  ").as_deref(),
+            Some("https://example.com/padded")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("mailto:reader@example.com").as_deref(),
+            Some("mailto:reader@example.com")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("mailto:reader@example.com?subject=Hello").as_deref(),
+            Some("mailto:reader@example.com?subject=Hello")
+        );
+    }
+
+    #[test]
+    fn sanitize_pdf_link_uri_normalizes_case_insensitive_schemes() {
+        assert_eq!(
+            sanitize_pdf_link_uri("HTTP://Example.COM/page").as_deref(),
+            Some("http://example.com/page")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("HTTPS://Example.COM/page").as_deref(),
+            Some("https://example.com/page")
+        );
+        assert_eq!(
+            sanitize_pdf_link_uri("MAILTO:user@example.com").as_deref(),
+            Some("mailto:user@example.com")
+        );
+    }
+
+    #[test]
+    fn sanitize_pdf_link_uri_rejects_disallowed_schemes() {
+        for blocked in [
+            "file:///etc/passwd",
+            "file://localhost/C:/Windows/System32/calc.exe",
+            "smb://10.0.0.1/share/payload.exe",
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://example.com/file.pdf",
+            "ms-msdt:/id PCWDiagnostic",
+            "vscode://file/etc/passwd",
+            "tel:+1234567890",
+            "custom-app://open?arg=1",
+        ] {
+            assert_eq!(
+                sanitize_pdf_link_uri(blocked),
+                None,
+                "expected URI to be rejected: {blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_pdf_link_uri_rejects_control_chars_and_malformed_inputs() {
+        for invalid in [
+            "",
+            "   ",
+            "mailto:",
+            "mailto:   ",
+            "example.com",
+            "/etc/passwd",
+            "\\\\server\\share\\file.pdf",
+            "C:\\Windows\\System32\\cmd.exe",
+            "https://",
+            "http://[invalid",
+            "https://example.com\0/evil",
+            "https://example.com/\r\nX-Injected: 1",
+            " \n https://example.com ",
+            "\thttps://example.com",
+            "https://example.com/\x1fpath",
+            "https://example.com/\x7fpath",
+        ] {
+            assert_eq!(
+                sanitize_pdf_link_uri(invalid),
+                None,
+                "expected invalid URI to be rejected: {invalid:?}"
+            );
+        }
+    }
 }

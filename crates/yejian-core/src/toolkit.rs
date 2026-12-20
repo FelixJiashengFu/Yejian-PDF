@@ -9,10 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read as _;
+use std::io::{BufWriter, Read as _};
 use std::path::{Path, PathBuf};
 
 use lopdf::{Bookmark, Dictionary, Document, Object, ObjectId};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -117,8 +118,29 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool> {
     ))
 }
 
-/// Parse a 1-based page range specification (e.g. `"1-3,5,8-10"`) against `total_pages`.
+/// Maximum number of comma-separated segments accepted by [`parse_page_ranges`].
+pub const MAX_PAGE_RANGE_SEGMENTS: usize = 1024;
+
+/// Default maximum number of expanded pages returned by [`parse_page_ranges`].
+pub const MAX_EXPANDED_PAGES: usize = 10_000;
+
+/// Maximum number of range parts accepted by [`split_pdf`] in [`SplitMode::Ranges`].
+pub const MAX_SPLIT_RANGES: usize = 256;
+
+/// Parse a 1-based page range specification (e.g. `"1-3,5,8-10"`) against `total_pages`,
+/// enforcing [`MAX_PAGE_RANGE_SEGMENTS`] and [`MAX_EXPANDED_PAGES`].
 pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
+    parse_page_ranges_with_limit(spec, total_pages, MAX_EXPANDED_PAGES)
+}
+
+/// Parse a 1-based page range specification (e.g. `"1-3,5,8-10"`) against `total_pages`,
+/// rejecting inputs with more than [`MAX_PAGE_RANGE_SEGMENTS`] comma-separated segments or
+/// more than `max_pages` total expanded pages.
+pub fn parse_page_ranges_with_limit(
+    spec: &str,
+    total_pages: u32,
+    max_pages: usize,
+) -> Result<Vec<u32>> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
         return Err(YejianError::InvalidPageRange {
@@ -132,9 +154,25 @@ pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
             reason: "Document has 0 pages".to_string(),
         });
     }
+    if max_pages == 0 {
+        return Err(YejianError::InvalidPageRange {
+            spec: spec.to_string(),
+            reason: "Maximum allowed page count must be at least 1".to_string(),
+        });
+    }
 
     let mut pages = Vec::new();
+    let mut segment_count = 0usize;
     for part in trimmed.split(',') {
+        segment_count += 1;
+        if segment_count > MAX_PAGE_RANGE_SEGMENTS {
+            return Err(YejianError::InvalidPageRange {
+                spec: format!("{segment_count} segments"),
+                reason: format!(
+                    "Page range exceeds maximum allowed {MAX_PAGE_RANGE_SEGMENTS} segments"
+                ),
+            });
+        }
         let token = part.trim();
         if token.is_empty() {
             continue;
@@ -160,6 +198,21 @@ pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
                     reason: format!("Range {start}-{end} outside 1..={total_pages}"),
                 });
             }
+            let (lo, hi) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let range_len = u64::from(hi) - u64::from(lo) + 1;
+            let remaining = max_pages.saturating_sub(pages.len()) as u64;
+            if range_len > remaining {
+                return Err(YejianError::InvalidPageRange {
+                    spec: spec.to_string(),
+                    reason: format!(
+                        "Page range expands to more than the maximum allowed {max_pages} pages"
+                    ),
+                });
+            }
             if start <= end {
                 for p in start..=end {
                     pages.push(p);
@@ -178,6 +231,14 @@ pub fn parse_page_ranges(spec: &str, total_pages: u32) -> Result<Vec<u32>> {
                 return Err(YejianError::InvalidPageRange {
                     spec: spec.to_string(),
                     reason: format!("Page {p} outside 1..={total_pages}"),
+                });
+            }
+            if pages.len() >= max_pages {
+                return Err(YejianError::InvalidPageRange {
+                    spec: spec.to_string(),
+                    reason: format!(
+                        "Page range expands to more than the maximum allowed {max_pages} pages"
+                    ),
                 });
             }
             pages.push(p);
@@ -203,22 +264,191 @@ fn ensure_parent_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Extract the selected 1-based page list (e.g. `"1-3,5,8-10"`) from `input` into `output`.
-pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<ToolkitOutputSummary> {
-    let doc = Document::load(input).map_err(|e| {
-        YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
-    })?;
-    let all_pages = doc.get_pages();
+struct HashingSink<W: std::io::Write> {
+    inner: W,
+    hasher: Sha256,
+    bytes_written: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for HashingSink<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        self.bytes_written += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+struct HashingWriter<W: std::io::Write> {
+    buffered: BufWriter<HashingSink<W>>,
+}
+
+impl<W: std::io::Write> HashingWriter<W> {
+    fn new(inner: W) -> Self {
+        let sink = HashingSink {
+            inner,
+            hasher: Sha256::new(),
+            bytes_written: 0,
+        };
+        Self {
+            buffered: BufWriter::with_capacity(64 * 1024, sink),
+        }
+    }
+
+    fn finish(mut self) -> std::io::Result<(u64, String)> {
+        std::io::Write::flush(&mut self.buffered)?;
+        let sink = self.buffered.into_inner().map_err(|e| e.into_error())?;
+        let sha256 = hex::encode(sink.hasher.finalize());
+        Ok((sink.bytes_written, sha256))
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buffered.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.buffered.flush()
+    }
+}
+
+fn collect_object_refs(obj: &Object, stack: &mut Vec<ObjectId>) {
+    match obj {
+        Object::Reference(id) => stack.push(*id),
+        Object::Array(arr) => {
+            for item in arr {
+                collect_object_refs(item, stack);
+            }
+        }
+        Object::Dictionary(dict) => {
+            for (_, val) in dict.iter() {
+                collect_object_refs(val, stack);
+            }
+        }
+        Object::Stream(stream) => {
+            for (_, val) in stream.dict.iter() {
+                collect_object_refs(val, stack);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Clone only the objects reachable from `doc.trailer` when pages in `deleted_page_ids`
+/// are excluded, leaving minimal `/Page` stubs for deleted pages so `delete_pages` can
+/// traverse and update the `Pages` tree identically to a full `doc.clone()`.
+fn clone_doc_for_pages(doc: &Document, deleted_page_ids: &BTreeSet<ObjectId>) -> Document {
+    const MAX_FAST_CLONE_OBJECT_ID: usize = 1_000_000;
+
+    let max_id = doc
+        .objects
+        .keys()
+        .next_back()
+        .map_or(doc.max_id, |&(id, _)| id.max(doc.max_id));
+    let max_idx = (max_id as usize).saturating_add(1);
+    if max_idx > MAX_FAST_CLONE_OBJECT_ID {
+        return doc.clone();
+    }
+
+    let mut is_deleted = vec![false; max_idx];
+    for &(id_num, _) in deleted_page_ids {
+        if (id_num as usize) < max_idx {
+            is_deleted[id_num as usize] = true;
+        }
+    }
+
+    let mut visited = vec![false; max_idx];
+    let mut stack = Vec::with_capacity(256);
+    for (_, val) in doc.trailer.iter() {
+        collect_object_refs(val, &mut stack);
+    }
+
+    while let Some(id) = stack.pop() {
+        let idx = id.0 as usize;
+        if idx < max_idx {
+            if visited[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            if is_deleted[idx] && deleted_page_ids.contains(&id) {
+                continue;
+            }
+        }
+        if let Some(obj) = doc.objects.get(&id) {
+            collect_object_refs(obj, &mut stack);
+        }
+    }
+
+    let to_clone: Vec<(ObjectId, &Object, bool)> = doc
+        .objects
+        .iter()
+        .filter_map(|(&id, obj)| {
+            let idx = id.0 as usize;
+            if idx < max_idx && visited[idx] {
+                let deleted = is_deleted[idx] && deleted_page_ids.contains(&id);
+                Some((id, obj, deleted))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let cloned_entries: Vec<(ObjectId, Object)> = to_clone
+        .into_par_iter()
+        .filter_map(|(id, obj, deleted)| {
+            if deleted {
+                obj.as_dict().ok().map(|dict| {
+                    let mut stub = Dictionary::new();
+                    stub.set("Type", Object::Name(b"Page".to_vec()));
+                    if let Ok(parent) = dict.get(b"Parent") {
+                        stub.set("Parent", parent.clone());
+                    }
+                    (id, Object::Dictionary(stub))
+                })
+            } else {
+                Some((id, obj.clone()))
+            }
+        })
+        .collect();
+
+    let objects: BTreeMap<ObjectId, Object> = cloned_entries.into_iter().collect();
+
+    let mut cloned = Document::with_version(doc.version.clone());
+    cloned.trailer = doc.trailer.clone();
+    cloned.reference_table = doc.reference_table.clone();
+    cloned.objects = objects;
+    cloned.max_id = doc.max_id;
+    cloned.encryption_state = doc.encryption_state.clone();
+    cloned.binary_mark = doc.binary_mark.clone();
+    cloned
+}
+
+fn extract_pages_from_doc(
+    doc: &Document,
+    all_pages: &BTreeMap<u32, ObjectId>,
+    output: &Path,
+    page_spec: &str,
+) -> Result<ToolkitOutputSummary> {
     let total_pages = all_pages.len() as u32;
     let selected = parse_page_ranges(page_spec, total_pages)?;
 
     // Check if strictly ascending unique subset -> use fast delete_pages + prune_objects
     let is_strictly_ascending = selected.windows(2).all(|w| w[0] < w[1]);
 
+    let keep: BTreeSet<u32> = selected.iter().copied().collect();
+    let to_delete: Vec<u32> = (1..=total_pages).filter(|p| !keep.contains(p)).collect();
+    let deleted_page_ids: BTreeSet<ObjectId> = to_delete
+        .iter()
+        .filter_map(|p| all_pages.get(p).copied())
+        .collect();
+
     let mut out_doc = if is_strictly_ascending {
-        let keep: BTreeSet<u32> = selected.iter().copied().collect();
-        let to_delete: Vec<u32> = (1..=total_pages).filter(|p| !keep.contains(p)).collect();
-        let mut cloned = doc;
+        let mut cloned = clone_doc_for_pages(doc, &deleted_page_ids);
         if !to_delete.is_empty() {
             cloned.delete_pages(&to_delete);
         }
@@ -227,8 +457,7 @@ pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<Too
         cloned
     } else {
         // Arbitrary order or duplicated pages: build a fresh single-Pages-tree document
-        let mut cloned = doc;
-        let page_map = cloned.get_pages();
+        let mut cloned = clone_doc_for_pages(doc, &deleted_page_ids);
         let mut kids_refs = Vec::with_capacity(selected.len());
         let catalog_id = cloned
             .trailer
@@ -243,7 +472,7 @@ pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<Too
 
         let mut seen_ids = BTreeSet::new();
         for p in &selected {
-            let orig_id = *page_map
+            let orig_id = *all_pages
                 .get(p)
                 .ok_or_else(|| YejianError::Toolkit(format!("Page {p} missing from page tree")))?;
             let target_id = if seen_ids.insert(orig_id) {
@@ -278,17 +507,31 @@ pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<Too
     };
 
     ensure_parent_dir(output)?;
+    let file = fs::File::create(output)
+        .map_err(|e| YejianError::Toolkit(format!("Failed to save extracted PDF: {e}")))?;
+    let mut writer = HashingWriter::new(file);
     out_doc
-        .save(output)
+        .save_to(&mut writer)
+        .map_err(|e| YejianError::Toolkit(format!("Failed to save extracted PDF: {e}")))?;
+    let (size_bytes, sha256) = writer
+        .finish()
         .map_err(|e| YejianError::Toolkit(format!("Failed to save extracted PDF: {e}")))?;
 
-    let checksum = compute_file_sha256(output)?;
     Ok(ToolkitOutputSummary {
         output_path: output.to_path_buf(),
         page_count: selected.len() as u32,
-        size_bytes: checksum.size_bytes,
-        sha256: checksum.sha256,
+        size_bytes,
+        sha256,
     })
+}
+
+/// Extract the selected 1-based page list (e.g. `"1-3,5,8-10"`) from `input` into `output`.
+pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<ToolkitOutputSummary> {
+    let doc = Document::load(input).map_err(|e| {
+        YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
+    })?;
+    let all_pages = doc.get_pages();
+    extract_pages_from_doc(&doc, &all_pages, output, page_spec)
 }
 
 /// Split `input` into multiple PDF files inside `output_dir` according to [`SplitMode`].
@@ -300,7 +543,8 @@ pub fn split_pdf(
     let doc = Document::load(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
-    let total_pages = doc.get_pages().len() as u32;
+    let all_pages = doc.get_pages();
+    let total_pages = all_pages.len() as u32;
     if total_pages == 0 {
         return Err(YejianError::Toolkit(
             "Cannot split an empty PDF".to_string(),
@@ -337,6 +581,14 @@ pub fn split_pdf(
                     reason: "SplitMode::Ranges requires at least one range".to_string(),
                 });
             }
+            if specs.len() > MAX_SPLIT_RANGES {
+                return Err(YejianError::InvalidPageRange {
+                    spec: format!("{} ranges", specs.len()),
+                    reason: format!(
+                        "SplitMode::Ranges exceeds maximum allowed {MAX_SPLIT_RANGES} range parts"
+                    ),
+                });
+            }
             specs
         }
     };
@@ -345,7 +597,7 @@ pub fn split_pdf(
     for (idx, spec) in range_specs.iter().enumerate() {
         let out_name = format!("{stem}_part{:03}.pdf", idx + 1);
         let out_path = output_dir.join(out_name);
-        let summary = extract_pages(input, &out_path, spec)?;
+        let summary = extract_pages_from_doc(&doc, &all_pages, &out_path, spec)?;
         outputs.push(summary);
     }
 
@@ -561,8 +813,7 @@ fn read_info_str(dict: &Dictionary, key: &[u8]) -> Option<String> {
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .copied()
-                    .map(u16::from_be_bytes)
+                    .map(|&[hi, lo]| u16::from_be_bytes([hi, lo]))
                     .collect();
                 let s = String::from_utf16_lossy(&u16s).trim().to_string();
                 (!s.is_empty()).then_some(s)
@@ -693,4 +944,114 @@ pub fn inspect_pdf_details(input: &Path) -> Result<DetailedPdfInfo> {
         metadata,
         fonts: fonts_map.into_values().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::dictionary;
+    use tempfile::TempDir;
+
+    fn make_in_memory_pdf(num_pages: u32) -> Document {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut kids = Vec::with_capacity(num_pages as usize);
+
+        for _ in 0..num_pages {
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            });
+            kids.push(Object::Reference(page_id));
+        }
+
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => kids,
+                "Count" => i64::from(num_pages),
+            }),
+        );
+
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        let info_id = doc.add_object(dictionary! {
+            "Title" => Object::string_literal("In-Memory Test Doc"),
+            "Author" => Object::string_literal("Yejian"),
+        });
+        doc.trailer.set("Root", catalog_id);
+        doc.trailer.set("Info", info_id);
+        doc
+    }
+
+    #[test]
+    fn hashing_writer_flushes_and_matches_compute_file_sha256() {
+        use std::io::Write as _;
+
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("payload.bin");
+        let payload = b"yejian-pdf streaming sha256 check\n".repeat(128);
+
+        let file = fs::File::create(&path).unwrap();
+        let mut writer = HashingWriter::new(file);
+        writer.write_all(&payload).unwrap();
+        let (size_bytes, sha256) = writer.finish().unwrap();
+
+        assert_eq!(size_bytes, payload.len() as u64);
+        let expected = compute_file_sha256(&path).unwrap();
+        assert_eq!(size_bytes, expected.size_bytes);
+        assert_eq!(sha256, expected.sha256);
+    }
+
+    #[test]
+    fn extract_pages_from_doc_uses_preloaded_document_and_validates_ranges() {
+        let doc = make_in_memory_pdf(3);
+        let all_pages = doc.get_pages();
+        assert_eq!(all_pages.len(), 3);
+
+        let tmp = TempDir::new().unwrap();
+
+        // Strictly ascending subset
+        let asc_out = tmp.path().join("asc.pdf");
+        let asc = extract_pages_from_doc(&doc, &all_pages, &asc_out, "1,3").unwrap();
+        assert_eq!(asc.page_count, 2);
+        assert_eq!(asc.size_bytes, fs::metadata(&asc_out).unwrap().len());
+        assert!(verify_file_sha256(&asc_out, &asc.sha256).unwrap());
+        let asc_details = inspect_pdf_details(&asc_out).unwrap();
+        assert_eq!(asc_details.page_count, 2);
+        assert_eq!(asc_details.pdf_version, "1.5");
+        assert_eq!(
+            asc_details.metadata.title.as_deref(),
+            Some("In-Memory Test Doc")
+        );
+
+        // Non-ascending and duplicated selection
+        let dup_out = tmp.path().join("dup.pdf");
+        let dup = extract_pages_from_doc(&doc, &all_pages, &dup_out, "3,1,3").unwrap();
+        assert_eq!(dup.page_count, 3);
+        assert_eq!(dup.size_bytes, fs::metadata(&dup_out).unwrap().len());
+        assert!(verify_file_sha256(&dup_out, &dup.sha256).unwrap());
+        let dup_details = inspect_pdf_details(&dup_out).unwrap();
+        assert_eq!(dup_details.page_count, 3);
+        assert_eq!(dup_details.pdf_version, "1.5");
+        assert_eq!(
+            dup_details.metadata.title.as_deref(),
+            Some("In-Memory Test Doc")
+        );
+
+        // Invalid page range specs must fail with InvalidPageRange and not create files
+        for bad_spec in ["", "   ", "0", "4", "1-4", "abc"] {
+            let bad_out = tmp.path().join("should_not_exist.pdf");
+            let err = extract_pages_from_doc(&doc, &all_pages, &bad_out, bad_spec).unwrap_err();
+            assert!(
+                matches!(err, YejianError::InvalidPageRange { .. }),
+                "expected InvalidPageRange for {bad_spec:?}, got {err:?}"
+            );
+            assert!(!bad_out.exists());
+        }
+    }
 }
