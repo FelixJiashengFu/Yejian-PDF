@@ -862,6 +862,10 @@ async fn live_http_streamable_sse_and_auth_test() {
     let reader_html = reader_resp.text().await.unwrap();
     assert!(reader_html.contains("<!DOCTYPE html>"));
     assert!(reader_html.contains("openPopover"));
+    assert!(
+        reader_html.contains(r#"<div class="outline-error-card hidden" id="outlineError" role="alert"></div>"#)
+    );
+    assert!(!reader_html.contains(r#"<li class="outline-error-card" role="alert">"#));
 
     let disc = client
         .get(format!("{base}/.well-known/mcp.json"))
