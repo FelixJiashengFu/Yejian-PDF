@@ -39,6 +39,8 @@ mod a11y;
 mod app;
 mod idb;
 mod platform;
+#[path = "../../yejian-desktop/src/pet.rs"]
+mod pet;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {

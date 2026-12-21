@@ -40,6 +40,10 @@ def copy_third_party_notices(package, platform):
     for name in ("LICENSE", "VERSION"):
         shutil.copy2(pdfium / name, pdfium_notices / name)
 
+    pet = ROOT / "crates/yejian-desktop/assets/pet"
+    for name in ("LICENSE", "README.md", "TRADEMARKS.md"):
+        shutil.copy2(pet / name, package / "THIRD-PARTY" / f"MolAstria-{name}")
+
     metadata = json.loads(output(
         "cargo", "metadata", "--locked", "--format-version", "1",
         "--filter-platform", TARGETS[platform], cwd=ROOT,

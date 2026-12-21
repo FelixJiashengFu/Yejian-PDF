@@ -15,6 +15,7 @@ use crate::style::art::{StartAction, frontispiece};
 pub enum WelcomeAction {
     OpenFileDialog,
     OpenSample,
+    OpenPet,
     OpenFlight,
     OpenRecentPath(PathBuf),
 }
@@ -41,6 +42,7 @@ pub fn show_welcome_shelf(
                         actions.push(match choice {
                             StartAction::Open => WelcomeAction::OpenFileDialog,
                             StartAction::Sample => WelcomeAction::OpenSample,
+                            StartAction::Pet => WelcomeAction::OpenPet,
                             StartAction::Flight => WelcomeAction::OpenFlight,
                         });
                     }

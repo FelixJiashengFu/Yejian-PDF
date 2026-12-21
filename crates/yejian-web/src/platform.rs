@@ -208,6 +208,30 @@ pub fn announce_status(msg: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn announce_status(_msg: &str) {}
 
+// Share one download path for GLB mascots and handwriting backups. Blob copies
+// the bytes synchronously before wasm-bindgen releases the borrowed slice.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export function download(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
+    pub fn download(filename: &str, content: &[u8], mime: &str) -> Result<(), wasm_bindgen::JsValue>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::html_lang_tag;

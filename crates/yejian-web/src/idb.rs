@@ -130,26 +130,11 @@ export async function idb_delete_doc(docKey) {
   });
 }
 
-export function trigger_json_download(filename, content) {
-  const blob = new Blob([content], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.style.display = "none";
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, 1000);
-}
 "#)]
     extern "C" {
         pub fn idb_load_all() -> js_sys::Promise;
         pub fn idb_put_doc(doc_key: &str, strokes_json: &str) -> js_sys::Promise;
         pub fn idb_delete_doc(doc_key: &str) -> js_sys::Promise;
-        pub fn trigger_json_download(filename: &str, content: &str);
     }
 }
 
@@ -248,8 +233,14 @@ pub fn export_backup(bundle: &InkBackupBundle, inbox: &InkStorageInbox, ctx: &eg
         Ok(json) => {
             #[cfg(target_arch = "wasm32")]
             {
-                wasm_impl::trigger_json_download("yejian-handwriting-backup.json", &json);
-                inbox.push(InkStorageEvent::ExportedBackup(Ok(count)));
+                let result = crate::platform::download(
+                    "yejian-handwriting-backup.json",
+                    json.as_bytes(),
+                    "application/json;charset=utf-8",
+                )
+                .map(|()| count)
+                .map_err(|e| format!("{e:?}"));
+                inbox.push(InkStorageEvent::ExportedBackup(result));
                 ctx.request_repaint();
             }
             #[cfg(not(target_arch = "wasm32"))]

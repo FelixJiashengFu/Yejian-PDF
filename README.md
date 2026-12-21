@@ -24,6 +24,17 @@ Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网�
 
 **macOS 2.4.1+** · 在访达中右键点选一份或多份 PDF，选择「打开方式 → 页间 PDF」。已打开的文件会切回原标签页。[设为默认阅读器](docs/INSTALL.zh-CN.md#在访达中打开-pdf)
 
+## 宠物花园 · 源码预览
+
+从书架或顶栏「…」打开「宠物花园」，在四种苞苞和星环里选一只陪你读书。网页版阅读时从「外观 → 界面」进入。拖动可以让它转身，点一下就能摸摸它。喂食、玩耍可以增进亲密度，逐步解锁护目镜、学位帽和星光环。手写时伙伴会自动收起。
+
+[养成规则与存档位置](docs/FEATURES.zh-CN.md#宠物花园) · [MolAstria 原项目](https://github.com/FelixJiashengFu/chem-research-molastria/tree/48ffd60fc936205a5b9149eb16a9a0036085fb49/public/pet) · [素材使用说明](crates/yejian-desktop/assets/pet/TRADEMARKS.md)
+
+<p>
+  <img src="media/pets/mac-adopt.webp" width="49%" alt="在浅色书架选择并命名宠物">
+  <img src="media/pets/mac-night.webp" width="49%" alt="夜读时照料戴着学位帽的胭脂苞苞">
+</p>
+
 ## 2.4 · 从书页到云端
 
 打开一本书，按 **G**。选好出发地、目的地和时长，点登机牌就能选座。想把终点留作惊喜，可以选「盲盒航线」。

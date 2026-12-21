@@ -7,6 +7,7 @@ pub mod error;
 pub mod focus_flight;
 pub mod html_export;
 pub mod ink_history;
+pub mod pet;
 pub mod presets;
 pub mod product;
 pub mod search;

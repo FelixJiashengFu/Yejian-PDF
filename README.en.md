@@ -24,6 +24,17 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 
 **macOS 2.4.1+** · In Finder, select one or more PDFs and choose **Open With → 页间 PDF**. Reopening a document selects its existing tab. To make it the default, select a PDF and choose **Get Info → Open with → 页间 PDF → Change All**.
 
+## Pet garden · Source preview
+
+Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra, drag to rotate, and tap to pat. Offer a snack or play together to unlock goggles, a graduation cap and a star halo. The corner buddy steps aside while you write.
+
+The desktop app and browser keep separate local saves. The 3D garden runs offline. [Original MolAstria project](https://github.com/FelixJiashengFu/chem-research-molastria/tree/48ffd60fc936205a5b9149eb16a9a0036085fb49/public/pet) · [Asset terms](crates/yejian-desktop/assets/pet/TRADEMARKS.md)
+
+<p>
+  <img src="media/pets/mac-adopt.webp" width="49%" alt="Choosing a pet on the bookshelf">
+  <img src="media/pets/mac-night.webp" width="49%" alt="Budi Rose wearing a graduation cap at night">
+</p>
+
 ## 2.4 · Focus Flight
 
 Open a book and press **G**. Choose a route and a reading time, then tap the boarding pass to pick a seat. Choose **Mystery** to reveal your destination on arrival.

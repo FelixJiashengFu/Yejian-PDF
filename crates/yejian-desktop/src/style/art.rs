@@ -67,6 +67,7 @@ impl Panorama {
 pub enum StartAction {
     Open,
     Sample,
+    Pet,
     Flight,
 }
 
@@ -165,6 +166,18 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
                 {
                     action = Some(StartAction::Sample);
                 }
+                if glass_ui::chip(
+                    ui,
+                    (!narrow).then_some(IconKind::Sparkles),
+                    tr("宠物花园", "Pet garden"),
+                    false,
+                    palette,
+                    h,
+                )
+                .clicked()
+                {
+                    action = Some(StartAction::Pet);
+                }
                 let mut flight = |ui: &mut Ui| {
                     if glass_ui::chip(
                         ui,
@@ -180,7 +193,7 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
                         action = Some(StartAction::Flight);
                     }
                 };
-                if narrow {
+                if width < 650.0 {
                     flight(ui);
                 } else {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), flight);

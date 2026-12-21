@@ -17,7 +17,8 @@ use yejian_core::{
 };
 
 use crate::a11y::{
-    A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, PageTextSection, normalize_page_text,
+    A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, GardenSnapshot, PageTextSection,
+    PetControl, normalize_page_text,
 };
 use crate::flight::{
     FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
@@ -35,6 +36,7 @@ use crate::style::{
     hex_to_color32, kai,
 };
 
+const PET_KEY: &str = "yejian-pet";
 const TOP_BAR_H: f32 = 58.0;
 const PAGE_GAP: f32 = 18.0;
 const MIN_ZOOM: f32 = 0.5;
@@ -327,6 +329,7 @@ impl From<A11yDrawerTab> for DrawerTab {
 
 pub struct WebReaderApp {
     settings: Settings,
+    garden: crate::pet::Garden,
     engine: PdfEngine,
     doc: Option<OpenDoc>,
     pages: HashMap<u32, PageRenderState>,
@@ -416,8 +419,14 @@ impl WebReaderApp {
         }
         idb::load_all(&ink_storage, &cc.egui_ctx);
 
+        let home = cc
+            .storage
+            .and_then(|s| eframe::get_value::<yejian_core::pet::Home>(s, PET_KEY))
+            .unwrap_or_default()
+            .checked();
         let app = Self {
             settings,
+            garden: crate::pet::Garden::new(home),
             engine: PdfEngine::hayro_only(),
             doc: None,
             pages: HashMap::new(),
@@ -899,7 +908,8 @@ impl WebReaderApp {
                 .or_else(|| i.pointer.hover_pos());
             (i.zoom_delta(), anchor)
         });
-        if let Some(a) = anchor.filter(|p| view.contains(*p))
+        if !self.garden.open
+            && let Some(a) = anchor.filter(|p| view.contains(*p))
             && (zoom_factor - 1.0).abs() > 1e-4
         {
             self.zoom_by(ui.ctx(), zoom_factor, a - view.min);
@@ -912,14 +922,16 @@ impl WebReaderApp {
             .as_ref()
             .map(|d| d.doc.doc_key().to_string())
             .unwrap_or_default();
-        let drawing = self.ink.active() || (self.settings.pencil_writes && platform::pencil_down());
+        let drawing = !self.garden.open
+            && (self.ink.active() || (self.settings.pencil_writes && platform::pencil_down()));
         if !self.ink.brush_chosen {
             let p = self.paper_ink().paper.rgb.as_array();
             let dark =
                 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0;
             self.ink.brush = if dark { 3 } else { 0 };
         }
-        if self.ink.active()
+        if !self.garden.open
+            && self.ink.active()
             && let Some(t) = ui.input(|i| i.multi_touch())
         {
             self.pan += t.translation_delta;
@@ -1134,15 +1146,46 @@ impl WebReaderApp {
         }
     }
 
-    fn handle_a11y_actions(&mut self, ctx: &egui::Context) {
+    fn handle_a11y_actions(&mut self, ctx: &egui::Context) -> bool {
         let actions = self.a11y.drain_actions();
         if actions.is_empty() {
-            return;
+            return false;
         }
+        let before = self.garden.home.clone();
         let centre = ctx.content_rect().size() * 0.5;
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
         for action in actions {
             match action {
+                A11yAction::Pet(control) => {
+                    if self.focus_flight.open || self.password_modal.is_some() {
+                        continue;
+                    }
+                    let now = (current_unix_secs_f64() * 1000.) as i64;
+                    let time = ctx.input(|i| i.time);
+                    match control {
+                        PetControl::Toggle if self.garden.open => self.garden.open = false,
+                        PetControl::Toggle => {
+                            self.drawer_open = false;
+                            self.garden.visit();
+                        }
+                        _ if !self.garden.open => continue,
+                        PetControl::Adopt(kind) => self.garden.adopt(kind, now, time),
+                        PetControl::Care(action) => self.garden.act(action, now, time),
+                        PetControl::Wear(acc) => {
+                            if let Some(s) = &mut self.garden.home.pet {
+                                s.wear(acc);
+                            }
+                        }
+                        PetControl::Buddy(on) => {
+                            self.garden.home.hide_buddy = !on;
+                            self.garden.home.hidden_on = None;
+                        }
+                        PetControl::ReduceMotion(reduced) => {
+                            self.garden.home.reduce_motion = reduced
+                        }
+                    }
+                }
+                _ if self.garden.open => continue,
                 A11yAction::ToggleBrandCollapsed => {
                     self.settings.brand_collapsed = !self.settings.brand_collapsed;
                 }
@@ -1223,6 +1266,7 @@ impl WebReaderApp {
                 }
             }
         }
+        self.garden.home != before
     }
 
     fn sync_a11y(&mut self) {
@@ -1252,7 +1296,35 @@ impl WebReaderApp {
         } else {
             String::new()
         };
+        let garden = (self.garden.open && self.password_modal.is_none() && !self.focus_flight.open)
+            .then(|| {
+                let now = (current_unix_secs_f64() * 1000.) as i64;
+                let home = &self.garden.home;
+                GardenSnapshot {
+                    pet: home.pet.as_ref().map(|pet| {
+                        let s = pet.at(now);
+                        let stats = crate::trf!(
+                            "{} · {} 级 · 饱腹 {:.0} · 心情 {:.0} · 精力 {:.0} · 亲密度 {}",
+                            "{} · Level {} · Fullness {:.0} · Joy {:.0} · Energy {:.0} · Bond {}",
+                            s.name,
+                            s.level(),
+                            s.full,
+                            s.joy,
+                            s.energy,
+                            s.xp
+                        );
+                        (stats, s.level(), s.asleep, s.acc)
+                    }),
+                    buddy: !home.hide_buddy
+                        && !home
+                            .hidden_on
+                            .as_ref()
+                            .is_some_and(|d| *d == yejian_core::pet::local_day(now)),
+                    reduced: home.reduce_motion,
+                }
+            });
         let snapshot = A11ySnapshot {
+            garden,
             lang,
             brand_collapsed: self.settings.brand_collapsed,
             has_doc,
@@ -1567,6 +1639,7 @@ impl WebReaderApp {
                             self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
+                        Some(StartAction::Pet) => self.garden.visit(),
                         Some(StartAction::Flight) => self.focus_flight.open_boarding(),
                         None => {}
                     }
@@ -1702,6 +1775,20 @@ impl WebReaderApp {
     }
 
     fn interface_tab(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) -> bool {
+        if glass_ui::chip(
+            ui,
+            Some(IconKind::Sparkles),
+            tr("宠物花园", "Pet garden"),
+            false,
+            palette,
+            32.,
+        )
+        .clicked()
+        {
+            self.drawer_open = false;
+            self.garden.visit();
+        }
+        ui.add_space(8.);
         let mut changed = false;
         ui.label(
             RichText::new(tr("界面语言", "Language"))
@@ -2234,9 +2321,9 @@ impl eframe::App for WebReaderApp {
         self.focus_flight.sync_sound(&mut self.sound);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.handle_a11y_actions(&ctx);
+        let pet_changed = self.handle_a11y_actions(&ctx);
         self.handle_incoming(&ctx);
         let previous_page = self.current_page;
         let palette = self.palette();
@@ -2344,6 +2431,21 @@ impl eframe::App for WebReaderApp {
         };
         self.show_toast(&ctx, &hud_chrome, &palette);
 
+        let mut garden_input = false;
+        if self.password_modal.is_none() && !self.focus_flight.open {
+            garden_input = self.garden.handles_keyboard(&ctx);
+            let allow_buddy =
+                !self.drawer_open && !self.ink.active() && !self.focus_flight.is_flying();
+            if self.garden.show(&ctx, &palette, screen, allow_buddy) || pet_changed {
+                self.garden.save_failed = !frame.storage_mut().is_some_and(|storage| {
+                    eframe::set_value(storage, PET_KEY, &self.garden.home);
+                    storage.flush();
+                    eframe::get_value::<yejian_core::pet::Home>(storage, PET_KEY)
+                        .is_some_and(|saved| saved == self.garden.home)
+                });
+            }
+        }
+
         // Keyboard: arrows and Page Up/Down step pages; P (or Alt+Shift+P) toggles handwriting;
         // G (or Alt+Shift+G) toggles Focus Flight; Ctrl/Cmd+O opens a PDF; Ctrl/Cmd +/-/0 zooms;
         // Escape closes overlays in priority order.
@@ -2380,7 +2482,9 @@ impl eframe::App for WebReaderApp {
             )
         });
         let typing = ctx.egui_wants_keyboard_input();
-        if k_esc {
+        if garden_input {
+            // The garden handles Escape and owns keyboard input while editing a name.
+        } else if k_esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
             } else if self.ink.confirm_clear_page.is_some() {
@@ -2695,6 +2799,29 @@ mod tests {
     }
 
     #[test]
+    fn pet_storage_round_trips_every_mascot_separately_from_reader_settings() {
+        use yejian_core::pet::{Home, Kind, Outfit, Pet};
+        let mut storage = MemoryStorage::default();
+        for kind in Kind::ALL {
+            for outfit in [Outfit::None, Outfit::Goggles, Outfit::Cap, Outfit::Halo] {
+                let mut pet = Pet::new(kind, "小苞", false, 1_795_000_000_000);
+                pet.xp = 222;
+                pet.wear(outfit);
+                let home = Home {
+                    pet: Some(pet),
+                    hide_buddy: false,
+                    hidden_on: Some("2026-12-01".into()),
+                    reduce_motion: false,
+                };
+                eframe::set_value(&mut storage, PET_KEY, &home);
+                let saved = eframe::get_value::<Home>(&storage, PET_KEY).unwrap_or_default();
+                assert_eq!(saved.checked(), home);
+            }
+        }
+        assert!(storage.get_string("yejian-web").is_none());
+    }
+
+    #[test]
     fn settings_default_ui_scale_is_one() {
         let settings = Settings::default();
         assert_eq!(settings.ui_scale, 1.0);
@@ -2911,6 +3038,7 @@ mod tests {
     fn make_test_web_app() -> WebReaderApp {
         WebReaderApp {
             settings: Settings::default(),
+            garden: Default::default(),
             engine: PdfEngine::hayro_only(),
             doc: None,
             pages: HashMap::new(),

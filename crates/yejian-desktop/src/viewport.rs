@@ -339,7 +339,8 @@ pub fn show_pdf_viewport(
             .or_else(|| i.pointer.hover_pos());
         (i.zoom_delta(), anchor)
     });
-    if let Some(anchor) = anchor.filter(|p| viewport_rect.contains(*p))
+    if ui.is_enabled()
+        && let Some(anchor) = anchor.filter(|p| viewport_rect.contains(*p))
         && (zoom_factor - 1.0).abs() > 1e-4
     {
         actions.push(ViewportAction::ZoomBy {
@@ -1068,6 +1069,10 @@ fn draw_single_page_with_overlays(
         }
     }
 
+    if !ui.is_enabled() {
+        return;
+    }
+
     // 4. Interactive PDF hyperlinks (hover underline + tooltip + click jump/open)
     let mut hovered_link = false;
     if let Some(links) = tab.page_links_cache.get(&page) {
@@ -1207,6 +1212,9 @@ fn prefetch_page(
 }
 
 fn handle_canvas_pan(ui: &Ui, resp: &egui::Response, tool: PointerTool, inking: bool) {
+    if !ui.is_enabled() {
+        return;
+    }
     // While writing, a drag draws; Space, the middle button or two fingers still pan.
     if inking
         && let Some(t) = ui.ctx().input(|i| i.multi_touch())

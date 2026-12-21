@@ -16,6 +16,7 @@ pub enum InitialPanel {
     Bookmarks,
     Search,
     Toolkit,
+    Pet,
     Flight,
     Seat,
     Sound,
@@ -34,6 +35,7 @@ impl InitialPanel {
             "toc" | "outline" => Ok(Self::Toc),
             "bookmarks" | "notes" | "annotations" => Ok(Self::Bookmarks),
             "search" | "find" => Ok(Self::Search),
+            "pet" | "garden" => Ok(Self::Pet),
             "toolkit" | "tools" => Ok(Self::Toolkit),
             "flight" | "focus-flight" | "plane" => Ok(Self::Flight),
             "seat" => Ok(Self::Seat),
@@ -42,7 +44,7 @@ impl InitialPanel {
             "flight-log" => Ok(Self::FlightLog),
             "window-view" => Ok(Self::WindowView),
             other => Err(format!(
-                "Unknown --panel value {other:?}. Expected one of: none, appearance, thumbnails, toc, bookmarks, search, toolkit, flight, seat, sound, passport, flight-log, window-view"
+                "Unknown --panel value {other:?}. Expected one of: none, appearance, thumbnails, toc, bookmarks, search, toolkit, pet, flight, seat, sound, passport, flight-log, window-view"
             )),
         }
     }
@@ -303,7 +305,7 @@ OPTIONS:
     --dual                        Enable Dual-page Book Spread layout
     --cover-page                  Show page 1 solo as book cover in dual mode
     --layout <mode>               Layout: continuous | single | dual
-    --panel <panel>               Initial panel: none | appearance | thumbnails | toc | bookmarks | search | toolkit | flight | seat | sound | passport | flight-log | window-view
+    --panel <panel>               Initial panel: none | appearance | thumbnails | toc | bookmarks | search | toolkit | pet | flight | seat | sound | passport | flight-log | window-view
     --search <QUERY>              Run full-text search on open and highlight hits
     --ruler                       Enable Reading Focus Ruler
     --focus-timer                 Show Focus Timer & Session Stats HUD

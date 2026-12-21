@@ -3,6 +3,7 @@
 const CACHE = "yejian-web-__VERSION__";
 const SHELL = [
   "./",
+  // __BUNDLED_MODULES__
   "index.html",
   "manifest.webmanifest",
   "yejian-web.js",

@@ -32,6 +32,7 @@ cpal = "0.18.2"
 # Native build, for development and screenshots only.
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit", "x11", "wayland"] }
 egui_system_font_provider = "0.38.0"
+rfd = "0.18.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.130"

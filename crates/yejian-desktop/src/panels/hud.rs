@@ -47,6 +47,7 @@ pub enum ChromeAction {
     OpenFocusFlight,
     ToggleFlightPause,
     ToggleToolkit,
+    OpenPet,
     ToggleAppearance,
     ToggleFullscreen,
     PrevPage,
@@ -254,8 +255,8 @@ pub fn show_top_bar(
                     ui,
                     IconKind::MoreHoriz,
                     crate::i18n::tr(
-                        "更多工具：PDF 工具箱 / 阅读专注尺 / 双页对开",
-                        "More tools: PDF toolbox / Reading ruler / Two-page spread",
+                        "更多工具：PDF 工具箱 / 宠物花园 / 阅读专注尺 / 双页对开",
+                        "More tools: PDF toolbox / Pet garden / Reading ruler / Two-page spread",
                     ),
                     more_tools_active,
                     palette,
@@ -619,7 +620,7 @@ pub fn show_more_tools_popover(
     });
     let pos = pos2(
         (anchor_rect.right() - popover_w).clamp(screen.left() + 12.0, screen.right() - popover_w - 12.0),
-        (anchor_rect.bottom() + 10.0).min(screen.bottom() - 150.0),
+        (anchor_rect.bottom() + 10.0).min(screen.bottom() - 200.0),
     );
 
     let toolkit_shortcut = if cfg!(target_os = "macos") {
@@ -648,6 +649,21 @@ pub fn show_more_tools_popover(
                 .clicked()
                 {
                     actions.push(ChromeAction::ToggleToolkit);
+                    *open = false;
+                }
+
+                if more_tool_row(
+                    ui,
+                    IconKind::Sparkles,
+                    crate::i18n::tr("宠物花园", "Pet garden"),
+                    "",
+                    false,
+                    true,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ChromeAction::OpenPet);
                     *open = false;
                 }
 

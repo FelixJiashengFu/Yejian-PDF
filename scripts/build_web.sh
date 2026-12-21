@@ -12,7 +12,7 @@ CRATE="$ROOT/crates/yejian-web"
 VERSION="$(grep -m1 '^version' "$CRATE/Cargo.toml" | cut -d'"' -f2)"
 
 cargo build --manifest-path "$CRATE/Cargo.toml" --release --locked --target wasm32-unknown-unknown ${YEJIAN_WEB_CARGO_FLAGS:-}
-WASM="$CRATE/target/wasm32-unknown-unknown/release/yejian-web.wasm"
+WASM="${CARGO_TARGET_DIR:-$CRATE/target}/wasm32-unknown-unknown/release/yejian-web.wasm"
 
 rm -rf "$OUT" && mkdir -p "$OUT/icons"
 wasm-bindgen --target web --no-typescript --out-dir "$OUT" "$WASM"
@@ -31,6 +31,16 @@ cp "$ROOT/media/demo/nahan-luxun.pdf" "$OUT/"
 python3 - "$ROOT/crates/yejian-desktop/assets/icon-1024.png" "$OUT/icons" <<'PY'
 import sys
 from PIL import Image
+import json
+from pathlib import Path
+# wasm-bindgen emits hashed JavaScript modules for the browser controls.
+# Cache them with the main module so the reader and pet work offline.
+site = Path(sys.argv[2]).parent
+worker = site / "sw.js"
+modules = sorted(p.relative_to(site).as_posix() for p in (site / "snippets").rglob("*.js"))
+worker.write_text(worker.read_text().replace(
+    "// __BUNDLED_MODULES__", "\n  ".join(json.dumps(name) + "," for name in modules)
+))
 src, out = sys.argv[1], sys.argv[2]
 im = Image.open(src).convert("RGBA")
 for name, size in [("icon-192.png", 192), ("icon-512.png", 512)]:
@@ -44,6 +54,8 @@ full = bg.convert("RGB")
 full.resize((180, 180), Image.LANCZOS).save(f"{out}/apple-touch-icon.png")
 full.resize((512, 512), Image.LANCZOS).save(f"{out}/icon-maskable-512.png")
 PY
+cp "$ROOT/crates/yejian-desktop/assets/pet/LICENSE" "$OUT/MolAstria-LICENSE.txt"
+cp "$ROOT/crates/yejian-desktop/assets/pet/TRADEMARKS.md" "$OUT/MolAstria-TRADEMARKS.md"
 touch "$OUT/.nojekyll"
 echo "web reader ${VERSION} -> $OUT"
 ls -la "$OUT"

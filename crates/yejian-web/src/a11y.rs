@@ -11,6 +11,25 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use crate::i18n::Lang;
+use yejian_core::pet::{Action, Kind, Outfit};
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+pub enum PetControl {
+    Toggle,
+    Adopt(Kind),
+    Care(Action),
+    Wear(Outfit),
+    Buddy(bool),
+    ReduceMotion(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GardenSnapshot {
+    pub pet: Option<(String, u32, bool, Outfit)>,
+    pub buddy: bool,
+    pub reduced: bool,
+}
 
 /// Drawer tab mirrored between `WebReaderApp` and the semantic DOM overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +43,7 @@ pub enum A11yDrawerTab {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum A11yAction {
+    Pet(PetControl),
     ToggleBrandCollapsed,
     OpenPdf,
     OpenSample,
@@ -93,6 +113,7 @@ pub struct PageTextSection {
 /// actually changed, preserving DOM node identity so screen readers keep virtual cursor focus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct A11ySnapshot {
+    pub garden: Option<GardenSnapshot>,
     pub lang: Lang,
     pub brand_collapsed: bool,
     pub has_doc: bool,
@@ -243,6 +264,9 @@ impl A11yBridge {
         }
         let prev = self.last.as_ref();
 
+        if prev.is_none_or(|p| p.lang != snapshot.lang || p.garden != snapshot.garden) {
+            self.sync_garden(snapshot);
+        }
         if prev.is_none_or(|p| p.lang != snapshot.lang) {
             self.sync_lang(snapshot.lang);
         }
@@ -717,6 +741,146 @@ impl A11yBridge {
         }
     }
 
+    // The WebGL canvas is aria-hidden. Mirror the garden using the same command
+    // queue as the reader, and keep background shortcuts out of the tab order.
+    fn sync_garden(&self, snapshot: &A11ySnapshot) {
+        use yejian_core::pet::Snack;
+        let Some(root) = self.el("yejian_a11y_root") else {
+            return;
+        };
+        let lang = snapshot.lang;
+        let open = snapshot.garden.is_some();
+        for id in [
+            "yejian_a11y_header",
+            "yejian_a11y_main",
+            "yejian_a11y_drawer",
+        ] {
+            if let Some(el) = self.el(id) {
+                if open {
+                    let _ = el.set_attribute("inert", "");
+                    let _ = el.set_attribute("aria-hidden", "true");
+                } else {
+                    let _ = el.remove_attribute("inert");
+                    let _ = el.remove_attribute("aria-hidden");
+                }
+            }
+        }
+        if let Some(toggle) = self.ensure_button(
+            &root,
+            "yejian_pet_toggle",
+            A11yAction::Pet(PetControl::Toggle),
+        ) {
+            toggle.set_text_content(Some(if open {
+                pick(lang, "关闭宠物花园", "Close pet garden")
+            } else {
+                pick(lang, "宠物花园", "Pet garden")
+            }));
+            let _ = toggle.set_attribute("aria-expanded", bool_str(open));
+            let _ = toggle.set_attribute("aria-controls", "yejian_pet_controls");
+        }
+        let Some(panel) = self.ensure_el(&root, "section", "yejian_pet_controls", None) else {
+            return;
+        };
+        set_hidden(&panel, !open);
+        let Some(garden) = &snapshot.garden else {
+            return;
+        };
+        let _ = panel.set_attribute("aria-label", pick(lang, "宠物花园", "Pet garden"));
+        let button = |id: &str, label: &str, command: PetControl, visible: bool| {
+            let btn = self.ensure_button(
+                &panel,
+                &format!("yejian_pet_{id}"),
+                A11yAction::Pet(command),
+            )?;
+            btn.set_text_content(Some(label));
+            set_hidden(&btn, !visible);
+            Some(btn)
+        };
+        for (i, kind) in Kind::ALL.into_iter().enumerate() {
+            let name = kind.name(lang == Lang::En);
+            let label = format!("{} {name}", pick(lang, "领养", "Adopt"));
+            button(
+                &format!("adopt_{i}"),
+                &label,
+                PetControl::Adopt(kind),
+                garden.pet.is_none(),
+            );
+        }
+        let adopted = garden.pet.is_some();
+        let sleeping = garden.pet.as_ref().is_some_and(|p| p.2);
+        if let Some(status) = self.ensure_el(&panel, "p", "yejian_pet_stats", Some("a11y-sr")) {
+            let _ = status.set_attribute("aria-live", "polite");
+            status.set_text_content(garden.pet.as_ref().map(|p| p.0.as_str()));
+        }
+        for (id, zh, en, action) in [
+            ("pat", "摸摸", "Pat", Action::Pat),
+            (
+                "cookie",
+                "苯环饼干",
+                "Benzene cookie",
+                Action::Feed(Snack::Cookie),
+            ),
+            (
+                "jelly",
+                "水分子果冻",
+                "Water jelly",
+                Action::Feed(Snack::Jelly),
+            ),
+            (
+                "candy",
+                "富勒烯糖球",
+                "Buckyball candy",
+                Action::Feed(Snack::Candy),
+            ),
+            ("play", "玩耍", "Play", Action::Play),
+            ("sleep", "睡觉", "Sleep", Action::Sleep),
+            ("wake", "叫醒", "Wake", Action::Wake),
+        ] {
+            let visible = match action {
+                Action::Pat => true,
+                Action::Wake => sleeping,
+                _ => !sleeping,
+            };
+            button(
+                id,
+                pick(lang, zh, en),
+                PetControl::Care(action),
+                adopted && visible,
+            );
+        }
+        for (id, zh, en, acc) in [
+            ("none", "不戴", "None", Outfit::None),
+            ("goggles", "护目镜", "Goggles", Outfit::Goggles),
+            ("cap", "学位帽", "Graduation cap", Outfit::Cap),
+            ("halo", "星光环", "Star halo", Outfit::Halo),
+        ] {
+            if let Some(btn) = button(id, pick(lang, zh, en), PetControl::Wear(acc), adopted)
+                && let Some((_, level, _, current)) = &garden.pet
+            {
+                set_disabled(&btn, *level < acc.unlock_at());
+                let _ = btn.set_attribute("aria-pressed", bool_str(*current == acc));
+            }
+        }
+        if let Some(el) = self.ensure_switch(&panel, "yejian_pet_buddy", |v| {
+            A11yAction::Pet(PetControl::Buddy(v))
+        }) {
+            set_hidden(&el, !adopted);
+            self.sync_switch(
+                "yejian_pet_buddy",
+                pick(lang, "右下角陪读", "Corner buddy"),
+                garden.buddy,
+            );
+        }
+        self.ensure_switch(&panel, "yejian_pet_still", |v| {
+            A11yAction::Pet(PetControl::ReduceMotion(v))
+        });
+        self.sync_switch(
+            "yejian_pet_still",
+            pick(lang, "减少动态效果", "Reduce motion"),
+            garden.reduced,
+        );
+    }
+
     fn sync_switch(&self, id: &str, label: &str, checked: bool) {
         let Some(el) = self.el(id) else { return };
         let _ = el.set_attribute("aria-label", label);
@@ -887,6 +1051,7 @@ mod tests {
 
     fn sample_snapshot() -> A11ySnapshot {
         A11ySnapshot {
+            garden: None,
             lang: Lang::En,
             brand_collapsed: false,
             has_doc: true,

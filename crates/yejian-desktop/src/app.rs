@@ -89,6 +89,7 @@ pub struct YejianDesktopApp {
     annotation_store: AnnotationStore,
     stats_store: ReadingStatsStore,
     flight_store: FlightLogStore,
+    garden: crate::pet::Garden,
 
     tabs: Vec<DocumentTab>,
     active_tab: usize,
@@ -331,6 +332,13 @@ impl YejianDesktopApp {
             annotation_store,
             stats_store,
             flight_store,
+            garden: crate::pet::Garden::new(
+                if qa_mode && std::env::var_os("YEJIAN_DATA_DIR").is_none() {
+                    Default::default()
+                } else {
+                    yejian_core::pet::Home::load(&yejian_core::default_data_dir())
+                },
+            ),
             tabs: Vec::new(),
             active_tab: 0,
             next_doc_id: 1,
@@ -457,6 +465,7 @@ impl YejianDesktopApp {
                     tab.search.focus_requested = !qa_mode;
                 }
             }
+            InitialPanel::Pet => app.garden.visit(),
             InitialPanel::Toolkit => {
                 app.toolkit_modal.open = true;
             }
@@ -2079,6 +2088,7 @@ impl YejianDesktopApp {
                         );
                     }
                 }
+                ChromeAction::OpenPet => self.garden.visit(),
                 ChromeAction::ToggleToolkit => {
                     self.toolkit_modal.open = !self.toolkit_modal.open;
                 }
@@ -2826,7 +2836,12 @@ impl eframe::App for YejianDesktopApp {
             }
         }
 
-        self.handle_keyboard_shortcuts(&ctx);
+        if self.password_modal.is_some()
+            || self.focus_flight.open
+            || !self.garden.handles_keyboard(&ctx)
+        {
+            self.handle_keyboard_shortcuts(&ctx);
+        }
 
         if self.appearance_open && self.appearance_tab == AppearanceTab::Backgrounds {
             self.ensure_bg_swatches_queued();
@@ -2961,6 +2976,9 @@ impl eframe::App for YejianDesktopApp {
             .frame(central_frame)
             .show(ui, |ui| {
                 central_viewport_rect = ui.available_rect_before_wrap();
+                if self.garden.open {
+                    ui.disable();
+                }
 
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     let theme_opts = tab.appearance.theme_render_options();
@@ -3081,6 +3099,7 @@ impl eframe::App for YejianDesktopApp {
             match wa {
                 WelcomeAction::OpenFileDialog => self.open_file_dialog(),
                 WelcomeAction::OpenSample => self.open_sample_pdf(),
+                WelcomeAction::OpenPet => self.garden.visit(),
                 WelcomeAction::OpenFlight => self.focus_flight.open_boarding(),
                 WelcomeAction::OpenRecentPath(p) => self.open_pdf_path(&p, None, false),
             }
@@ -3229,6 +3248,28 @@ impl eframe::App for YejianDesktopApp {
                 }
                 None => {
                     self.password_modal = Some(modal);
+                }
+            }
+        }
+
+        if self.password_modal.is_none() && !self.toolkit_modal.open && !self.focus_flight.open {
+            let allow_buddy = !self.fullscreen
+                && !self.appearance_open
+                && !self.focus_flight.is_flying()
+                && !self.focus_timer.is_active()
+                && !self
+                    .tabs
+                    .get(self.active_tab)
+                    .is_some_and(|t| t.ink.active() || t.selection.is_some());
+            if self
+                .garden
+                .show(&ctx, &palette, central_viewport_rect, allow_buddy)
+                && !self.qa_mode
+            {
+                let result = self.garden.home.save(&yejian_core::default_data_dir());
+                self.garden.save_failed = result.is_err();
+                if let Err(err) = result {
+                    tracing::warn!("Could not save pet: {err}");
                 }
             }
         }
@@ -3542,6 +3583,7 @@ mod tests {
             annotation_store,
             stats_store,
             flight_store,
+            garden: Default::default(),
             tabs: Vec::new(),
             active_tab: 0,
             next_doc_id: 1,
@@ -3591,6 +3633,64 @@ mod tests {
             qa_mode: false,
             qa_state: None,
         }
+    }
+
+    #[test]
+    fn pet_garden_captures_page_zoom_and_ink_shortcuts_until_dismissed() {
+        let dir = std::env::temp_dir().join(format!("yejian-pet-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = make_test_app(&dir);
+        app.qa_mode = true;
+        app.open_sample_pdf();
+        let ctx = egui::Context::default();
+        configure_fonts_and_base_style(&ctx);
+        app.apply_chrome_actions(&ctx, vec![ChromeAction::OpenPet]);
+        let mut frame = eframe::Frame::_new_kittest();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut draw = |app: &mut YejianDesktopApp, events| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 750.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            draw(&mut app, vec![]);
+        }
+        let zoom = app.tabs[0].zoom_mode;
+        draw(
+            &mut app,
+            vec![
+                key(egui::Key::PageDown),
+                key(egui::Key::P),
+                key(egui::Key::G),
+                egui::Event::PointerMoved(egui::pos2(560., 310.)),
+                egui::Event::Zoom(1.5),
+            ],
+        );
+        assert!(app.garden.open);
+        assert!(!app.focus_flight.open);
+        assert_eq!(app.tabs[0].current_page, 1);
+        assert_eq!(app.tabs[0].zoom_mode, zoom);
+        assert!(!app.tabs[0].ink.active());
+        assert!(app.tabs[0].annotations.ink.is_empty());
+        assert!(app.tabs[0].selection.is_none());
+        draw(&mut app, vec![key(egui::Key::Escape)]);
+        assert!(!app.garden.open);
+        draw(&mut app, vec![key(egui::Key::ArrowRight)]);
+        assert_eq!(app.tabs[0].current_page, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
