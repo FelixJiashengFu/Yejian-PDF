@@ -8,16 +8,16 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use yejian_core::{
     DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, PageRotation,
-    RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianError, encode_image,
-    resolve_background, resolve_paper_ink, search_document,
+    RenderPageRequest, SearchOptions, YejianError, encode_image, resolve_background,
+    resolve_paper_ink, search_document,
 };
 
-use crate::pdf_loader::load_pdf_source;
 use crate::protocol::McpServer;
 use crate::tools::core_tools::execute_bookmarks_notes_action;
 use crate::tools::{
-    count_outline_nodes, extract_pdf_source_args, get_opt_bool, get_opt_f32, get_opt_f64,
-    get_opt_i32, get_opt_str, get_opt_str_raw, get_opt_u32, get_opt_u64,
+    count_outline_nodes, extract_page_text_range, get_opt_bool, get_opt_f32, get_opt_f64,
+    get_opt_i32, get_opt_str, get_opt_str_raw, get_opt_u32, get_opt_u64, load_pdf_for_tool,
+    parse_theme_render_options,
 };
 
 // =============================================================================
@@ -110,15 +110,7 @@ pub async fn tool_app_bootstrap(server: &McpServer) -> Result<Value> {
 // 16. yejian_app_open_pdf (alias: yejian_app_open_document)
 // =============================================================================
 pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let doc = loaded.doc.clone();
     let memory_store = server.memory_store.clone();
@@ -157,15 +149,7 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
 // 17. yejian_app_render_page
 // =============================================================================
 pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let page =
@@ -182,26 +166,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
     let target_width = get_opt_u32(args, "target_width").map(|w| w.clamp(160, 8192));
     let rotation = PageRotation::from_degrees(get_opt_i32(args, "rotation").unwrap_or(0));
 
-    let custom_paper = get_opt_str(args, "custom_paper_color");
-    let custom_ink = get_opt_str(args, "custom_ink_color");
-    let resolved_ink = resolve_paper_ink(
-        get_opt_str(args, "paper_ink").as_deref(),
-        custom_paper.as_deref(),
-        custom_ink.as_deref(),
-    )?;
-
-    let mut theme_opts = ThemeRenderOptions::new(resolved_ink);
-    theme_opts.preserve_images = get_opt_bool(args, "preserve_images").unwrap_or(true);
-    if let Some(c) = get_opt_f32(args, "contrast") {
-        theme_opts.contrast = c;
-    }
-    if let Some(g) = get_opt_f32(args, "gamma") {
-        theme_opts.gamma = g;
-    }
-    if let Some(s) = get_opt_f32(args, "sharpen") {
-        theme_opts.sharpen = s;
-    }
-    let theme_opts = theme_opts.clamped();
+    let theme_opts = parse_theme_render_options(args)?.theme_opts;
 
     let format_str = get_opt_str(args, "format").unwrap_or_else(|| "png".to_string());
     let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Png);
@@ -270,15 +235,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
 // 18. yejian_app_thumbnails (alias: yejian_app_render_thumbnails)
 // =============================================================================
 pub async fn tool_app_thumbnails(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -329,15 +286,7 @@ pub async fn tool_app_search(server: &McpServer, args: &Map<String, Value>) -> R
     let query = get_opt_str_raw(args, "query")
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Missing required parameter \"query\""))?;
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let opts = SearchOptions {
         query,
@@ -480,15 +429,7 @@ pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) 
 // 21. yejian_app_get_outline
 // =============================================================================
 pub async fn tool_app_get_outline(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let doc = loaded.doc.clone();
     let outline = tokio::task::spawn_blocking(move || doc.outline()).await??;
@@ -522,15 +463,7 @@ pub async fn tool_app_bookmarks_notes(
 // 23. yejian_app_read_pages
 // =============================================================================
 pub async fn tool_app_read_pages(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -543,41 +476,18 @@ pub async fn tool_app_read_pages(server: &McpServer, args: &Map<String, Value>) 
         .unwrap_or(4_000)
         .clamp(200, 80_000) as usize;
 
-    let doc = loaded.doc.clone();
-    let (pages_vec, combined_text, truncated) =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, String, bool)> {
-            let mut pages_json = Vec::new();
-            let mut combined = String::new();
-            let mut used = 0usize;
-            let mut was_truncated = false;
+    let (pages_out, truncated) =
+        extract_page_text_range(loaded.doc.clone(), start_page, end_page, max_chars, true).await?;
 
-            for p in start_page..=end_page {
-                let text = doc.extract_plain_text(p)?;
-                let trimmed = text.trim();
-                let len = trimmed.chars().count();
-                if used + len > max_chars && !pages_json.is_empty() {
-                    was_truncated = true;
-                    break;
-                }
-                let final_txt = if len > max_chars {
-                    was_truncated = true;
-                    trimmed.chars().take(max_chars).collect::<String>()
-                } else {
-                    trimmed.to_string()
-                };
-                used += final_txt.chars().count();
-                if !combined.is_empty() {
-                    combined.push_str("\n\n");
-                }
-                combined.push_str(&final_txt);
-                pages_json.push(json!({ "page": p, "text": final_txt }));
-                if was_truncated {
-                    break;
-                }
-            }
-            Ok((pages_json, combined, was_truncated))
-        })
-        .await??;
+    let mut pages_vec = Vec::with_capacity(pages_out.len());
+    let mut combined_text = String::new();
+    for (p, final_txt) in pages_out {
+        if !combined_text.is_empty() {
+            combined_text.push_str("\n\n");
+        }
+        combined_text.push_str(&final_txt);
+        pages_vec.push(json!({ "page": p, "text": final_txt }));
+    }
 
     Ok(json!({
         "content": [{ "type": "text", "text": combined_text.clone() }],

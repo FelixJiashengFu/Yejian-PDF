@@ -11,27 +11,84 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use yejian_core::{
-    BACKGROUNDS, BackgroundGroup, DocumentMemoryPatch, GlobalPreferencesPatch, HighlightColor,
-    HtmlExportOptions, ImageOutputFormat, KEYBOARD_SHORTCUTS, MAX_SPLIT_RANGES, NewReadingSession,
-    PAPER_INKS, PRESET_COMBINATIONS_COUNT, PRODUCT_SCOPE, PageRotation, Polarity, RELEASE_ASSETS,
-    RenderPageRequest, SearchOptions, SplitMode, ThemeRenderOptions, YEJIAN_LEGACY_RELEASE_VERSION,
-    YEJIAN_RELEASE_TAG_URL, YEJIAN_REPO_URL, YEJIAN_RUST_VERSION, atomic_write_file,
-    compose_page_on_scene, compose_thumbnail_grid, encode_image, export_interactive_reader_html,
-    extract_pages, filter_backgrounds, filter_paper_inks, flatten_outline, inspect_pdf_details,
-    make_doc_key, merge_pdfs, now_iso8601, parse_page_ranges_with_limit, recommend_themes,
-    resolve_background, resolve_paper_ink, resolve_safe_local_path, rotate_pages_and_save,
-    search_document, split_pdf, verify_release_asset,
+    BACKGROUNDS, BackgroundGroup, DocumentMemoryPatch, EncodedImage, GlobalPreferencesPatch,
+    HighlightColor, HtmlExportOptions, ImageOutputFormat, KEYBOARD_SHORTCUTS, MAX_SPLIT_RANGES,
+    NewReadingSession, PAPER_INKS, PRESET_COMBINATIONS_COUNT, PRODUCT_SCOPE, PageRotation,
+    Polarity, RELEASE_ASSETS, RenderPageRequest, SearchOptions, SplitMode, ThemeRenderOptions,
+    YEJIAN_LEGACY_RELEASE_VERSION, YEJIAN_RELEASE_TAG_URL, YEJIAN_REPO_URL, YEJIAN_RUST_VERSION,
+    atomic_write_file, compose_page_on_scene, compose_thumbnail_grid, encode_image,
+    export_interactive_reader_html, extract_pages, filter_backgrounds, filter_paper_inks,
+    flatten_outline, inspect_pdf_details, make_doc_key, merge_pdfs, now_iso8601,
+    parse_page_ranges_with_limit, recommend_themes, resolve_background, resolve_paper_ink,
+    resolve_safe_local_path, rotate_pages_and_save, search_document, split_pdf,
+    verify_release_asset,
 };
 
 /// Maximum number of expanded pages accepted in a single `record_session` MCP call.
 const MAX_SESSION_VISITED_PAGES: usize = 1_000;
 
-use crate::pdf_loader::{format_bytes, load_pdf_source};
+use crate::pdf_loader::format_bytes;
 use crate::protocol::McpServer;
 use crate::tools::{
-    count_outline_nodes, extract_pdf_source_args, get_opt_bool, get_opt_f32, get_opt_f64,
-    get_opt_i32, get_opt_str, get_opt_str_raw, get_opt_u32, get_opt_u64, text_result,
+    count_outline_nodes, extract_page_text_range, get_opt_bool, get_opt_f32, get_opt_f64,
+    get_opt_i32, get_opt_str, get_opt_str_raw, get_opt_u32, get_opt_u64, load_pdf_for_tool,
+    parse_theme_render_options, text_result,
 };
+
+struct EncodedImageOutput {
+    width: u32,
+    height: u32,
+    format: ImageOutputFormat,
+    mime_type: &'static str,
+    byte_len: usize,
+    saved_out: Option<PathBuf>,
+    base64_data: Option<String>,
+}
+
+fn save_or_encode_image(
+    encoded: EncodedImage,
+    output_path: Option<&str>,
+    allowed_dirs: &[PathBuf],
+) -> Result<EncodedImageOutput> {
+    let byte_len = encoded.bytes.len();
+    if let Some(out_raw) = output_path {
+        let safe_out = resolve_safe_local_path(out_raw, allowed_dirs)?;
+        atomic_write_file(&safe_out, &encoded.bytes)?;
+        Ok(EncodedImageOutput {
+            width: encoded.width,
+            height: encoded.height,
+            format: encoded.format,
+            mime_type: encoded.mime_type,
+            byte_len,
+            saved_out: Some(safe_out),
+            base64_data: None,
+        })
+    } else {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
+        Ok(EncodedImageOutput {
+            width: encoded.width,
+            height: encoded.height,
+            format: encoded.format,
+            mime_type: encoded.mime_type,
+            byte_len,
+            saved_out: None,
+            base64_data: Some(b64),
+        })
+    }
+}
+
+fn format_image_tool_response(summary: String, output: EncodedImageOutput) -> Value {
+    if let Some(safe_out) = output.saved_out {
+        return text_result(format!("{summary}\nSaved to: {}", safe_out.display()));
+    }
+
+    json!({
+        "content": [
+            { "type": "text", "text": summary },
+            { "type": "image", "data": output.base64_data.unwrap_or_default(), "mimeType": output.mime_type }
+        ]
+    })
+}
 
 // =============================================================================
 // 1. yejian_list_themes
@@ -176,16 +233,8 @@ pub async fn tool_get_product_info(server: &McpServer, args: &Map<String, Value>
 // 3. yejian_pdf_info
 // =============================================================================
 pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
     let include_outline = get_opt_bool(args, "include_outline").unwrap_or(true);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let doc = loaded.doc.clone();
     let memory_store = server.memory_store.clone();
@@ -233,15 +282,7 @@ pub async fn tool_pdf_info(server: &McpServer, args: &Map<String, Value>) -> Res
 // 4. yejian_read_pages
 // =============================================================================
 pub async fn tool_read_pages(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -256,31 +297,8 @@ pub async fn tool_read_pages(server: &McpServer, args: &Map<String, Value>) -> R
         .clamp(500, 80_000) as usize;
     let save_progress = get_opt_bool(args, "save_progress").unwrap_or(false);
 
-    let doc = loaded.doc.clone();
     let (pages_out, truncated) =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<(u32, String)>, bool)> {
-            let mut results = Vec::new();
-            let mut used = 0usize;
-            let mut was_truncated = false;
-            for p in start_page..=end_page {
-                let text = doc.extract_plain_text(p)?;
-                let char_len = text.chars().count();
-                if used + char_len > max_chars && !results.is_empty() {
-                    was_truncated = true;
-                    break;
-                }
-                if char_len > max_chars {
-                    let clipped: String = text.chars().take(max_chars).collect();
-                    results.push((p, clipped));
-                    was_truncated = true;
-                    break;
-                }
-                used += char_len;
-                results.push((p, text));
-            }
-            Ok((results, was_truncated))
-        })
-        .await??;
+        extract_page_text_range(loaded.doc.clone(), start_page, end_page, max_chars, false).await?;
 
     if save_progress && let Some(&(last_read, _)) = pages_out.last() {
         let memory_store = server.memory_store.clone();
@@ -337,15 +355,7 @@ pub async fn tool_search_pdf(server: &McpServer, args: &Map<String, Value>) -> R
     let query = get_opt_str_raw(args, "query")
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Missing required parameter \"query\" / 缺少搜索关键词 query"))?;
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let opts = SearchOptions {
         query,
@@ -366,15 +376,7 @@ pub async fn tool_search_pdf(server: &McpServer, args: &Map<String, Value>) -> R
 // 6. yejian_render_page
 // =============================================================================
 pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let page = get_opt_u32(args, "page").unwrap_or(1);
@@ -403,26 +405,11 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
         None
     };
 
-    let custom_paper = get_opt_str(args, "custom_paper_color");
-    let custom_ink = get_opt_str(args, "custom_ink_color");
-    let resolved_ink = resolve_paper_ink(
-        get_opt_str(args, "paper_ink").as_deref(),
-        custom_paper.as_deref(),
-        custom_ink.as_deref(),
-    )?;
-
-    let mut theme_opts = ThemeRenderOptions::new(resolved_ink.clone());
-    theme_opts.preserve_images = get_opt_bool(args, "preserve_images").unwrap_or(true);
-    if let Some(c) = get_opt_f32(args, "contrast") {
-        theme_opts.contrast = c;
-    }
-    if let Some(g) = get_opt_f32(args, "gamma") {
-        theme_opts.gamma = g;
-    }
-    if let Some(s) = get_opt_f32(args, "sharpen") {
-        theme_opts.sharpen = s;
-    }
-    let theme_opts = theme_opts.clamped();
+    let parsed_theme = parse_theme_render_options(args)?;
+    let theme_opts = parsed_theme.theme_opts;
+    let custom_paper = parsed_theme.custom_paper_color;
+    let custom_ink = parsed_theme.custom_ink_color;
+    let resolved_ink = &theme_opts.paper_ink;
 
     let dim_percent = get_opt_f32(args, "dim_percent")
         .unwrap_or(0.0)
@@ -437,45 +424,20 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
     let doc = loaded.doc.clone();
     let theme_opts_render = theme_opts.clone();
     let allowed_dirs = server.config.allowed_dirs.clone();
-    let (width, height, encoded_format, mime_type, byte_len, saved_out, b64) =
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            let req = RenderPageRequest::at_scale(page, scale)
-                .with_rotation(rotation)
-                .with_image_boxes(theme_opts_render.preserve_images);
-            let bmp = doc.render_page_themed(&req, &theme_opts_render)?;
-            let composed = if let Some(bg) = bg_preset {
-                compose_page_on_scene(&bmp.image, bg, dim_percent, blur_px)
-            } else {
-                bmp.image
-            };
-            let encoded = encode_image(&composed, format)?;
-            let byte_len = encoded.bytes.len();
-            if let Some(out_raw) = output_path {
-                let safe_out = resolve_safe_local_path(&out_raw, &allowed_dirs)?;
-                atomic_write_file(&safe_out, &encoded.bytes)?;
-                Ok((
-                    encoded.width,
-                    encoded.height,
-                    encoded.format,
-                    encoded.mime_type,
-                    byte_len,
-                    Some(safe_out),
-                    None,
-                ))
-            } else {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-                Ok((
-                    encoded.width,
-                    encoded.height,
-                    encoded.format,
-                    encoded.mime_type,
-                    byte_len,
-                    None,
-                    Some(b64),
-                ))
-            }
-        })
-        .await??;
+    let output = tokio::task::spawn_blocking(move || -> Result<EncodedImageOutput> {
+        let req = RenderPageRequest::at_scale(page, scale)
+            .with_rotation(rotation)
+            .with_image_boxes(theme_opts_render.preserve_images);
+        let bmp = doc.render_page_themed(&req, &theme_opts_render)?;
+        let composed = if let Some(bg) = bg_preset {
+            compose_page_on_scene(&bmp.image, bg, dim_percent, blur_px)
+        } else {
+            bmp.image
+        };
+        let encoded = encode_image(&composed, format)?;
+        save_or_encode_image(encoded, output_path.as_deref(), &allowed_dirs)
+    })
+    .await??;
 
     if save_progress {
         let memory_store = server.memory_store.clone();
@@ -512,8 +474,8 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
         page,
         total_pages,
         loaded.doc.backend_name(),
-        width,
-        height,
+        output.width,
+        output.height,
         zoom,
         dpr,
         rotation.degrees(),
@@ -521,23 +483,11 @@ pub async fn tool_render_page(server: &McpServer, args: &Map<String, Value>) -> 
         resolved_ink.id,
         resolved_ink.name_zh,
         theme_opts.preserve_images,
-        encoded_format.as_str(),
-        format_bytes(byte_len as u64)
+        output.format.as_str(),
+        format_bytes(output.byte_len as u64)
     );
 
-    if let Some(safe_out) = saved_out {
-        return Ok(text_result(format!(
-            "{summary}\nSaved to: {}",
-            safe_out.display()
-        )));
-    }
-
-    Ok(json!({
-        "content": [
-            { "type": "text", "text": summary },
-            { "type": "image", "data": b64.unwrap_or_default(), "mimeType": mime_type }
-        ]
-    }))
+    Ok(format_image_tool_response(summary, output))
 }
 
 // =============================================================================
@@ -547,15 +497,7 @@ pub async fn tool_render_thumbnails(
     server: &McpServer,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -580,62 +522,29 @@ pub async fn tool_render_thumbnails(
     let thumb_width = (220.0 * dpr).round().clamp(160.0, 720.0) as u32;
     let doc = loaded.doc.clone();
     let allowed_dirs = server.config.allowed_dirs.clone();
-    let (width, height, mime_type, byte_len, saved_out, b64) =
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            let mut thumbs = Vec::with_capacity((end_page - start_page + 1) as usize);
-            for p in start_page..=end_page {
-                let req = RenderPageRequest::at_width(p, thumb_width)
-                    .with_image_boxes(theme_opts.preserve_images);
-                let bmp = doc.render_page_themed(&req, &theme_opts)?;
-                thumbs.push((p, bmp.image));
-            }
-            let grid_img = compose_thumbnail_grid(&thumbs, columns, bg_preset);
-            let encoded = encode_image(&grid_img, format)?;
-            let byte_len = encoded.bytes.len();
-            if let Some(out_raw) = output_path {
-                let safe_out = resolve_safe_local_path(&out_raw, &allowed_dirs)?;
-                atomic_write_file(&safe_out, &encoded.bytes)?;
-                Ok((
-                    encoded.width,
-                    encoded.height,
-                    encoded.mime_type,
-                    byte_len,
-                    Some(safe_out),
-                    None,
-                ))
-            } else {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-                Ok((
-                    encoded.width,
-                    encoded.height,
-                    encoded.mime_type,
-                    byte_len,
-                    None,
-                    Some(b64),
-                ))
-            }
-        })
-        .await??;
+    let output = tokio::task::spawn_blocking(move || -> Result<EncodedImageOutput> {
+        let mut thumbs = Vec::with_capacity((end_page - start_page + 1) as usize);
+        for p in start_page..=end_page {
+            let req = RenderPageRequest::at_width(p, thumb_width)
+                .with_image_boxes(theme_opts.preserve_images);
+            let bmp = doc.render_page_themed(&req, &theme_opts)?;
+            thumbs.push((p, bmp.image));
+        }
+        let grid_img = compose_thumbnail_grid(&thumbs, columns, bg_preset);
+        let encoded = encode_image(&grid_img, format)?;
+        save_or_encode_image(encoded, output_path.as_deref(), &allowed_dirs)
+    })
+    .await??;
 
     let summary = format!(
-        "Thumbnail grid for {}: pages {start_page}-{end_page} of {total_pages} ({width}x{height}, dpr={dpr:.2}, {})",
+        "Thumbnail grid for {}: pages {start_page}-{end_page} of {total_pages} ({}x{}, dpr={dpr:.2}, {})",
         loaded.doc.file_name(),
-        format_bytes(byte_len as u64)
+        output.width,
+        output.height,
+        format_bytes(output.byte_len as u64)
     );
 
-    if let Some(safe_out) = saved_out {
-        return Ok(text_result(format!(
-            "{summary}\nSaved to: {}",
-            safe_out.display()
-        )));
-    }
-
-    Ok(json!({
-        "content": [
-            { "type": "text", "text": summary },
-            { "type": "image", "data": b64.unwrap_or_default(), "mimeType": mime_type }
-        ]
-    }))
+    Ok(format_image_tool_response(summary, output))
 }
 
 // =============================================================================
@@ -775,15 +684,7 @@ pub async fn tool_export_reader_html(
     server: &McpServer,
     args: &Map<String, Value>,
 ) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
     let output_path = get_opt_str(args, "output_path");
 
     let opts = HtmlExportOptions {
@@ -836,15 +737,7 @@ pub async fn tool_export_reader_html(
 // 10. yejian_get_outline (NEW Model-Visible Tool)
 // =============================================================================
 pub async fn tool_get_outline(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
     let doc = loaded.doc.clone();
     let outline_tree = tokio::task::spawn_blocking(move || doc.outline()).await??;
     let total_items = count_outline_nodes(&outline_tree);
