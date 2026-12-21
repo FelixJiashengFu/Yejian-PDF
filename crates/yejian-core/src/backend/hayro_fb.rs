@@ -113,23 +113,6 @@ fn pixmap_to_rgba(pixmap: Pixmap) -> RgbaImage {
     RgbaImage::from_raw(w, h, raw).unwrap_or_else(|| RgbaImage::new(w.max(1), h.max(1)))
 }
 
-fn decode_pdf_bytes(bytes: &[u8]) -> Option<String> {
-    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        let u16s: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(u16::from_be_bytes)
-            .collect();
-        let s = String::from_utf16_lossy(&u16s).trim().to_string();
-        (!s.is_empty()).then_some(s)
-    } else {
-        let s = String::from_utf8_lossy(bytes).trim().to_string();
-        (!s.is_empty()).then_some(s)
-    }
-}
-
 impl PdfBackendImpl for HayroDocument {
     fn backend_kind(&self) -> BackendKind {
         BackendKind::HayroFallback
@@ -160,12 +143,30 @@ impl PdfBackendImpl for HayroDocument {
             )
         };
         Ok(PdfMetadata {
-            title: meta.title.as_deref().and_then(decode_pdf_bytes),
-            author: meta.author.as_deref().and_then(decode_pdf_bytes),
-            subject: meta.subject.as_deref().and_then(decode_pdf_bytes),
-            keywords: meta.keywords.as_deref().and_then(decode_pdf_bytes),
-            creator: meta.creator.as_deref().and_then(decode_pdf_bytes),
-            producer: meta.producer.as_deref().and_then(decode_pdf_bytes),
+            title: meta
+                .title
+                .as_deref()
+                .and_then(crate::toolkit::decode_pdf_bytes),
+            author: meta
+                .author
+                .as_deref()
+                .and_then(crate::toolkit::decode_pdf_bytes),
+            subject: meta
+                .subject
+                .as_deref()
+                .and_then(crate::toolkit::decode_pdf_bytes),
+            keywords: meta
+                .keywords
+                .as_deref()
+                .and_then(crate::toolkit::decode_pdf_bytes),
+            creator: meta
+                .creator
+                .as_deref()
+                .and_then(crate::toolkit::decode_pdf_bytes),
+            producer: meta
+                .producer
+                .as_deref()
+                .and_then(crate::toolkit::decode_pdf_bytes),
             creation_date: meta.creation_date.as_ref().map(fmt_dt),
             modification_date: meta.modification_date.as_ref().map(fmt_dt),
         })
