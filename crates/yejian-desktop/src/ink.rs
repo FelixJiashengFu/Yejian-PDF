@@ -583,7 +583,7 @@ pub fn toolbar(
 
         if ui
             .add_enabled_ui(page_stroke_count > 0, |ui| {
-                danger_icon_button(
+                glass_ui::danger_icon_button(
                     ui,
                     IconKind::Trash,
                     tr("清除本页手写…", "Clear handwriting on this page…"),
@@ -622,39 +622,6 @@ pub fn toolbar(
     out
 }
 
-/// Coral-tinted icon button used for destructive Clear Page action in the ink toolbar.
-fn danger_icon_button(
-    ui: &mut egui::Ui,
-    icon: IconKind,
-    tooltip: &str,
-    palette: &YejianPalette,
-    size: f32,
-) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let enabled = ui.is_enabled();
-        let hovered = enabled && resp.hovered();
-        if hovered {
-            ui.painter().rect_filled(
-                rect.shrink(1.0),
-                CornerRadius::same((size * 0.5).round() as u8),
-                palette.danger.gamma_multiply(0.18),
-            );
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let fg = if !enabled {
-            palette.text_muted.gamma_multiply(0.45)
-        } else if hovered {
-            palette.danger
-        } else {
-            palette.danger.gamma_multiply(0.88)
-        };
-        let icon_rect = Rect::from_center_size(rect.center(), egui::Vec2::splat(size * 0.5));
-        crate::icons::paint_icon(ui.painter(), icon_rect, icon, fg);
-    }
-    resp.on_hover_text(tooltip)
-}
-
 /// Centered frosted confirmation dialog shown before clearing handwriting on a page.
 /// Returns `Some(page)` if the user confirms clearing, `None` otherwise.
 pub fn show_clear_page_dialog(
@@ -663,27 +630,13 @@ pub fn show_clear_page_dialog(
     palette: &YejianPalette,
 ) -> Option<u32> {
     let (page, count) = state.confirm_clear_page?;
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.confirm_clear_page = None;
-        return None;
-    }
-
     let screen = ctx.content_rect();
-    let scrim = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Middle,
-        egui::Id::unique("yejian_clear_page_scrim"),
-    ));
-    scrim.rect_filled(
-        screen,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(6, 12, 16, if palette.is_dark { 115 } else { 70 }),
-    );
 
     let mut confirmed = false;
     let mut cancelled = false;
-    egui::Area::new(egui::Id::unique("yejian_clear_page_dialog"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+    let modal_resp = egui::Modal::new(egui::Id::unique("yejian_clear_page_dialog"))
+        .frame(egui::Frame::NONE)
+        .backdrop_color(glass_ui::scrim(palette))
         .show(ctx, |ui| {
             crate::style::floating_glass(ui, palette, 18.0, egui::Margin::same(20), |ui| {
                 ui.set_width((screen.width() - 48.0).clamp(260.0, 352.0));
@@ -750,7 +703,7 @@ pub fn show_clear_page_dialog(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        if danger_button(
+                        if glass_ui::danger_button(
                             ui,
                             tr("清除本页", "Clear page"),
                             palette,
@@ -771,54 +724,11 @@ pub fn show_clear_page_dialog(
         state.confirm_clear_page = None;
         Some(page)
     } else {
-        if cancelled {
+        if cancelled || modal_resp.should_close() {
             state.confirm_clear_page = None;
         }
         None
     }
-}
-
-/// Coral-tinted confirmation button for destructive actions.
-fn danger_button(ui: &mut egui::Ui, label: &str, palette: &YejianPalette) -> Response {
-    let font = egui::FontId::proportional(13.0);
-    let fg = Color32::from_rgb(255, 240, 238);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let size = vec2(galley.size().x + 28.0, 32.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let base = if palette.is_dark {
-            Color32::from_rgb(168, 28, 34)
-        } else {
-            Color32::from_rgb(204, 44, 42)
-        };
-        let fill = if resp.is_pointer_button_down_on() {
-            base.gamma_multiply(0.85)
-        } else if resp.hovered() {
-            Color32::from_rgb(
-                base.r().saturating_add(18),
-                base.g().saturating_add(8),
-                base.b().saturating_add(8),
-            )
-        } else {
-            base
-        };
-        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().galley(
-            rect.center() - galley.size() * 0.5,
-            galley,
-            fg,
-        );
-    }
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
 }
 
 fn brush_swatch(
@@ -827,75 +737,79 @@ fn brush_swatch(
     selected: bool,
     palette: &YejianPalette,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(31.0, 36.0), Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::Role::RadioButton,
-            true,
-            selected,
-            tr(b.name_zh, b.name_en),
-        )
-    });
-    let c = hex_to_color32(b.color);
-    let painter = ui.painter();
-    let lift = if selected {
-        3.0
-    } else if resp.hovered() {
-        1.5
-    } else {
-        0.0
-    };
-    if selected || resp.hovered() || resp.has_focus() {
-        painter.rect_filled(
-            rect,
-            8,
-            if selected {
-                palette.accent.gamma_multiply(0.14)
+    glass_ui::swatch_button(
+        ui,
+        vec2(31.0, 36.0),
+        8.0,
+        egui::Role::RadioButton,
+        tr(b.name_zh, b.name_en),
+        selected,
+        palette,
+        |ui, rect, resp| {
+            let c = hex_to_color32(b.color);
+            let painter = ui.painter();
+            let lift = if selected {
+                3.0
+            } else if resp.hovered() {
+                1.5
             } else {
-                palette.card_hover
-            },
-        );
-    }
-    // Pens have a fine nib, highlighters a bevelled edge. The colored barrel
-    // remains visible even when the swatch nearly matches the paper.
-    let center = rect.center() - vec2(0.0, lift);
-    let p = |x, y| center + vec2(x, y);
-    let marker = b.tool == InkTool::Highlighter;
-    let half = if marker { 7.0 } else { 5.2 };
-    let edge = Stroke::new(0.8, palette.border_strong.gamma_multiply(0.6));
-    let tip = if marker {
-        vec![p(-4.8, -10.0), p(4.8, -13.0), p(4.8, -4.0), p(-4.8, -4.0)]
-    } else {
-        vec![p(0.0, -13.0), p(half, -4.0), p(-half, -4.0)]
-    };
-    painter.add(egui::Shape::convex_polygon(tip, c, edge));
-    let barrel = Rect::from_min_max(p(-half, -4.0), p(half, 11.0));
-    painter.rect_filled(barrel, CornerRadius::same(2), c);
-    painter.rect_stroke(barrel, 2, edge, egui::StrokeKind::Inside);
-    painter.line_segment(
-        [p(-half + 2.0, -2.0), p(-half + 2.0, 9.0)],
-        Stroke::new(1.3, Color32::from_white_alpha(90)),
-    );
-    painter.line_segment(
-        [p(-half, -3.0), p(half, -3.0)],
-        Stroke::new(1.6, Color32::from_white_alpha(150)),
-    );
-    if marker {
-        crate::icons::paint_icon(
-            painter,
-            Rect::from_center_size(p(0.0, 4.0), vec2(10.0, 10.0)),
-            IconKind::Highlighter,
-            Color32::from_black_alpha(125),
-        );
-    }
-    if selected {
-        painter.rect_filled(
-            Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(14.0, 2.5)),
-            2,
-            palette.accent,
-        );
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                0.0
+            };
+            if selected || resp.hovered() {
+                painter.rect_filled(
+                    rect,
+                    8,
+                    if selected {
+                        palette.accent.gamma_multiply(0.14)
+                    } else {
+                        palette.card_hover
+                    },
+                );
+            }
+            // Pens have a fine nib, highlighters a bevelled edge. The colored barrel
+            // remains visible even when the swatch nearly matches the paper.
+            let center = rect.center() - vec2(0.0, lift);
+            let p = |x, y| center + vec2(x, y);
+            let marker = b.tool == InkTool::Highlighter;
+            let half = if marker { 7.0 } else { 5.2 };
+            let edge = Stroke::new(0.8, palette.border_strong.gamma_multiply(0.6));
+            let tip = if marker {
+                vec![p(-4.8, -10.0), p(4.8, -13.0), p(4.8, -4.0), p(-4.8, -4.0)]
+            } else {
+                vec![p(0.0, -13.0), p(half, -4.0), p(-half, -4.0)]
+            };
+            painter.add(egui::Shape::convex_polygon(tip, c, edge));
+            let barrel = Rect::from_min_max(p(-half, -4.0), p(half, 11.0));
+            painter.rect_filled(barrel, CornerRadius::same(2), c);
+            painter.rect_stroke(barrel, 2, edge, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [p(-half + 2.0, -2.0), p(-half + 2.0, 9.0)],
+                Stroke::new(1.3, Color32::from_white_alpha(90)),
+            );
+            painter.line_segment(
+                [p(-half, -3.0), p(half, -3.0)],
+                Stroke::new(1.6, Color32::from_white_alpha(150)),
+            );
+            if marker {
+                crate::icons::paint_icon(
+                    painter,
+                    Rect::from_center_size(p(0.0, 4.0), vec2(10.0, 10.0)),
+                    IconKind::Highlighter,
+                    Color32::from_black_alpha(125),
+                );
+            }
+            if selected {
+                painter.rect_filled(
+                    Rect::from_center_size(
+                        rect.center_bottom() - vec2(0.0, 3.0),
+                        vec2(14.0, 2.5),
+                    ),
+                    2,
+                    palette.accent,
+                );
+            }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -959,5 +873,83 @@ mod tests {
         );
         assert_eq!(s.page, 1);
         assert_eq!(s.points[0], [0.1235, 0.9877, 0.33]);
+    }
+
+    #[test]
+    fn clear_page_dialog_uses_modal_layer_and_closes_on_escape() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut state = InkState::default();
+        state.confirm_clear_page = Some((2, 3));
+
+        // Frame 1 performs egui::Area's initial sizing pass; frame 2 paints the centered modal.
+        let mut sizing = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(show_clear_page_dialog(ui.ctx(), &mut state, &palette), None);
+            },
+        );
+        sizing.textures_delta.clear();
+
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(show_clear_page_dialog(ui.ctx(), &mut state, &palette), None);
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            ctx.memory(|m| m.top_modal_layer()).is_some(),
+            "show_clear_page_dialog must register an egui::Modal layer to trap focus"
+        );
+        assert_eq!(state.confirm_clear_page, Some((2, 3)));
+
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit tree update expected");
+        let button_labels: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+            .filter_map(|(_, n)| n.label())
+            .collect();
+        assert!(
+            button_labels.contains(&tr("清除本页", "Clear page")),
+            "modal should expose localized Clear page button, got {button_labels:?}"
+        );
+        assert!(
+            button_labels.contains(&tr("取消", "Cancel")),
+            "modal should expose localized Cancel button, got {button_labels:?}"
+        );
+
+        // Pressing Escape closes the modal cleanly.
+        let esc_input = egui::RawInput {
+            screen_rect: Some(viewport),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut esc_out = ctx.run_ui(esc_input, |ui| {
+            assert_eq!(show_clear_page_dialog(ui.ctx(), &mut state, &palette), None);
+        });
+        esc_out.textures_delta.clear();
+        assert_eq!(
+            state.confirm_clear_page, None,
+            "Escape should dismiss clear-page modal"
+        );
     }
 }
