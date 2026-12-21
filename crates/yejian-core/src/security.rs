@@ -36,10 +36,6 @@ impl RgbColor {
         [self.r, self.g, self.b]
     }
 
-    pub fn to_hex(self) -> String {
-        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
-    }
-
     /// Rec.601 sRGB luminance in `0.0..=1.0`.
     pub fn luma_rec601(self) -> f32 {
         (0.299 * f32::from(self.r) + 0.587 * f32::from(self.g) + 0.114 * f32::from(self.b)) / 255.0

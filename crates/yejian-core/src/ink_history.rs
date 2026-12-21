@@ -81,10 +81,6 @@ impl InkHistory {
         self.undo_stack.len()
     }
 
-    pub fn redo_len(&self) -> usize {
-        self.redo_stack.len()
-    }
-
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();

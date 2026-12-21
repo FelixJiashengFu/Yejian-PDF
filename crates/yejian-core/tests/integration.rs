@@ -181,7 +181,9 @@ fn theme_smart_image_preservation_and_clarity_controls() {
     let night = resolve_paper_ink(Some("night"), None, None).unwrap();
 
     // Classic duotone recolors the red image into monochrome slate
-    let classic = apply_theme_to_image(&img, &ThemeRenderOptions::classic(night.clone()), &rects);
+    let mut classic_opts = ThemeRenderOptions::new(night.clone());
+    classic_opts.preserve_images = false;
+    let classic = apply_theme_to_image(&img, &classic_opts, &rects);
     let classic_fig = classic.get_pixel(85, 40);
     let classic_chroma = classic_fig[0].max(classic_fig[1]).max(classic_fig[2])
         - classic_fig[0].min(classic_fig[1]).min(classic_fig[2]);
@@ -215,7 +217,9 @@ fn theme_smart_image_preservation_and_clarity_controls() {
 
     // Night Color preserves hue via true HSL lightness inversion (red stays reddish, NOT cyan!)
     let night_color = resolve_paper_ink(Some("night_color"), None, None).unwrap();
-    let nc = apply_theme_to_image(&img, &ThemeRenderOptions::classic(night_color), &[]);
+    let mut nc_opts = ThemeRenderOptions::new(night_color);
+    nc_opts.preserve_images = false;
+    let nc = apply_theme_to_image(&img, &nc_opts, &[]);
     let nc_fig = nc.get_pixel(85, 40);
     assert!(
         nc_fig[0] > nc_fig[1] + 40 && nc_fig[0] > nc_fig[2] + 40,
@@ -1485,16 +1489,13 @@ fn auto_engine_scene_composition_thumbnail_grid_and_image_codecs() {
     let grid = compose_thumbnail_grid(&[(1, p1.image.clone()), (2, p2.image.clone())], 2, starry);
     assert!(grid.width() >= p1.width * 2);
 
-    // PNG / JPEG / WebP encoding + SIMD Lanczos resize
+    // PNG / JPEG / WebP encoding
     let png = encode_image(&p1.image, ImageOutputFormat::Png).unwrap();
     let jpg = encode_image(&p1.image, ImageOutputFormat::Jpeg).unwrap();
     let webp = encode_image(&p1.image, ImageOutputFormat::Webp).unwrap();
     assert_eq!(&png.bytes[0..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(&jpg.bytes[0..2], b"\xFF\xD8");
     assert_eq!(&webp.bytes[0..4], b"RIFF");
-
-    let resized = resize_rgba_lanczos(&p1.image, 160, 220).unwrap();
-    assert_eq!(resized.dimensions(), (160, 220));
 }
 
 // ============================================================================

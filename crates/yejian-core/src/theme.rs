@@ -88,17 +88,6 @@ impl ThemeRenderOptions {
         }
     }
 
-    pub fn classic(paper_ink: ResolvedPaperInk) -> Self {
-        Self {
-            paper_ink,
-            preserve_images: false,
-            smart_diagram_adaptive: false,
-            contrast: 1.0,
-            gamma: 1.0,
-            sharpen: 0.0,
-        }
-    }
-
     pub fn clamped(&self) -> Self {
         Self {
             paper_ink: self.paper_ink.clone(),
@@ -2173,21 +2162,4 @@ pub fn encode_image(img: &RgbaImage, format: ImageOutputFormat) -> Result<Encode
         width: img.width(),
         height: img.height(),
     })
-}
-
-/// Resize an `RgbaImage` cleanly using SIMD `fast_image_resize` Lanczos3.
-pub fn resize_rgba_lanczos(src: &RgbaImage, target_w: u32, target_h: u32) -> Result<RgbaImage> {
-    let tw = target_w.max(1);
-    let th = target_h.max(1);
-    if src.width() == tw && src.height() == th {
-        return Ok(src.clone());
-    }
-    let src_dyn = DynamicImage::ImageRgba8(src.clone());
-    let mut dst_dyn = DynamicImage::new_rgba8(tw, th);
-    let mut resizer = Resizer::new();
-    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
-    resizer
-        .resize(&src_dyn, &mut dst_dyn, &opts)
-        .map_err(|e| YejianError::Image(format!("Lanczos resize failed: {e}")))?;
-    Ok(dst_dyn.to_rgba8())
 }
