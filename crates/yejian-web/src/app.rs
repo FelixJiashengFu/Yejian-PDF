@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke,
-    StrokeKind, TextureHandle, TextureOptions, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
 use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
@@ -26,10 +26,13 @@ use crate::flight::{
 use crate::glass::{self, Surface};
 use crate::glass_ui::{self, Seg};
 use crate::i18n::{Lang, tr};
-use crate::icons::{IconKind, draw_yejian_seal, paint_icon};
+use crate::icons::{IconKind, draw_yejian_seal};
 use crate::idb::{self, InkStorageEvent, InkStorageInbox};
 use crate::ink::{InkEvent, InkMode, InkState};
 use crate::platform::{self, Inbox, Incoming};
+use crate::shared_ui::{
+    self, PasswordPromptAction, StorageErrorBannerAction, truncate_label, upload_rgba_texture,
+};
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, floating_glass,
     hex_to_color32, kai,
@@ -270,15 +273,6 @@ struct WebPasswordModal {
     password_input: String,
     error_message: Option<String>,
     focus_requested: bool,
-}
-
-enum WebPasswordAction {
-    Submit {
-        name: String,
-        bytes: Vec<u8>,
-        password: String,
-    },
-    Cancel,
 }
 
 /// Active floating HUD geometry collected during a frame so toasts never collide with chrome.
@@ -713,11 +707,11 @@ impl WebReaderApp {
             return;
         }
         let img = render_background(w, h, self.background(), 0.0, 0.0);
-        let tex = upload(ctx, "web-backdrop", &img, TextureOptions::LINEAR);
-        let frost = upload(
+        let tex = upload_rgba_texture(ctx, "web-backdrop", &img, TextureOptions::LINEAR);
+        let frost = upload_rgba_texture(
             ctx,
             "web-backdrop-frost",
-            &make_frost(&img),
+            &yejian_core::make_frost_backdrop(&img),
             TextureOptions::LINEAR,
         );
         self.backdrop = Some(Backdrop { key, tex, frost });
@@ -746,9 +740,9 @@ impl WebReaderApp {
             RenderPageRequest::at_width(page, width_px).with_max_dimension(MAX_TEXTURE_PX as u32);
         match doc.doc.render_page_themed(&req, &theme) {
             Ok(bmp) => {
-                let tex = upload(
+                let tex = upload_rgba_texture(
                     ctx,
-                    &format!("page-{page}"),
+                    format!("page-{page}"),
                     &bmp.image,
                     TextureOptions::LINEAR,
                 );
@@ -1338,7 +1332,7 @@ impl WebReaderApp {
                     ui.add_space(6.0);
                     let name = doc.doc.file_name().to_string();
                     ui.label(
-                        RichText::new(truncate(&name, if narrow { 14 } else { 36 }))
+                        RichText::new(truncate_label(&name, if narrow { 14 } else { 36 }))
                             .font(kai(14.5))
                             .color(palette.text_primary),
                     );
@@ -1926,67 +1920,20 @@ impl WebReaderApp {
         } else {
             tr("无法保存最新更改", "Could not save latest changes")
         };
-        let mut do_retry = false;
-        let mut do_export = false;
-        let mut do_dismiss = false;
-        egui::Area::new(egui::Id::unique("yejian-web-storage-error"))
-            .order(egui::Order::Foreground)
-            .anchor(Align2::RIGHT_TOP, vec2(-16.0, TOP_BAR_H + 10.0))
-            .show(ctx, |ui| {
-                let inner = floating_glass(ui, palette, 20.0, Margin::symmetric(14, 7), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let (icon_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
-                        paint_icon(ui.painter(), icon_rect, IconKind::Alert, palette.danger);
-                        ui.label(RichText::new(label).size(12.5).color(palette.text_primary))
-                            .on_hover_text(&err_detail);
-                        if glass_ui::chip(ui, None, tr("重试", "Retry"), false, palette, 24.0)
-                            .clicked()
-                        {
-                            do_retry = true;
-                        }
-                        if glass_ui::chip(
-                            ui,
-                            None,
-                            tr("导出备份", "Export backup"),
-                            true,
-                            palette,
-                            24.0,
-                        )
-                        .clicked()
-                        {
-                            do_export = true;
-                        }
-                        if glass_ui::icon_button(
-                            ui,
-                            IconKind::Close,
-                            tr("关闭提示", "Dismiss"),
-                            false,
-                            palette,
-                            22.0,
-                        )
-                        .clicked()
-                        {
-                            do_dismiss = true;
-                        }
-                    });
-                });
-                ui.painter().rect_stroke(
-                    inner.response.rect,
-                    CornerRadius::same(20),
-                    Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
-                    StrokeKind::Inside,
-                );
-            });
-        if do_retry {
-            self.retry_failed_ink_saves(ctx);
-        }
-        if do_export {
-            self.export_ink_backup(ctx);
-        }
-        if do_dismiss {
-            self.storage_error = None;
+        match shared_ui::show_storage_error_banner(
+            ctx,
+            egui::Id::unique("yejian-web-storage-error"),
+            vec2(-16.0, TOP_BAR_H + 10.0),
+            label,
+            &err_detail,
+            None,
+            Some(tr("导出备份", "Export backup")),
+            palette,
+        ) {
+            StorageErrorBannerAction::Retry => self.retry_failed_ink_saves(ctx),
+            StorageErrorBannerAction::Secondary => self.export_ink_backup(ctx),
+            StorageErrorBannerAction::Dismiss => self.storage_error = None,
+            StorageErrorBannerAction::None => {}
         }
     }
 
@@ -1994,119 +1941,24 @@ impl WebReaderApp {
         let Some(mut modal) = self.password_modal.take() else {
             return;
         };
-        let mut action: Option<WebPasswordAction> = None;
-
-        egui::Modal::new(egui::Id::unique("yejian_web_password_modal"))
-            .frame(egui::Frame::NONE)
-            .backdrop_color(glass_ui::scrim(palette))
-            .show(ctx, |ui| {
-                glass_ui::card(
-                    ui,
-                    palette
-                        .glass(Surface::Panel)
-                        .radius(26.0)
-                        .frost(false)
-                        .cover(0.95),
-                    Margin::same(20),
-                    |ui| {
-                        ui.set_width((ctx.content_rect().width() - 72.0).clamp(212.0, 360.0));
-                        ui.horizontal(|ui| {
-                            let (ir, _) =
-                                ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                            ui.painter().add(
-                                palette
-                                    .glass(Surface::Lens)
-                                    .radius(12.0)
-                                    .tint(palette.accent)
-                                    .shape(ui.ctx(), ir),
-                            );
-                            paint_icon(
-                                ui.painter(),
-                                ir.shrink(10.0),
-                                IconKind::Lock,
-                                palette.accent_fg,
-                            );
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(
-                                    RichText::new(tr("受密码保护的 PDF", "Password-protected PDF"))
-                                        .size(15.0)
-                                        .strong()
-                                        .color(palette.text_primary),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&modal.name)
-                                            .size(12.0)
-                                            .color(palette.text_secondary),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&modal.name);
-                            });
-                        });
-
-                        ui.add_space(10.0);
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut modal.password_input)
-                                .password(true)
-                                .desired_width(f32::INFINITY)
-                                .margin(Margin::symmetric(12, 8))
-                                .hint_text(tr("输入打开密码", "Enter the PDF password")),
-                        );
-                        if modal.focus_requested {
-                            resp.request_focus();
-                            modal.focus_requested = false;
-                        }
-
-                        if let Some(err) = &modal.error_message {
-                            ui.add_space(6.0);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(err).size(12.0).color(palette.danger),
-                                )
-                                .wrap(),
-                            );
-                        }
-
-                        ui.add_space(10.0);
-                        let submit_enter =
-                            resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 30.0),
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                if glass_ui::button(ui, tr("解锁打开", "Unlock"), true, palette)
-                                    .clicked()
-                                    || submit_enter
-                                {
-                                    action = Some(WebPasswordAction::Submit {
-                                        name: modal.name.clone(),
-                                        bytes: modal.bytes.clone(),
-                                        password: modal.password_input.clone(),
-                                    });
-                                }
-                                if glass_ui::button(ui, tr("取消", "Cancel"), false, palette)
-                                    .clicked()
-                                {
-                                    action = Some(WebPasswordAction::Cancel);
-                                }
-                            },
-                        );
-                    },
+        match shared_ui::show_password_modal(
+            ctx,
+            egui::Id::unique("yejian_web_password_modal"),
+            &modal.name,
+            &mut modal.password_input,
+            &mut modal.focus_requested,
+            modal.error_message.as_deref(),
+            palette,
+        ) {
+            Some(PasswordPromptAction::Submit) => {
+                self.open_bytes(
+                    ctx,
+                    modal.name,
+                    modal.bytes,
+                    Some(modal.password_input.as_str()),
                 );
-            });
-
-        match action {
-            Some(WebPasswordAction::Submit {
-                name,
-                bytes,
-                password,
-            }) => {
-                self.open_bytes(ctx, name, bytes, Some(password.as_str()));
             }
-            Some(WebPasswordAction::Cancel) => {
+            Some(PasswordPromptAction::Cancel) => {
                 // Dropping `modal` clears the pending PDF bytes and password from memory.
                 self.password_modal = None;
             }
@@ -2188,7 +2040,7 @@ impl WebReaderApp {
             self.shot_requested = true;
             let ctx2 = ctx.clone();
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
-                egui::ScreenshotCallback::new(move |img: std::sync::Arc<ColorImage>| {
+                egui::ScreenshotCallback::new(move |img: std::sync::Arc<egui::ColorImage>| {
                     let [w, h] = img.resolution();
                     let rgba: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_array()).collect();
                     if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
@@ -2583,47 +2435,6 @@ fn paint_vertical_gradient(
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 2, 3);
     painter.add(mesh);
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
-}
-
-fn upload(
-    ctx: &egui::Context,
-    name: &str,
-    img: &image::RgbaImage,
-    opts: TextureOptions,
-) -> TextureHandle {
-    let size = [img.width() as usize, img.height() as usize];
-    ctx.load_texture(
-        name,
-        ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
-        opts,
-    )
-}
-
-/// Shrunk, blurred, saturated copy of the backdrop that glass samples (as on the desktop).
-fn make_frost(src: &image::RgbaImage) -> image::RgbaImage {
-    let (w, h) = src.dimensions();
-    let tw = 240.min(w.max(1));
-    let th = ((h as f32 / w.max(1) as f32) * tw as f32).round().max(1.0) as u32;
-    let small = image::imageops::thumbnail(src, tw, th);
-    let mut out = image::imageops::blur(&small, 3.2);
-    for px in out.pixels_mut() {
-        let [r, g, b, a] = px.0;
-        let (rf, gf, bf) = (r as f32, g as f32, b as f32);
-        let grey = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-        let sat = |c: f32| (grey + (c - grey) * 1.35).clamp(0.0, 255.0) as u8;
-        px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
-    }
-    out
 }
 
 /// Compute the `(x, -y)` anchor offset from `Align2::CENTER_BOTTOM` for the Web toast notice.

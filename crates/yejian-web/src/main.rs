@@ -34,6 +34,9 @@ mod flight;
 #[path = "../../yejian-desktop/src/sound.rs"]
 #[allow(dead_code)]
 mod sound;
+#[path = "../../yejian-desktop/src/shared_ui.rs"]
+#[allow(dead_code)]
+mod shared_ui;
 
 mod a11y;
 mod app;

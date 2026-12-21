@@ -68,10 +68,11 @@ pub use storage::{
     default_data_dir, export_annotations_to_markdown, make_doc_key, new_annotation_id, now_iso8601,
 };
 pub use theme::{
-    EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,
-    apply_gaussian_blur, apply_theme_to_image, apply_unsharp_mask, compose_page_on_scene,
-    compose_thumbnail_grid, encode_image, render_background, render_custom_background,
-    resize_rgba_lanczos, suggest_ui_polarity_for_image,
+    EncodedImage, FROST_BACKDROP_WIDTH, ImageOutputFormat, PixelRect, ThemeRenderOptions,
+    apply_dim_overlay, apply_gaussian_blur, apply_theme_to_image, apply_unsharp_mask,
+    compose_page_on_scene, compose_thumbnail_grid, encode_image, make_frost_backdrop,
+    render_background, render_custom_background, resize_rgba_lanczos,
+    suggest_ui_polarity_for_image,
 };
 pub use toolkit::{
     DetailedPdfInfo, EmbeddedFontInfo, FileChecksumInfo, MAX_EXPANDED_PAGES,

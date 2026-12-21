@@ -13,6 +13,7 @@ mod glass_ui;
 mod icons;
 mod ink;
 mod panels;
+mod shared_ui;
 mod sound;
 mod state;
 mod style;

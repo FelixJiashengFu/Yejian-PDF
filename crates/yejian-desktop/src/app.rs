@@ -47,6 +47,7 @@ use crate::panels::{
     toolkit::{ToolkitUiAction, show_toolkit_modal},
     welcome::{WelcomeAction, show_welcome_shelf},
 };
+use crate::shared_ui::upload_rgba_texture;
 use crate::state::{
     AppearanceState, AppearanceTab, BgGroupFilter, DeletedAnnotation, DocumentTab, FocusModeChoice,
     FocusTimerState, InterfacePreferences, OutlineExpandedSet, PasswordModalState,
@@ -3302,17 +3303,6 @@ impl eframe::App for YejianDesktopApp {
         self.focus_flight.sync_prefs_to_log();
         let _ = self.flight_store.save_state(&self.focus_flight.log);
     }
-}
-
-fn upload_rgba_texture(
-    ctx: &egui::Context,
-    name: String,
-    img: &RgbaImage,
-    options: TextureOptions,
-) -> TextureHandle {
-    let size = [img.width() as usize, img.height() as usize];
-    let color_image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    ctx.load_texture(name, color_image, options)
 }
 
 /// Height of the transparent toolbar strip holding the glass capsules.
