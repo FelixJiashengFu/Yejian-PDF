@@ -2368,11 +2368,13 @@ impl YejianDesktopApp {
             let Some(tab) = self.tabs.get_mut(self.active_tab) else {
                 return;
             };
+            let mut ink_changed = false;
             for ev in events {
                 match ev {
                     InkEvent::Finished(stroke) => {
                         tab.annotations.ink.push(stroke.clone());
                         tab.ink_history.record_add(stroke.clone());
+                        ink_changed = true;
                         ops_to_persist.push(PendingAnnotationOp::AddInk {
                             doc_key: key.clone(),
                             stroke,
@@ -2385,6 +2387,7 @@ impl YejianDesktopApp {
                             let removed_ids: Vec<String> =
                                 removed.iter().map(|(_, s)| s.id.clone()).collect();
                             tab.ink_history.record_erase(page, removed);
+                            ink_changed = true;
                             ops_to_persist.push(PendingAnnotationOp::RemoveInk {
                                 doc_key: key.clone(),
                                 ids: removed_ids,
@@ -2396,6 +2399,7 @@ impl YejianDesktopApp {
                         if let Some(delta) =
                             tab.ink_history.undo_page(page, &mut tab.annotations.ink)
                         {
+                            ink_changed = true;
                             if !delta.added.is_empty() {
                                 ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
                                     doc_key: key.clone(),
@@ -2415,6 +2419,7 @@ impl YejianDesktopApp {
                         if let Some(delta) =
                             tab.ink_history.redo_page(page, &mut tab.annotations.ink)
                         {
+                            ink_changed = true;
                             if !delta.added.is_empty() {
                                 ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
                                     doc_key: key.clone(),
@@ -2447,6 +2452,7 @@ impl YejianDesktopApp {
                             let ids: Vec<String> =
                                 removed.iter().map(|(_, s)| s.id.clone()).collect();
                             tab.ink_history.record_clear_page(page, removed);
+                            ink_changed = true;
                             ops_to_persist.push(PendingAnnotationOp::RemoveInk {
                                 doc_key: key.clone(),
                                 ids,
@@ -2459,6 +2465,9 @@ impl YejianDesktopApp {
                         tab.ink.confirm_clear_page = None;
                     }
                 }
+            }
+            if ink_changed {
+                tab.ink_index.invalidate();
             }
         }
         for op in ops_to_persist {

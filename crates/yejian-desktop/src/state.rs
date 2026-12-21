@@ -349,6 +349,8 @@ pub struct DocumentTab {
     pub appearance: AppearanceState,
     /// Handwriting tool state for this tab.
     pub ink: crate::ink::InkState,
+    /// Per-page index of `annotations.ink` with cached colors and normalized bounds.
+    pub ink_index: crate::ink::InkPageIndex,
     /// Bounded page-scoped handwriting undo/redo command stack.
     pub ink_history: InkHistory,
 
@@ -434,6 +436,7 @@ impl DocumentTab {
             annotations,
             appearance,
             ink: crate::ink::InkState::default(),
+            ink_index: crate::ink::InkPageIndex::default(),
             ink_history: InkHistory::default(),
             current_page: 1,
             scroll_ratio: 0.0,
