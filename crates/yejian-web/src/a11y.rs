@@ -20,6 +20,13 @@ pub enum A11yDrawerTab {
     Interface,
 }
 
+/// Navigator drawer tab mirrored between `WebReaderApp` and the semantic DOM overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A11yNavTab {
+    Outline,
+    Bookmarks,
+}
+
 /// User actions triggered from semantic DOM controls and dispatched to `WebReaderApp`.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +36,12 @@ pub enum A11yAction {
     OpenSample,
     ToggleFlight,
     OpenFlightBoarding,
+    ToggleNavDrawer,
+    CloseNavDrawer,
+    SelectNavTab(A11yNavTab),
+    ToggleSearch,
+    ToggleBookmark,
+    RotateCw,
     ToggleDrawer,
     CloseDrawer,
     SelectDrawerTab(A11yDrawerTab),
@@ -101,6 +114,11 @@ pub struct A11ySnapshot {
     pub current_page: u32,
     pub zoom_percent: u32,
     pub ink_active: bool,
+    pub nav_drawer_open: bool,
+    pub nav_tab: A11yNavTab,
+    pub search_open: bool,
+    pub current_page_bookmarked: bool,
+    pub rotation_degrees: u16,
     pub drawer_open: bool,
     pub drawer_tab: A11yDrawerTab,
     pub background_id: String,
@@ -252,6 +270,9 @@ impl A11yBridge {
                 || p.has_doc != snapshot.has_doc
                 || p.doc_name != snapshot.doc_name
                 || p.page_count != snapshot.page_count
+                || p.nav_drawer_open != snapshot.nav_drawer_open
+                || p.search_open != snapshot.search_open
+                || p.current_page_bookmarked != snapshot.current_page_bookmarked
                 || p.flight_open != snapshot.flight_open
                 || p.flight_flying != snapshot.flight_flying
                 || p.drawer_open != snapshot.drawer_open
@@ -261,11 +282,21 @@ impl A11yBridge {
         if prev.is_none_or(|p| {
             p.lang != snapshot.lang
                 || p.has_doc != snapshot.has_doc
+                || p.nav_drawer_open != snapshot.nav_drawer_open
+                || p.nav_tab != snapshot.nav_tab
+                || p.current_page_bookmarked != snapshot.current_page_bookmarked
+        }) {
+            self.sync_nav_drawer(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang
+                || p.has_doc != snapshot.has_doc
                 || p.doc_name != snapshot.doc_name
                 || p.page_count != snapshot.page_count
                 || p.current_page != snapshot.current_page
                 || p.zoom_percent != snapshot.zoom_percent
                 || p.ink_active != snapshot.ink_active
+                || p.rotation_degrees != snapshot.rotation_degrees
                 || p.loading != snapshot.loading
         }) {
             self.sync_main_controls(snapshot);
@@ -300,10 +331,31 @@ impl A11yBridge {
         if let Some(header) = self.el("yejian_a11y_header") {
             let _ = self.ensure_button(&header, "yejian_a11y_brand_toggle", A11yAction::ToggleBrandCollapsed);
             let _ = self.ensure_el(&header, "span", "yejian_a11y_doc_meta", Some("a11y-sr"));
+            if let Some(btn) = self.ensure_button(&header, "yejian_a11y_nav_btn", A11yAction::ToggleNavDrawer) {
+                let _ = btn.set_attribute("aria-controls", "yejian_a11y_nav");
+            }
+            let _ = self.ensure_button(&header, "yejian_a11y_search_btn", A11yAction::ToggleSearch);
+            let _ = self.ensure_button(&header, "yejian_a11y_bookmark_btn", A11yAction::ToggleBookmark);
             let _ = self.ensure_button(&header, "yejian_a11y_open_btn", A11yAction::OpenPdf);
             let _ = self.ensure_button(&header, "yejian_a11y_flight_btn", A11yAction::ToggleFlight);
             if let Some(btn) = self.ensure_button(&header, "yejian_a11y_drawer_btn", A11yAction::ToggleDrawer) {
                 let _ = btn.set_attribute("aria-controls", "yejian_a11y_drawer");
+            }
+        }
+
+        if let Some(nav) = self.el("yejian_a11y_nav") {
+            let _ = self.ensure_el(&nav, "h2", "yejian_a11y_nav_h2", Some("a11y-sr"));
+            let _ = self.ensure_button(&nav, "yejian_a11y_nav_close", A11yAction::CloseNavDrawer);
+            if let Some(tabs) = self.ensure_el(&nav, "div", "yejian_a11y_nav_tabs", None) {
+                let _ = tabs.set_attribute("role", "tablist");
+                for (id, tab) in [
+                    ("yejian_a11y_nav_tab_outline", A11yNavTab::Outline),
+                    ("yejian_a11y_nav_tab_bookmarks", A11yNavTab::Bookmarks),
+                ] {
+                    if let Some(btn) = self.ensure_button(&tabs, id, A11yAction::SelectNavTab(tab)) {
+                        let _ = btn.set_attribute("role", "tab");
+                    }
+                }
             }
         }
 
@@ -323,6 +375,7 @@ impl A11yBridge {
                     let _ = self.ensure_el(&tb, "span", "yejian_a11y_page_info", Some("a11y-sr"));
                     let _ = self.ensure_button(&tb, "yejian_a11y_next_page", A11yAction::NextPage);
                     let _ = self.ensure_button(&tb, "yejian_a11y_ink_toggle", A11yAction::ToggleInk);
+                    let _ = self.ensure_button(&tb, "yejian_a11y_rotate_cw", A11yAction::RotateCw);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_out", A11yAction::ZoomOut);
                     let _ = self.ensure_range(&tb, "yejian_a11y_zoom_slider", 50, 400, 10);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_in", A11yAction::ZoomIn);
@@ -432,6 +485,9 @@ impl A11yBridge {
         if let Some(h) = self.el("yejian_a11y_header") {
             let _ = h.set_attribute("aria-label", pick(lang, "页间 PDF 工具栏", "Yejian PDF toolbar"));
         }
+        if let Some(n) = self.el("yejian_a11y_nav") {
+            let _ = n.set_attribute("aria-label", pick(lang, "阅读导航", "Navigator"));
+        }
         if let Some(m) = self.el("yejian_a11y_main") {
             let _ = m.set_attribute("aria-label", pick(lang, "阅读区域", "Reading area"));
         }
@@ -464,6 +520,26 @@ impl A11yBridge {
                 set_hidden(&meta, true);
             }
         }
+        if let Some(btn) = self.el("yejian_a11y_nav_btn") {
+            btn.set_text_content(Some(pick(l, "目录与书签导航", "Outline and bookmarks navigator")));
+            let _ = btn.set_attribute("aria-expanded", bool_str(s.nav_drawer_open));
+            set_hidden(&btn, !s.has_doc);
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_btn") {
+            btn.set_text_content(Some(pick(l, "全文搜索", "Search full text")));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.search_open));
+            set_hidden(&btn, !s.has_doc);
+        }
+        if let Some(btn) = self.el("yejian_a11y_bookmark_btn") {
+            let label = if s.current_page_bookmarked {
+                pick(l, "取消当前页书签", "Remove bookmark on this page")
+            } else {
+                pick(l, "收藏当前页书签", "Bookmark this page")
+            };
+            btn.set_text_content(Some(label));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.current_page_bookmarked));
+            set_hidden(&btn, !s.has_doc);
+        }
         if let Some(btn) = self.el("yejian_a11y_open_btn") {
             btn.set_text_content(Some(pick(l, "打开 PDF", "Open PDF")));
         }
@@ -483,6 +559,31 @@ impl A11yBridge {
         if let Some(btn) = self.el("yejian_a11y_drawer_btn") {
             btn.set_text_content(Some(pick(l, "阅读外观", "Reading appearance")));
             let _ = btn.set_attribute("aria-expanded", bool_str(s.drawer_open));
+        }
+    }
+
+    fn sync_nav_drawer(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        if let Some(nav) = self.el("yejian_a11y_nav") {
+            set_hidden(&nav, !s.has_doc || !s.nav_drawer_open);
+        }
+        if let Some(h2) = self.el("yejian_a11y_nav_h2") {
+            h2.set_text_content(Some(pick(l, "阅读导航", "Navigator")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_nav_close") {
+            btn.set_text_content(Some(pick(l, "关闭导航", "Close navigator")));
+        }
+        if let Some(tabs) = self.el("yejian_a11y_nav_tabs") {
+            let _ = tabs.set_attribute("aria-label", pick(l, "导航分类", "Navigator sections"));
+        }
+        for (id, tab, zh, en) in [
+            ("yejian_a11y_nav_tab_outline", A11yNavTab::Outline, "目录", "Outline"),
+            ("yejian_a11y_nav_tab_bookmarks", A11yNavTab::Bookmarks, "书签", "Bookmarks"),
+        ] {
+            if let Some(btn) = self.el(id) {
+                btn.set_text_content(Some(pick(l, zh, en)));
+                let _ = btn.set_attribute("aria-selected", bool_str(s.nav_tab == tab));
+            }
         }
     }
 
@@ -546,6 +647,14 @@ impl A11yBridge {
                 "Handwriting: write with a finger, mouse or Apple Pencil",
             )));
             let _ = btn.set_attribute("aria-pressed", bool_str(s.ink_active));
+        }
+        if let Some(btn) = self.el("yejian_a11y_rotate_cw") {
+            let label = match l {
+                Lang::Zh => format!("顺时针旋转 90°（当前 {}°）", s.rotation_degrees),
+                Lang::En => format!("Rotate 90° clockwise (now {}°)", s.rotation_degrees),
+            };
+            btn.set_text_content(Some(&label));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.rotation_degrees != 0));
         }
         if let Some(btn) = self.el("yejian_a11y_zoom_out") {
             btn.set_text_content(Some(pick(l, "缩小", "Zoom out")));
@@ -895,6 +1004,11 @@ mod tests {
             current_page: 1,
             zoom_percent: 100,
             ink_active: false,
+            nav_drawer_open: false,
+            nav_tab: A11yNavTab::Outline,
+            search_open: false,
+            current_page_bookmarked: false,
+            rotation_degrees: 0,
             drawer_open: false,
             drawer_tab: A11yDrawerTab::Backdrop,
             background_id: "sea_salt".into(),

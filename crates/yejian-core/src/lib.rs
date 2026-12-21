@@ -62,10 +62,12 @@ pub use security::{
 };
 pub use storage::{
     AnnotationStore, BookReadingStats, BookmarkEntry, DocumentAnnotations, DocumentMemory,
-    DocumentMemoryPatch, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
-    InkStroke, InkTool, MAX_TRACKED_VISITED_PAGES, NewReadingSession, PageNoteEntry,
-    ReadingMemoryState, ReadingMemoryStore, ReadingSession, ReadingStatsStore, ReadingStatsSummary,
-    default_data_dir, export_annotations_to_markdown, make_doc_key, new_annotation_id, now_iso8601,
+    DocumentMemoryPatch, DocumentNavState, GlobalPreferences, GlobalPreferencesPatch,
+    HighlightColor, HighlightEntry, InkStroke, InkTool, MAX_TRACKED_VISITED_PAGES,
+    NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore, ReadingSession,
+    ReadingStatsStore, ReadingStatsSummary, default_data_dir, deserialize_doc_nav,
+    export_annotations_to_markdown, make_doc_key, new_annotation_id, now_iso8601,
+    serialize_doc_nav,
 };
 pub use theme::{
     EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,

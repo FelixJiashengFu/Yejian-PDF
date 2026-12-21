@@ -8,12 +8,19 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use yejian_core::{InkBackupBundle, InkStroke, serialize_ink_strokes};
+use yejian_core::{
+    DocumentNavState, InkBackupBundle, InkStroke, serialize_doc_nav, serialize_ink_strokes,
+};
 
 /// Asynchronous storage & backup events delivered back to `WebReaderApp` each frame.
 pub enum InkStorageEvent {
     LoadedAll(Result<Vec<(String, Vec<InkStroke>)>, String>),
     SavedDoc {
+        doc_key: String,
+        result: Result<(), String>,
+    },
+    LoadedAllNav(Result<Vec<(String, DocumentNavState)>, String>),
+    SavedNav {
         doc_key: String,
         result: Result<(), String>,
     },
@@ -45,8 +52,9 @@ mod wasm_impl {
 
     #[wasm_bindgen(inline_js = r#"
 const DB_NAME = "yejian_pdf_ink";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "strokes";
+const NAV_STORE_NAME = "doc_nav";
 
 function openDb() {
   return new Promise((resolve, reject) => {
@@ -66,6 +74,9 @@ function openDb() {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
       }
+      if (!db.objectStoreNames.contains(NAV_STORE_NAME)) {
+        db.createObjectStore(NAV_STORE_NAME);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error("Failed to open IndexedDB"));
@@ -73,12 +84,11 @@ function openDb() {
   });
 }
 
-export async function idb_load_all() {
-  const db = await openDb();
-  return await new Promise((resolve, reject) => {
+function loadStoreAll(storeName) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
     try {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const store = tx.objectStore(STORE_NAME);
+      const tx = db.transaction(storeName, "readonly");
+      const store = tx.objectStore(storeName);
       const out = [];
       const cursorReq = store.openCursor();
       cursorReq.onsuccess = (ev) => {
@@ -95,31 +105,29 @@ export async function idb_load_all() {
     } catch (err) {
       reject(err);
     }
-  });
+  }));
 }
 
-export async function idb_put_doc(docKey, strokesJson) {
-  const db = await openDb();
-  return await new Promise((resolve, reject) => {
+function putStoreKey(storeName, docKey, payloadJson) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
     try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      store.put(strokesJson, docKey);
+      const tx = db.transaction(storeName, "readwrite");
+      const store = tx.objectStore(storeName);
+      store.put(payloadJson, docKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed"));
       tx.onabort = () => reject(tx.error || new Error("IndexedDB write aborted"));
     } catch (err) {
       reject(err);
     }
-  });
+  }));
 }
 
-export async function idb_delete_doc(docKey) {
-  const db = await openDb();
-  return await new Promise((resolve, reject) => {
+function deleteStoreKey(storeName, docKey) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
     try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
+      const tx = db.transaction(storeName, "readwrite");
+      const store = tx.objectStore(storeName);
       store.delete(docKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error("IndexedDB delete failed"));
@@ -127,7 +135,31 @@ export async function idb_delete_doc(docKey) {
     } catch (err) {
       reject(err);
     }
-  });
+  }));
+}
+
+export async function idb_load_all() {
+  return await loadStoreAll(STORE_NAME);
+}
+
+export async function idb_put_doc(docKey, strokesJson) {
+  return await putStoreKey(STORE_NAME, docKey, strokesJson);
+}
+
+export async function idb_delete_doc(docKey) {
+  return await deleteStoreKey(STORE_NAME, docKey);
+}
+
+export async function idb_load_all_nav() {
+  return await loadStoreAll(NAV_STORE_NAME);
+}
+
+export async function idb_put_nav(docKey, navJson) {
+  return await putStoreKey(NAV_STORE_NAME, docKey, navJson);
+}
+
+export async function idb_delete_nav(docKey) {
+  return await deleteStoreKey(NAV_STORE_NAME, docKey);
 }
 
 export function trigger_json_download(filename, content) {
@@ -149,6 +181,9 @@ export function trigger_json_download(filename, content) {
         pub fn idb_load_all() -> js_sys::Promise;
         pub fn idb_put_doc(doc_key: &str, strokes_json: &str) -> js_sys::Promise;
         pub fn idb_delete_doc(doc_key: &str) -> js_sys::Promise;
+        pub fn idb_load_all_nav() -> js_sys::Promise;
+        pub fn idb_put_nav(doc_key: &str, nav_json: &str) -> js_sys::Promise;
+        pub fn idb_delete_nav(doc_key: &str) -> js_sys::Promise;
         pub fn trigger_json_download(filename: &str, content: &str);
     }
 }
@@ -241,6 +276,94 @@ pub fn save_doc(
     });
 }
 
+/// Load all persisted per-document navigation state (bookmarks + rotation) from IndexedDB.
+#[cfg(target_arch = "wasm32")]
+pub fn load_all_nav(inbox: &InkStorageInbox, ctx: &egui::Context) {
+    use wasm_bindgen_futures::JsFuture;
+
+    let inbox = inbox.clone();
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let res = async {
+            let val = JsFuture::from(wasm_impl::idb_load_all_nav())
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let raw = val
+                .as_string()
+                .ok_or_else(|| "Unexpected IndexedDB response".to_string())?;
+            parse_idb_nav_entries(&raw)
+        }
+        .await;
+        inbox.push(InkStorageEvent::LoadedAllNav(res));
+        ctx.request_repaint();
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_all_nav(inbox: &InkStorageInbox, _ctx: &egui::Context) {
+    inbox.push(InkStorageEvent::LoadedAllNav(Ok(Vec::new())));
+}
+
+/// Persist one document's bookmarks and rotation into IndexedDB (or delete if default/empty).
+#[cfg(target_arch = "wasm32")]
+pub fn save_doc_nav(
+    doc_key: &str,
+    nav: &DocumentNavState,
+    inbox: &InkStorageInbox,
+    ctx: &egui::Context,
+) {
+    use wasm_bindgen_futures::JsFuture;
+
+    let key = doc_key.to_string();
+    let inbox = inbox.clone();
+    let ctx = ctx.clone();
+    let serialized = if nav.is_empty() {
+        Ok(None)
+    } else {
+        serialize_doc_nav(nav)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = match serialized {
+            Ok(Some(json)) => JsFuture::from(wasm_impl::idb_put_nav(&key, &json))
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}")),
+            Ok(None) => JsFuture::from(wasm_impl::idb_delete_nav(&key))
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}")),
+            Err(e) => Err(e),
+        };
+        inbox.push(InkStorageEvent::SavedNav {
+            doc_key: key,
+            result,
+        });
+        ctx.request_repaint();
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_doc_nav(
+    doc_key: &str,
+    nav: &DocumentNavState,
+    inbox: &InkStorageInbox,
+    _ctx: &egui::Context,
+) {
+    let result = if nav.is_empty() {
+        Ok(())
+    } else {
+        serialize_doc_nav(nav)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    };
+    inbox.push(InkStorageEvent::SavedNav {
+        doc_key: doc_key.to_string(),
+        result,
+    });
+}
+
 /// Export all handwriting strokes as a downloadable JSON backup file.
 pub fn export_backup(bundle: &InkBackupBundle, inbox: &InkStorageInbox, ctx: &egui::Context) {
     let count = bundle.total_strokes();
@@ -305,6 +428,23 @@ fn parse_idb_entries(raw: &str) -> Result<Vec<(String, Vec<InkStroke>)>, String>
             && let Ok(strokes) = yejian_core::deserialize_ink_strokes(&v)
         {
             out.push((k, strokes));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_idb_nav_entries(raw: &str) -> Result<Vec<(String, DocumentNavState)>, String> {
+    // `raw` is a JSON array of `[docKey, navJson]` pairs produced by `idb_load_all_nav`.
+    let parsed = js_sys::JSON::parse(raw).map_err(|e| format!("{e:?}"))?;
+    let arr = js_sys::Array::from(&parsed);
+    let mut out = Vec::with_capacity(arr.length() as usize);
+    for item in arr.iter() {
+        let pair = js_sys::Array::from(&item);
+        if let (Some(k), Some(v)) = (pair.get(0).as_string(), pair.get(1).as_string())
+            && let Ok(nav) = yejian_core::deserialize_doc_nav(&v)
+        {
+            out.push((k, nav));
         }
     }
     Ok(out)

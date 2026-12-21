@@ -659,6 +659,32 @@ pub struct BookmarkEntry {
     pub created_at: String,
 }
 
+/// Per-document web navigation state (bookmarks + view rotation) persisted in IndexedDB.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentNavState {
+    #[serde(default)]
+    pub bookmarks: Vec<BookmarkEntry>,
+    #[serde(default)]
+    pub rotation: crate::backend::PageRotation,
+}
+
+impl DocumentNavState {
+    pub fn is_empty(&self) -> bool {
+        self.bookmarks.is_empty() && self.rotation == crate::backend::PageRotation::Deg0
+    }
+}
+
+/// Serialize a [`DocumentNavState`] to compact JSON for browser IndexedDB storage.
+pub fn serialize_doc_nav(nav: &DocumentNavState) -> Result<String> {
+    Ok(serde_json::to_string(nav)?)
+}
+
+/// Deserialize a [`DocumentNavState`] from JSON stored in browser IndexedDB.
+pub fn deserialize_doc_nav(json: &str) -> Result<DocumentNavState> {
+    Ok(serde_json::from_str(json)?)
+}
+
 /// Multi-color text highlight with normalized on-page quads and optional annotation note.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

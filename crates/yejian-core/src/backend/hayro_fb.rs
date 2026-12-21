@@ -7,6 +7,7 @@
 use std::cell::Cell;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use hayro::hayro_interpret::{InterpreterSettings, TransformExt as _};
@@ -130,6 +131,243 @@ fn decode_pdf_bytes(bytes: &[u8]) -> Option<String> {
     }
 }
 
+const MAX_OUTLINE_DEPTH: usize = 16;
+const MAX_OUTLINE_NODES: usize = 10_000;
+const MAX_DEST_TREE_DEPTH: usize = 32;
+
+fn resolve_object<'a>(
+    doc: &'a lopdf::Document,
+    mut obj: &'a lopdf::Object,
+) -> Option<&'a lopdf::Object> {
+    for _ in 0..8 {
+        match obj {
+            lopdf::Object::Reference(id) => {
+                obj = doc.get_object(*id).ok()?;
+            }
+            _ => return Some(obj),
+        }
+    }
+    None
+}
+
+fn resolve_dict<'a>(
+    doc: &'a lopdf::Document,
+    obj: &'a lopdf::Object,
+) -> Option<&'a lopdf::Dictionary> {
+    match resolve_object(doc, obj)? {
+        lopdf::Object::Dictionary(d) => Some(d),
+        _ => None,
+    }
+}
+
+fn collect_name_tree_dests<'a>(
+    doc: &'a lopdf::Document,
+    node_obj: &'a lopdf::Object,
+    out: &mut HashMap<Vec<u8>, &'a lopdf::Object>,
+    visited: &mut HashSet<lopdf::ObjectId>,
+    depth: usize,
+) {
+    if depth >= MAX_DEST_TREE_DEPTH {
+        return;
+    }
+    if let lopdf::Object::Reference(id) = node_obj
+        && !visited.insert(*id)
+    {
+        return;
+    }
+    let Some(dict) = resolve_dict(doc, node_obj) else {
+        return;
+    };
+    if let Ok(names_obj) = dict.get(b"Names")
+        && let Some(lopdf::Object::Array(entries)) = resolve_object(doc, names_obj)
+    {
+        for pair in entries.chunks_exact(2) {
+            if let Some(lopdf::Object::String(key, _)) = resolve_object(doc, &pair[0]) {
+                out.insert(key.clone(), &pair[1]);
+            }
+        }
+    }
+    if let Ok(kids_obj) = dict.get(b"Kids")
+        && let Some(lopdf::Object::Array(kids)) = resolve_object(doc, kids_obj)
+    {
+        for kid in kids {
+            collect_name_tree_dests(doc, kid, out, visited, depth + 1);
+        }
+    }
+}
+
+fn build_named_dests(doc: &lopdf::Document) -> HashMap<Vec<u8>, &lopdf::Object> {
+    let mut map = HashMap::new();
+    let Ok(catalog) = doc.catalog() else {
+        return map;
+    };
+    // PDF 1.1 legacy /Catalog /Dests dictionary
+    if let Ok(dests_obj) = catalog.get(b"Dests")
+        && let Some(dests_dict) = resolve_dict(doc, dests_obj)
+    {
+        for (k, v) in dests_dict.iter() {
+            map.insert(k.clone(), v);
+        }
+    }
+    // Standard PDF 1.2+ /Catalog /Names /Dests name tree
+    if let Ok(names_obj) = catalog.get(b"Names")
+        && let Some(names_dict) = resolve_dict(doc, names_obj)
+        && let Ok(dests_obj) = names_dict.get(b"Dests")
+    {
+        let mut visited = HashSet::new();
+        collect_name_tree_dests(doc, dests_obj, &mut map, &mut visited, 0);
+    }
+    map
+}
+
+fn resolve_dest_array_page(
+    arr: &[lopdf::Object],
+    page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
+    page_count: u32,
+) -> Option<u32> {
+    match arr.first()? {
+        lopdf::Object::Reference(page_id) => page_id_to_num.get(page_id).copied(),
+        lopdf::Object::Integer(idx) => {
+            let p = u32::try_from(*idx).ok()?.checked_add(1)?;
+            (p >= 1 && p <= page_count).then_some(p)
+        }
+        _ => None,
+    }
+}
+
+fn resolve_dest_page(
+    doc: &lopdf::Document,
+    dest_obj: &lopdf::Object,
+    page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
+    named_dests: &HashMap<Vec<u8>, &lopdf::Object>,
+    page_count: u32,
+    depth: usize,
+) -> Option<u32> {
+    if depth >= 4 {
+        return None;
+    }
+    match resolve_object(doc, dest_obj)? {
+        lopdf::Object::Array(arr) => resolve_dest_array_page(arr, page_id_to_num, page_count),
+        lopdf::Object::Dictionary(dict) => {
+            let d = dict.get(b"D").ok()?;
+            resolve_dest_page(doc, d, page_id_to_num, named_dests, page_count, depth + 1)
+        }
+        lopdf::Object::String(name, _) | lopdf::Object::Name(name) => {
+            let target = named_dests.get(name)?;
+            resolve_dest_page(
+                doc,
+                target,
+                page_id_to_num,
+                named_dests,
+                page_count,
+                depth + 1,
+            )
+        }
+        _ => None,
+    }
+}
+
+fn resolve_outline_item_page(
+    doc: &lopdf::Document,
+    dict: &lopdf::Dictionary,
+    page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
+    named_dests: &HashMap<Vec<u8>, &lopdf::Object>,
+    page_count: u32,
+) -> Option<u32> {
+    if let Ok(dest_obj) = dict.get(b"Dest")
+        && let Some(p) = resolve_dest_page(doc, dest_obj, page_id_to_num, named_dests, page_count, 0)
+    {
+        return Some(p);
+    }
+    if let Ok(action_obj) = dict.get(b"A")
+        && let Some(action_dict) = resolve_dict(doc, action_obj)
+        && let Ok(subtype_obj) = action_dict.get(b"S")
+        && matches!(
+            resolve_object(doc, subtype_obj),
+            Some(lopdf::Object::Name(name)) if name.as_slice() == b"GoTo"
+        )
+        && let Ok(dest_obj) = action_dict.get(b"D")
+    {
+        return resolve_dest_page(doc, dest_obj, page_id_to_num, named_dests, page_count, 0);
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_lopdf_outline(
+    doc: &lopdf::Document,
+    first_obj: &lopdf::Object,
+    level: usize,
+    page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
+    named_dests: &HashMap<Vec<u8>, &lopdf::Object>,
+    page_count: u32,
+    visited: &mut HashSet<lopdf::ObjectId>,
+    total_nodes: &mut usize,
+) -> Vec<OutlineNode> {
+    if level >= MAX_OUTLINE_DEPTH || *total_nodes >= MAX_OUTLINE_NODES {
+        return Vec::new();
+    }
+    let mut nodes = Vec::new();
+    let mut cursor: Option<&lopdf::Object> = Some(first_obj);
+
+    while let Some(obj) = cursor {
+        if *total_nodes >= MAX_OUTLINE_NODES {
+            break;
+        }
+        if let lopdf::Object::Reference(id) = obj
+            && !visited.insert(*id)
+        {
+            break;
+        }
+        let Some(dict) = resolve_dict(doc, obj) else {
+            break;
+        };
+
+        let title = dict
+            .get(b"Title")
+            .ok()
+            .and_then(|t| resolve_object(doc, t))
+            .and_then(|t| match t {
+                lopdf::Object::String(bytes, _) => decode_pdf_bytes(bytes),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let page = resolve_outline_item_page(doc, dict, page_id_to_num, named_dests, page_count);
+
+        let children = dict
+            .get(b"First")
+            .ok()
+            .map(|first| {
+                walk_lopdf_outline(
+                    doc,
+                    first,
+                    level + 1,
+                    page_id_to_num,
+                    named_dests,
+                    page_count,
+                    visited,
+                    total_nodes,
+                )
+            })
+            .unwrap_or_default();
+
+        if !title.is_empty() || !children.is_empty() {
+            *total_nodes += 1;
+            nodes.push(OutlineNode {
+                title,
+                page,
+                level,
+                children,
+            });
+        }
+
+        cursor = dict.get(b"Next").ok();
+    }
+
+    nodes
+}
+
 impl PdfBackendImpl for HayroDocument {
     fn backend_kind(&self) -> BackendKind {
         BackendKind::HayroFallback
@@ -172,8 +410,42 @@ impl PdfBackendImpl for HayroDocument {
     }
 
     fn outline(&self) -> Result<Vec<OutlineNode>> {
-        // Hayro is a pure rasterizer; full outline extraction requires PDFium.
-        Ok(Vec::new())
+        let Some(doc) = self.lopdf_document() else {
+            return Ok(Vec::new());
+        };
+        let Ok(catalog) = doc.catalog() else {
+            return Ok(Vec::new());
+        };
+        let Ok(outlines_obj) = catalog.get(b"Outlines") else {
+            return Ok(Vec::new());
+        };
+        let mut visited = HashSet::new();
+        if let lopdf::Object::Reference(root_id) = outlines_obj {
+            visited.insert(*root_id);
+        }
+        let Some(outlines_dict) = resolve_dict(doc, outlines_obj) else {
+            return Ok(Vec::new());
+        };
+        let Ok(first_obj) = outlines_dict.get(b"First") else {
+            return Ok(Vec::new());
+        };
+        let page_id_to_num: HashMap<lopdf::ObjectId, u32> = doc
+            .get_pages()
+            .into_iter()
+            .map(|(page_num, obj_id)| (obj_id, page_num))
+            .collect();
+        let named_dests = build_named_dests(doc);
+        let mut total_nodes = 0usize;
+        Ok(walk_lopdf_outline(
+            doc,
+            first_obj,
+            0,
+            &page_id_to_num,
+            &named_dests,
+            self.page_count,
+            &mut visited,
+            &mut total_nodes,
+        ))
     }
 
     fn page_links(&self, _page: u32) -> Result<Vec<PageLink>> {
@@ -316,6 +588,7 @@ mod tests {
     use super::*;
     use crate::backend::PdfEngine;
     use crate::search::{SearchOptions, search_document};
+    use lopdf::dictionary;
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -497,5 +770,180 @@ mod tests {
             assert_eq!(res.total_matches, 3);
             assert_eq!(thread_lopdf_loads(), 1);
         }
+    }
+
+    fn utf16be_pdf_string(s: &str) -> lopdf::Object {
+        let mut bytes = vec![0xFE, 0xFF];
+        for unit in s.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        lopdf::Object::String(bytes, lopdf::StringFormat::Hexadecimal)
+    }
+
+    fn save_lopdf(doc: &mut lopdf::Document) -> Vec<u8> {
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    fn base_three_page_doc() -> (lopdf::Document, Vec<lopdf::ObjectId>) {
+        let doc = lopdf::Document::load_mem(&sample_pdf_bytes()).unwrap();
+        let pages: Vec<lopdf::ObjectId> = doc.get_pages().into_values().collect();
+        assert!(pages.len() >= 3);
+        (doc, pages)
+    }
+
+    #[test]
+    fn outline_returns_empty_when_pdf_has_no_outlines() {
+        let (mut doc, _) = base_three_page_doc();
+        let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        doc.get_dictionary_mut(catalog_id).unwrap().remove(b"Outlines");
+        let bytes = save_lopdf(&mut doc);
+
+        let hayro = HayroDocument::open(bytes, None).unwrap();
+        assert!(hayro.outline().unwrap().is_empty());
+    }
+
+    #[test]
+    fn outline_extracts_nested_utf16_goto_and_named_dests() {
+        let (mut doc, pages) = base_three_page_doc();
+
+        // Build /Catalog /Names /Dests with both direct array and /D dictionary targets under /Kids
+        let dest_array_obj = lopdf::Object::Array(vec![
+            lopdf::Object::Reference(pages[2]),
+            lopdf::Object::Name(b"Fit".to_vec()),
+        ]);
+        let dest_dict_id = doc.add_object(lopdf::dictionary! {
+            "D" => lopdf::Object::Array(vec![
+                lopdf::Object::Reference(pages[1]),
+                lopdf::Object::Name(b"XYZ".to_vec()),
+                lopdf::Object::Integer(0),
+                lopdf::Object::Integer(700),
+                lopdf::Object::Null,
+            ]),
+        });
+        let dest_leaf_id = doc.add_object(lopdf::dictionary! {
+            "Names" => lopdf::Object::Array(vec![
+                lopdf::Object::String(b"sec-named-arr".to_vec(), lopdf::StringFormat::Literal),
+                dest_array_obj,
+                lopdf::Object::String(b"sec-named-dict".to_vec(), lopdf::StringFormat::Literal),
+                lopdf::Object::Reference(dest_dict_id),
+            ]),
+        });
+        let dests_tree_id = doc.add_object(lopdf::dictionary! {
+            "Kids" => lopdf::Object::Array(vec![lopdf::Object::Reference(dest_leaf_id)]),
+        });
+        let names_id = doc.add_object(lopdf::dictionary! {
+            "Dests" => lopdf::Object::Reference(dests_tree_id),
+        });
+
+        // Build outline items:
+        // 1. "第一章 序言" (UTF-16BE, explicit /Dest -> page 1)
+        //    1.1 "Section 1.1" (/A /GoTo -> page 2)
+        //    1.2 "Named Dict" (/Dest string -> page 2)
+        // 2. "Chapter 2" (/A /GoTo named string -> page 3)
+        let item_1_2 = doc.add_object(lopdf::dictionary! {
+            "Title" => lopdf::Object::String(b"Named Dict".to_vec(), lopdf::StringFormat::Literal),
+            "Dest" => lopdf::Object::String(b"sec-named-dict".to_vec(), lopdf::StringFormat::Literal),
+        });
+        let item_1_1 = doc.add_object(lopdf::dictionary! {
+            "Title" => lopdf::Object::String(b"Section 1.1".to_vec(), lopdf::StringFormat::Literal),
+            "A" => lopdf::dictionary! {
+                "S" => lopdf::Object::Name(b"GoTo".to_vec()),
+                "D" => lopdf::Object::Array(vec![
+                    lopdf::Object::Reference(pages[1]),
+                    lopdf::Object::Name(b"Fit".to_vec()),
+                ]),
+            },
+            "Next" => lopdf::Object::Reference(item_1_2),
+        });
+        let item_2 = doc.add_object(lopdf::dictionary! {
+            "Title" => lopdf::Object::String(b"Chapter 2".to_vec(), lopdf::StringFormat::Literal),
+            "A" => lopdf::dictionary! {
+                "S" => lopdf::Object::Name(b"GoTo".to_vec()),
+                "D" => lopdf::Object::String(b"sec-named-arr".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let item_1 = doc.add_object(lopdf::dictionary! {
+            "Title" => utf16be_pdf_string("第一章 序言"),
+            "Dest" => lopdf::Object::Array(vec![
+                lopdf::Object::Reference(pages[0]),
+                lopdf::Object::Name(b"Fit".to_vec()),
+            ]),
+            "First" => lopdf::Object::Reference(item_1_1),
+            "Last" => lopdf::Object::Reference(item_1_2),
+            "Next" => lopdf::Object::Reference(item_2),
+        });
+        let outlines_id = doc.add_object(lopdf::dictionary! {
+            "Type" => lopdf::Object::Name(b"Outlines".to_vec()),
+            "First" => lopdf::Object::Reference(item_1),
+            "Last" => lopdf::Object::Reference(item_2),
+        });
+
+        let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        let catalog = doc.get_dictionary_mut(catalog_id).unwrap();
+        catalog.set("Names", lopdf::Object::Reference(names_id));
+        catalog.set("Outlines", lopdf::Object::Reference(outlines_id));
+
+        let hayro = HayroDocument::open(save_lopdf(&mut doc), None).unwrap();
+        let outline = hayro.outline().unwrap();
+
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].title, "第一章 序言");
+        assert_eq!(outline[0].page, Some(1));
+        assert_eq!(outline[0].level, 0);
+        assert_eq!(outline[0].children.len(), 2);
+
+        assert_eq!(outline[0].children[0].title, "Section 1.1");
+        assert_eq!(outline[0].children[0].page, Some(2));
+        assert_eq!(outline[0].children[0].level, 1);
+
+        assert_eq!(outline[0].children[1].title, "Named Dict");
+        assert_eq!(outline[0].children[1].page, Some(2));
+        assert_eq!(outline[0].children[1].level, 1);
+
+        assert_eq!(outline[1].title, "Chapter 2");
+        assert_eq!(outline[1].page, Some(3));
+        assert_eq!(outline[1].level, 0);
+        assert!(outline[1].children.is_empty());
+    }
+
+    #[test]
+    fn outline_guards_against_cyclic_first_and_next_pointers() {
+        let (mut doc, pages) = base_three_page_doc();
+
+        let item_a = doc.add_object(lopdf::dictionary! {
+            "Title" => lopdf::Object::String(b"Node A".to_vec(), lopdf::StringFormat::Literal),
+            "Dest" => lopdf::Object::Array(vec![lopdf::Object::Reference(pages[0])]),
+        });
+        let item_b = doc.add_object(lopdf::dictionary! {
+            "Title" => lopdf::Object::String(b"Node B".to_vec(), lopdf::StringFormat::Literal),
+            "Dest" => lopdf::Object::Array(vec![lopdf::Object::Reference(pages[1])]),
+            "Next" => lopdf::Object::Reference(item_a), // sibling cycle back to A
+            "First" => lopdf::Object::Reference(item_a), // child cycle back to A
+        });
+        doc.get_dictionary_mut(item_a)
+            .unwrap()
+            .set("Next", lopdf::Object::Reference(item_b));
+        doc.get_dictionary_mut(item_a)
+            .unwrap()
+            .set("First", lopdf::Object::Reference(item_a)); // self-child cycle
+
+        let outlines_id = doc.add_object(lopdf::dictionary! {
+            "Type" => lopdf::Object::Name(b"Outlines".to_vec()),
+            "First" => lopdf::Object::Reference(item_a),
+        });
+        let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        doc.get_dictionary_mut(catalog_id)
+            .unwrap()
+            .set("Outlines", lopdf::Object::Reference(outlines_id));
+
+        let hayro = HayroDocument::open(save_lopdf(&mut doc), None).unwrap();
+        let outline = hayro.outline().unwrap();
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].title, "Node A");
+        assert!(outline[0].children.is_empty());
+        assert_eq!(outline[1].title, "Node B");
+        assert!(outline[1].children.is_empty());
     }
 }
