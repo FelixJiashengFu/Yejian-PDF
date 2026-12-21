@@ -17,10 +17,12 @@ use yejian_core::{
 };
 
 use crate::a11y::{
-    A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, PageTextSection, normalize_page_text,
+    A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11ySnapshot, ClearPageConfirmSnapshot,
+    FailedPageSnapshot, FlightModalSnapshot, InkToolbarSnapshot, PageTextSection,
+    PasswordModalSnapshot, StorageErrorSnapshot, normalize_page_text,
 };
 use crate::flight::{
-    FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
+    FlightDocContext, FlightModalTab, FlightUiAction, FocusFlightController, show_flight_mini_hud,
     show_focus_flight_modal,
 };
 use crate::glass::{self, Surface};
@@ -325,6 +327,28 @@ impl From<A11yDrawerTab> for DrawerTab {
     }
 }
 
+impl From<FlightModalTab> for A11yFlightTab {
+    fn from(tab: FlightModalTab) -> Self {
+        match tab {
+            FlightModalTab::Flight => Self::Flight,
+            FlightModalTab::Passport => Self::Passport,
+            FlightModalTab::Log => Self::Log,
+            FlightModalTab::Sound => Self::Sound,
+        }
+    }
+}
+
+impl From<A11yFlightTab> for FlightModalTab {
+    fn from(tab: A11yFlightTab) -> Self {
+        match tab {
+            A11yFlightTab::Flight => Self::Flight,
+            A11yFlightTab::Passport => Self::Passport,
+            A11yFlightTab::Log => Self::Log,
+            A11yFlightTab::Sound => Self::Sound,
+        }
+    }
+}
+
 pub struct WebReaderApp {
     settings: Settings,
     engine: PdfEngine,
@@ -599,6 +623,7 @@ impl WebReaderApp {
             self.settings.last_pages.insert(key, self.current_page);
         }
         self.pages.clear();
+        self.page_texts.clear();
         self.current_page = 1;
         self.jump_to = None;
         self.page_jump_editing = false;
@@ -610,6 +635,7 @@ impl WebReaderApp {
         self.pan = Vec2::ZERO;
         self.ink.mode = InkMode::Off;
         self.ink.live = None;
+        self.ink.confirm_clear_page = None;
     }
 
     fn handle_incoming(&mut self, ctx: &egui::Context) {
@@ -1134,6 +1160,17 @@ impl WebReaderApp {
         }
     }
 
+    fn flight_doc_context(&self) -> FlightDocContext {
+        self.doc
+            .as_ref()
+            .map(|d| FlightDocContext {
+                doc_key: Some(d.doc.doc_key().to_string()),
+                doc_title: Some(d.doc.file_name().to_string()),
+                current_page: Some(self.current_page),
+            })
+            .unwrap_or_default()
+    }
+
     fn handle_a11y_actions(&mut self, ctx: &egui::Context) {
         let actions = self.a11y.drain_actions();
         if actions.is_empty() {
@@ -1150,6 +1187,9 @@ impl WebReaderApp {
                     self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
                     platform::pick_pdf(&self.inbox, ctx);
                 }
+                A11yAction::CloseDocument => {
+                    self.close_document();
+                }
                 A11yAction::OpenSample => {
                     self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
                     platform::fetch_sample(&self.inbox, ctx);
@@ -1159,6 +1199,47 @@ impl WebReaderApp {
                 }
                 A11yAction::OpenFlightBoarding => {
                     self.focus_flight.open_boarding();
+                }
+                A11yAction::CloseFlight => {
+                    self.focus_flight.open = false;
+                }
+                A11yAction::SelectFlightTab(tab) => {
+                    self.focus_flight.tab = tab.into();
+                    self.focus_flight.open = true;
+                }
+                A11yAction::FlightTakeoff => {
+                    let flight_doc = self.flight_doc_context();
+                    if self.focus_flight.start_flight(&flight_doc) {
+                        self.settings.flight_log = self.focus_flight.log.clone();
+                        self.toast(ctx, tr("专注飞行已起飞", "Focus Flight departed"));
+                    }
+                }
+                A11yAction::FlightTogglePause => {
+                    if self.focus_flight.is_running() {
+                        self.focus_flight.pause_active_flight();
+                    } else {
+                        self.focus_flight.resume_active_flight();
+                    }
+                }
+                A11yAction::FlightEnd => {
+                    if self.focus_flight.complete_active_flight(false).is_some() {
+                        self.settings.flight_log = self.focus_flight.log.clone();
+                        self.toast(ctx, tr("航班已记为备降", "Flight logged as diverted"));
+                    }
+                }
+                A11yAction::FlightExportMarkdown => {
+                    let md = yejian_core::export_flight_log_markdown(
+                        &self.focus_flight.log,
+                        crate::i18n::is_en(),
+                    );
+                    ctx.copy_text(md);
+                    self.toast(
+                        ctx,
+                        tr(
+                            "已复制 Markdown 飞行日志到剪贴板",
+                            "Copied Markdown flight log to clipboard",
+                        ),
+                    );
                 }
                 A11yAction::ToggleDrawer => {
                     self.drawer_open = !self.drawer_open;
@@ -1193,19 +1274,89 @@ impl WebReaderApp {
                 A11yAction::SetPencilWrites(v) => {
                     self.settings.pencil_writes = v;
                 }
+                A11yAction::SetSingleKeyShortcuts(v) => {
+                    self.settings.single_key_shortcuts = v;
+                }
                 A11yAction::PrevPage => {
                     if self.current_page > 1 {
+                        self.page_jump_editing = false;
                         self.jump_to = Some(self.current_page - 1);
                     }
                 }
                 A11yAction::NextPage => {
                     if self.current_page < total {
+                        self.page_jump_editing = false;
                         self.jump_to = Some(self.current_page + 1);
+                    }
+                }
+                A11yAction::JumpToPage(page) => {
+                    if total > 0 {
+                        let target = page.clamp(1, total);
+                        self.page_jump_editing = false;
+                        self.current_page = target;
+                        self.jump_to = Some(target);
                     }
                 }
                 A11yAction::ToggleInk => {
                     if self.doc.is_some() {
                         self.ink.toggle(false);
+                    }
+                }
+                A11yAction::SelectInkBrush(idx) => {
+                    if idx < crate::ink::BRUSHES.len() {
+                        self.ink.brush = idx;
+                        self.ink.brush_chosen = true;
+                        self.ink.mode = InkMode::Draw;
+                    }
+                }
+                A11yAction::ToggleInkEraser => {
+                    if self.ink.active() {
+                        self.ink.mode = if self.ink.mode == InkMode::Erase {
+                            InkMode::Draw
+                        } else {
+                            InkMode::Erase
+                        };
+                    }
+                }
+                A11yAction::SelectInkSize(size) => {
+                    if size < crate::ink::SIZES.len() {
+                        self.ink.size = size;
+                        self.ink.mode = InkMode::Draw;
+                    }
+                }
+                A11yAction::InkUndo => {
+                    if let Some(doc_key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string()) {
+                        self.apply_ink(ctx, &doc_key, vec![InkEvent::Undo]);
+                    }
+                }
+                A11yAction::InkRedo => {
+                    if let Some(doc_key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string()) {
+                        self.apply_ink(ctx, &doc_key, vec![InkEvent::Redo]);
+                    }
+                }
+                A11yAction::RequestClearPage => {
+                    if let Some(doc_key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string()) {
+                        self.apply_ink(ctx, &doc_key, vec![InkEvent::RequestClearPage]);
+                    }
+                }
+                A11yAction::ConfirmClearPage => {
+                    if let Some((page, _)) = self.ink.confirm_clear_page.take()
+                        && let Some(doc_key) =
+                            self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+                    {
+                        self.apply_ink(ctx, &doc_key, vec![InkEvent::ClearPage(page)]);
+                    }
+                }
+                A11yAction::CancelClearPage => {
+                    self.ink.confirm_clear_page = None;
+                }
+                A11yAction::CloseInk => {
+                    if let Some(doc_key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string()) {
+                        self.apply_ink(ctx, &doc_key, vec![InkEvent::Close]);
+                    } else {
+                        self.ink.mode = InkMode::Off;
+                        self.ink.live = None;
+                        self.ink.confirm_clear_page = None;
                     }
                 }
                 A11yAction::ZoomOut => {
@@ -1221,15 +1372,44 @@ impl WebReaderApp {
                     let target = (pct as f32 / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
                     self.zoom_by(ctx, target / self.zoom, centre);
                 }
+                A11yAction::SubmitPassword(password) => {
+                    if let Some(modal) = self.password_modal.take() {
+                        self.open_bytes(ctx, modal.name, modal.bytes, Some(password.as_str()));
+                    }
+                }
+                A11yAction::CancelPassword => {
+                    self.password_modal = None;
+                }
+                A11yAction::RetryStorageSave => {
+                    self.retry_failed_ink_saves(ctx);
+                }
+                A11yAction::ExportInkBackup => {
+                    self.export_ink_backup(ctx);
+                }
+                A11yAction::ImportInkBackup => {
+                    idb::import_backup(&self.ink_storage, ctx);
+                }
+                A11yAction::DismissStorageError => {
+                    self.storage_error = None;
+                }
+                A11yAction::RetryPageRender(page) => {
+                    self.pages.remove(&page);
+                    ctx.request_repaint();
+                }
             }
         }
     }
 
     fn sync_a11y(&mut self) {
         let lang = self.lang();
-        let (has_doc, doc_name, page_count) = match &self.doc {
-            Some(d) => (true, d.doc.file_name().to_string(), d.doc.page_count()),
-            None => (false, String::new(), 0),
+        let (has_doc, doc_name, page_count, doc_key) = match &self.doc {
+            Some(d) => (
+                true,
+                d.doc.file_name().to_string(),
+                d.doc.page_count(),
+                Some(d.doc.doc_key().to_string()),
+            ),
+            None => (false, String::new(), 0, None),
         };
         let visible_pages = if has_doc && page_count > 0 {
             let lo = self.visible_pages.0.clamp(1, page_count);
@@ -1243,6 +1423,71 @@ impl WebReaderApp {
         } else {
             Vec::new()
         };
+        let mut failed_pages: Vec<FailedPageSnapshot> = self
+            .pages
+            .iter()
+            .filter_map(|(&page, state)| match state {
+                PageRenderState::Failed { error, .. } => Some(FailedPageSnapshot {
+                    page,
+                    error: error.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        failed_pages.sort_by_key(|f| f.page);
+
+        let ink_toolbar = if let Some(key) = doc_key.as_deref()
+            && self.ink.active()
+        {
+            let page = self.current_page;
+            InkToolbarSnapshot {
+                brush: self.ink.brush,
+                erasing: self.ink.mode == InkMode::Erase,
+                size: self.ink.size,
+                can_undo: self
+                    .ink_histories
+                    .get(key)
+                    .is_some_and(|h| h.can_undo_page(page)),
+                can_redo: self
+                    .ink_histories
+                    .get(key)
+                    .is_some_and(|h| h.can_redo_page(page)),
+                page_stroke_count: self
+                    .strokes
+                    .get(key)
+                    .map_or(0, |v| v.iter().filter(|s| s.page == page).count()),
+            }
+        } else {
+            InkToolbarSnapshot::default()
+        };
+
+        let clear_page_confirm = self.ink.confirm_clear_page.map(|(page, stroke_count)| {
+            ClearPageConfirmSnapshot { page, stroke_count }
+        });
+        let password_modal = self.password_modal.as_ref().map(|m| PasswordModalSnapshot {
+            file_name: m.name.clone(),
+            error_message: m.error_message.clone(),
+        });
+        let storage_error = self.storage_error.as_ref().map(|detail| StorageErrorSnapshot {
+            idb_unavailable: self.idb_unavailable,
+            detail: detail.clone(),
+        });
+        let backup_stroke_count: usize = self.strokes.values().map(Vec::len).sum();
+        let flight_modal = FlightModalSnapshot {
+            tab: self.focus_flight.tab.into(),
+            from_iata: self.focus_flight.from_iata.clone(),
+            to_iata: self.focus_flight.to_iata.clone(),
+            duration_mins: self.focus_flight.duration_mins,
+            paused: self.focus_flight.active.as_ref().is_some_and(|f| f.paused),
+            remaining_secs: self
+                .focus_flight
+                .active
+                .as_ref()
+                .map_or(0, |f| f.remaining_secs()),
+            has_landed: self.focus_flight.landed.is_some(),
+            record_count: self.focus_flight.log.records.len(),
+        };
+
         let status_announcement = if let Some((msg, _, _)) = &self.toast {
             msg.clone()
         } else if self.loading {
@@ -1261,6 +1506,8 @@ impl WebReaderApp {
             current_page: self.current_page,
             zoom_percent: (self.zoom * 100.0).round() as u32,
             ink_active: self.ink.active(),
+            ink_toolbar,
+            clear_page_confirm,
             drawer_open: self.drawer_open,
             drawer_tab: self.drawer_tab.into(),
             background_id: self.settings.background.clone(),
@@ -1268,8 +1515,14 @@ impl WebReaderApp {
             ui_scale_percent: (self.settings.ui_scale * 100.0).round() as u32,
             script_subtitle: self.settings.script_subtitle,
             pencil_writes: self.settings.pencil_writes,
+            single_key_shortcuts: self.settings.single_key_shortcuts,
+            backup_stroke_count,
             flight_open: self.focus_flight.open,
             flight_flying: self.focus_flight.is_flying(),
+            flight_modal,
+            password_modal,
+            storage_error,
+            failed_pages,
             loading: self.loading,
             status_announcement,
             visible_pages,
@@ -2291,15 +2544,7 @@ impl eframe::App for WebReaderApp {
         } else {
             None
         };
-        let flight_doc = self
-            .doc
-            .as_ref()
-            .map(|d| FlightDocContext {
-                doc_key: Some(d.doc.doc_key().to_string()),
-                doc_title: Some(d.doc.file_name().to_string()),
-                current_page: Some(self.current_page),
-            })
-            .unwrap_or_default();
+        let flight_doc = self.flight_doc_context();
         for act in show_focus_flight_modal(&ctx, &mut self.focus_flight, &flight_doc, &palette) {
             match act {
                 FlightUiAction::PersistLog => {

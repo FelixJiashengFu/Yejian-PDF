@@ -37,6 +37,19 @@
       font: 14px/1.3 system-ui, -apple-system, sans-serif;
       box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); pointer-events: auto; z-index: 10;
     }
+    #yejian_a11y_dialogs dialog {
+      position: fixed; top: 0; left: 0; width: 1px; height: 1px;
+      margin: 0; padding: 0; border: 0; background: transparent;
+      overflow: visible; pointer-events: none;
+    }
+    #yejian_a11y_dialogs dialog::backdrop {
+      background: transparent;
+      pointer-events: none;
+    }
+    #yejian_a11y_dialogs dialog :is(button, input, [tabindex]):focus-visible {
+      top: 16px; left: 50%; transform: translateX(-50%);
+      z-index: 15;
+    }
     #yejian_a11y_pages {
       -webkit-user-select: text; user-select: text;
     }
@@ -70,6 +83,9 @@
     <header id="yejian_a11y_header" aria-label="页间 PDF 工具栏"></header>
     <main id="yejian_a11y_main" aria-label="阅读区域"></main>
     <aside id="yejian_a11y_drawer" aria-label="阅读外观" hidden></aside>
+    <div id="yejian_a11y_ink_toolbar" role="toolbar" aria-label="手写工具栏" hidden></div>
+    <div id="yejian_a11y_alerts"></div>
+    <div id="yejian_a11y_dialogs"></div>
     <div id="yejian_a11y_status" class="a11y-sr" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
   <div id="yejian_loading" role="status" aria-live="polite">
