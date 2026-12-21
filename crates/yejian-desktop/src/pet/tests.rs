@@ -6,6 +6,7 @@ struct TestGarden {
     garden: Garden,
     screen: Rect,
     time: f64,
+    saves: usize,
 }
 
 impl TestGarden {
@@ -19,6 +20,7 @@ impl TestGarden {
             garden,
             screen: Rect::from_min_size(Pos2::ZERO, vec2(w, h)),
             time: 0.,
+            saves: 0,
         }
     }
     fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
@@ -30,12 +32,14 @@ impl TestGarden {
             ..Default::default()
         };
         let mut out = self.ctx.run_ui(raw, |ui| {
-            self.garden.show(
+            if self.garden.show(
                 ui.ctx(),
                 &YejianPalette::for_polarity(false),
                 self.screen,
                 true,
-            );
+            ) {
+                self.saves += 1;
+            }
         });
         out.textures_delta.clear();
         out
@@ -188,4 +192,92 @@ fn choosing_an_outfit_obeys_bond_thresholds() {
     test.garden.home.pet.as_mut().unwrap().xp = 20;
     test.click("护目镜", "Goggles");
     assert_eq!(test.garden.home.pet.as_ref().unwrap().acc, Outfit::Goggles);
+}
+
+impl TestGarden {
+    fn with_buddy() -> Self {
+        let mut t = Self::new(1024., 760.);
+        t.garden.adopt(Kind::Astra, now_ms(), t.time);
+        t.garden.open = false;
+        t
+    }
+    fn buddy_rect(&mut self) -> Rect {
+        for _ in 0..3 {
+            self.frame(vec![]);
+        }
+        self.ctx
+            .memory(|m| m.area_rect(egui::Id::unique("yejian-buddy")))
+            .unwrap()
+    }
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![button(from, true)]);
+        self.frame(vec![Event::PointerMoved(from.lerp(to, 0.3))]);
+        self.frame(vec![Event::PointerMoved(to)]);
+        assert!(!self.garden.bubble);
+        self.frame(vec![button(to, false)]);
+    }
+}
+
+#[test]
+fn drag_preserves_grab_offset_and_only_saves_on_release() {
+    let mut t = TestGarden::with_buddy();
+    let first = t.buddy_rect();
+    let grip = vec2(14., -10.);
+    let target = pos2(390., 365.);
+    t.drag(first.center() + grip, target + grip);
+    assert!(t.buddy_rect().center().distance(target) < 1.5);
+    assert!(!t.garden.bubble);
+    assert_eq!(t.saves, 1);
+    let pet = t.garden.home.pet.clone();
+    let layout = t.garden.home.buddy;
+    t.garden = Garden::new(t.garden.home.clone());
+    t.screen.max = pos2(360., 670.);
+    let next = t.buddy_rect();
+    assert!(t.screen.contains_rect(next));
+    assert_eq!(t.garden.home.buddy, layout);
+    t.drag(next.center(), pos2(-110., -150.));
+    let moved = t.buddy_rect();
+    assert!(t.screen.contains_rect(moved));
+    assert!(moved.top() >= 55.);
+    assert_eq!(t.garden.home.pet, pet);
+    t.click_at(moved.center());
+    t.click("恢复默认位置和大小", "Reset position and size");
+    assert_eq!(t.garden.home.buddy, Default::default());
+}
+
+#[test]
+fn wheel_and_zoom_only_resize_the_hovered_pet() {
+    let mut t = TestGarden::with_buddy();
+    let first = t.buddy_rect();
+    let at = first.center();
+    t.frame(vec![Event::PointerMoved(at), Event::Zoom(2.)]);
+    assert_eq!(t.garden.home.buddy.scale, 2.);
+    let big = t.buddy_rect();
+    assert!(big.contains(at));
+    assert_eq!(big.width(), 120.);
+    t.frame(vec![
+        Event::PointerMoved(big.center()),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., -100.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..24 {
+        t.frame(vec![]);
+    }
+    let after = t.garden.home.buddy;
+    assert!(after.scale < 2. && after.scale > 0.6);
+    t.frame(vec![Event::PointerMoved(pos2(140., 100.)), Event::Zoom(3.)]);
+    assert_eq!(after, t.garden.home.buddy);
+    assert!(!t.garden.bubble);
 }

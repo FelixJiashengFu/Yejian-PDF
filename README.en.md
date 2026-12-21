@@ -26,7 +26,7 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 
 ## Pet garden · Source preview
 
-Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra, drag to rotate, and tap to pat. Offer a snack or play together to unlock goggles, a graduation cap and a star halo. The corner buddy steps aside while you write.
+Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra. Drag your buddy around the bookshelf or reading area and scroll or pinch to resize it. Its position and size are saved. In the garden, drag to rotate and tap to pat. Offer a snack or play together to unlock goggles, a graduation cap and a star halo. Your buddy steps aside while you write.
 
 The desktop app and browser keep separate local saves. The 3D garden runs offline. [Original MolAstria project](https://github.com/FelixJiashengFu/chem-research-molastria/tree/48ffd60fc936205a5b9149eb16a9a0036085fb49/public/pet) · [Asset terms](crates/yejian-desktop/assets/pet/TRADEMARKS.md)
 

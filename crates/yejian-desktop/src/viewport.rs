@@ -342,6 +342,7 @@ pub fn show_pdf_viewport(
     if ui.is_enabled()
         && let Some(anchor) = anchor.filter(|p| viewport_rect.contains(*p))
         && (zoom_factor - 1.0).abs() > 1e-4
+        && !crate::pet::buddy_owns_zoom(ui.ctx())
     {
         actions.push(ViewportAction::ZoomBy {
             factor: zoom_factor,

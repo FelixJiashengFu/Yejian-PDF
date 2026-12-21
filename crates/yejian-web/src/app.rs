@@ -911,6 +911,7 @@ impl WebReaderApp {
         if !self.garden.open
             && let Some(a) = anchor.filter(|p| view.contains(*p))
             && (zoom_factor - 1.0).abs() > 1e-4
+            && !crate::pet::buddy_owns_zoom(ui.ctx())
         {
             self.zoom_by(ui.ctx(), zoom_factor, a - view.min);
         }
@@ -2808,6 +2809,11 @@ mod tests {
                 pet.xp = 222;
                 pet.wear(outfit);
                 let home = Home {
+                    buddy: yejian_core::pet::BuddyLayout {
+                        x: 0.3,
+                        y: 0.6,
+                        scale: 2.0,
+                    },
                     pet: Some(pet),
                     hide_buddy: false,
                     hidden_on: Some("2026-12-01".into()),

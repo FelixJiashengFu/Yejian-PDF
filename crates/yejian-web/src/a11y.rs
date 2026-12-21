@@ -867,7 +867,7 @@ impl A11yBridge {
             set_hidden(&el, !adopted);
             self.sync_switch(
                 "yejian_pet_buddy",
-                pick(lang, "右下角陪读", "Corner buddy"),
+                pick(lang, "显示陪读伙伴", "Show reading buddy"),
                 garden.buddy,
             );
         }

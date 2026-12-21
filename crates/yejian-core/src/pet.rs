@@ -130,9 +130,43 @@ pub struct Pet {
     pub count: Counts,
 }
 
+/// Relative position in the available travel range, independent of DPI and window size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuddyLayout {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+impl Default for BuddyLayout {
+    fn default() -> Self {
+        Self {
+            x: 1.,
+            y: 1.,
+            scale: 1.,
+        }
+    }
+}
+
+impl BuddyLayout {
+    pub const MIN_SCALE: f32 = 0.6;
+    pub const MAX_SCALE: f32 = 4.;
+
+    pub fn checked(self) -> Self {
+        let finite = |v: f32| if v.is_finite() { v } else { 1. };
+        Self {
+            x: finite(self.x).clamp(0., 1.),
+            y: finite(self.y).clamp(0., 1.),
+            scale: finite(self.scale).clamp(Self::MIN_SCALE, Self::MAX_SCALE),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    pub buddy: BuddyLayout,
     pub pet: Option<Pet>,
     pub hide_buddy: bool,
     pub hidden_on: Option<String>,
@@ -141,6 +175,7 @@ pub struct Home {
 
 impl Home {
     pub fn checked(mut self) -> Self {
+        self.buddy = self.buddy.checked();
         if let Some(s) = &mut self.pet {
             if s.born <= 0 {
                 self.pet = None;
@@ -349,6 +384,29 @@ mod tests {
     }
 
     #[test]
+    fn previous_pet_saves_default_to_original_corner_and_invalid_layout_is_bounded() {
+        let pet = fresh();
+        let legacy = serde_json::json!({"pet":pet, "reduce_motion":true});
+        let home = serde_json::from_value::<Home>(legacy).unwrap().checked();
+        assert_eq!(home.pet, Some(pet));
+        assert!(home.reduce_motion);
+        assert_eq!(home.buddy, BuddyLayout::default());
+        let invalid = BuddyLayout {
+            x: -2.,
+            y: 3.,
+            scale: f32::NAN,
+        };
+        assert_eq!(
+            invalid.checked(),
+            BuddyLayout {
+                x: 0.,
+                y: 1.,
+                scale: 1.
+            }
+        );
+    }
+
+    #[test]
     fn names_and_file_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         for kind in Kind::ALL {
@@ -357,6 +415,11 @@ mod tests {
             s.rename("一二三四五六七八九十甲乙丙", false);
             assert_eq!(s.name.chars().count(), 12);
             let home = Home {
+                buddy: BuddyLayout {
+                    x: 0.2,
+                    y: 0.75,
+                    scale: 2.5,
+                },
                 pet: Some(s),
                 hide_buddy: true,
                 hidden_on: Some(local_day(T)),

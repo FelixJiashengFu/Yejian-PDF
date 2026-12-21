@@ -1,0 +1,322 @@
+//! The floating companion shares the reader's logical coordinate system.
+//! Only the normalized resting place and size go into the pet save.
+use super::*;
+use egui::{Align2, Context, Id, Order, Pos2};
+use yejian_core::pet::BuddyLayout;
+
+const ICON: &str = "yejian-buddy";
+const BUBBLE: &str = "yejian-pet-bubble";
+const SIDE: f32 = 60.;
+
+#[derive(Default)]
+pub(super) struct MotionState {
+    grab: Option<Vec2>,
+    pinch: bool,
+    save_at: Option<f64>,
+    bubble_anchor: Option<Rect>,
+}
+
+fn hit(ctx: &Context, pos: Pos2, id: &'static str) -> bool {
+    ctx.layer_id_at(pos) == Some(egui::LayerId::new(Order::Foreground, Id::unique(id)))
+}
+
+/// The reader reads raw zoom before drawing overlays. Lock each two-finger
+/// gesture to its original target even if the midpoint later leaves the icon.
+pub(crate) fn owns_zoom(ctx: &Context) -> bool {
+    let (multi, pointer) = ctx.input(|i| (i.multi_touch(), i.pointer.hover_pos()));
+    if let Some(t) = multi {
+        let key = Id::unique("yejian-buddy-pinch");
+        if let Some((start, owned)) = ctx.data(|d| d.get_temp::<(f64, bool)>(key))
+            && start == t.start_time
+        {
+            return owned;
+        }
+        let owned = hit(ctx, t.start_pos, ICON) || hit(ctx, t.center_pos, ICON);
+        ctx.data_mut(|d| d.insert_temp(key, (t.start_time, owned)));
+        return owned;
+    }
+    pointer.is_some_and(|pos| hit(ctx, pos, ICON) || hit(ctx, pos, BUBBLE))
+}
+
+fn icon_rect(bounds: Rect, layout: BuddyLayout) -> Rect {
+    let size = Vec2::splat((SIDE * layout.scale).min(bounds.width().min(bounds.height())));
+    Rect::from_min_size(
+        bounds.min + vec2(layout.x, layout.y) * (bounds.size() - size),
+        size,
+    )
+}
+
+fn move_to(bounds: Rect, layout: &mut BuddyLayout, min: Pos2) {
+    let travel = bounds.size() - icon_rect(bounds, *layout).size();
+    let relative = (min - bounds.min) / travel.max(Vec2::splat(1.));
+    if travel.x > 0. {
+        layout.x = relative.x.clamp(0., 1.);
+    }
+    if travel.y > 0. {
+        layout.y = relative.y.clamp(0., 1.);
+    }
+}
+
+fn scale_at(bounds: Rect, layout: &mut BuddyLayout, factor: f32, anchor: Pos2) {
+    if !factor.is_finite() || factor <= 0. || factor == 1. {
+        return;
+    }
+    let old = icon_rect(bounds, *layout);
+    let new_scale = (layout.scale * factor).clamp(BuddyLayout::MIN_SCALE, BuddyLayout::MAX_SCALE);
+    if new_scale == layout.scale {
+        return;
+    }
+    let anchor = old.clamp(anchor);
+    let fraction = (anchor - old.min) / old.size();
+    layout.scale = new_scale;
+    let next_min = anchor - fraction * icon_rect(bounds, *layout).size();
+    move_to(bounds, layout, next_min);
+}
+
+/// One gesture gets one write, including the tail of a smooth wheel gesture.
+impl MotionState {
+    pub fn save_due(&mut self, ctx: &Context, changed: bool) -> bool {
+        let (time, down, scrolling) = ctx.input(|i| {
+            (
+                i.time,
+                i.pointer.primary_down() || i.any_touches(),
+                i.is_scrolling(),
+            )
+        });
+        if changed {
+            self.save_at = Some(if scrolling { time + 0.18 } else { time });
+            ctx.request_repaint();
+        }
+        if let Some(deadline) = self.save_at
+            && !down
+        {
+            if time >= deadline {
+                self.save_at = None;
+                return true;
+            }
+            ctx.request_repaint_after(Duration::from_secs_f64(deadline - time));
+        }
+        false
+    }
+}
+
+impl Garden {
+    pub(super) fn buddy(&mut self, ctx: &Context, p: &YejianPalette, space: Rect) {
+        let now = now_ms();
+        ctx.request_repaint_after(Duration::from_secs(60));
+        if self
+            .home
+            .hidden_on
+            .as_ref()
+            .is_some_and(|day| *day == local_day(now))
+        {
+            return;
+        }
+        let Some(s) = self.home.pet.as_ref().map(|s| s.at(now)) else {
+            return;
+        };
+        let time = ctx.input(|i| i.time);
+        // Leave the reader's top toolbar and page navigation accessible.
+        let mut bounds = space.shrink(8.);
+        bounds.min.y = bounds.min.y.max(ctx.content_rect().top() + 58.);
+        bounds.max.y -= 54.;
+        let (multi, down, anchor) = ctx.input(|i| {
+            (
+                i.multi_touch(),
+                i.any_touches() || i.pointer.primary_down(),
+                i.pointer.hover_pos(),
+            )
+        });
+        let pinching = multi.is_some() && owns_zoom(ctx);
+        let suppress = self.motion.pinch || pinching;
+        self.motion.pinch = suppress && down;
+        if pinching || anchor.is_some_and(|pos| hit(ctx, pos, ICON)) && multi.is_none() {
+            let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
+            let factor = ctx.input_mut(|i| {
+                let wheel = std::mem::take(&mut i.smooth_scroll_delta);
+                if !pinching && i.zoom_delta() == 1. {
+                    (speed * wheel.y).exp()
+                } else {
+                    i.zoom_delta()
+                }
+            });
+            if let Some(at) = multi.map(|t| t.center_pos).or(anchor) {
+                scale_at(bounds, &mut self.home.buddy, factor, at);
+            }
+        }
+        let layout = &mut self.home.buddy;
+        let icon = icon_rect(bounds, *layout);
+        let response = egui::Area::new(Id::unique(ICON))
+            .order(Order::Foreground)
+            .fixed_pos(icon.min)
+            .constrain(false)
+            .movable(false)
+            .show(ctx, |ui| {
+                ui.set_width(icon.width());
+                let (rect, r) = ui.allocate_exact_size(icon.size(), Sense::click_and_drag());
+                let label = format!("{} · {}", s.name, mood_name(s.mood()));
+                r.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, self.bubble, &label)
+                });
+                let dy = if self.home.reduce_motion
+                    || !ctx.input(|i| i.focused)
+                    || r.hovered()
+                    || r.dragged()
+                {
+                    0.
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    (time * if s.asleep { 1.14 } else { 1.85 }).sin() as f32 * 2.
+                };
+                portrait(ui, rect.shrink(2.).translate(vec2(0., dy)), s.kind);
+                if matches!(s.mood(), Mood::Hungry | Mood::Tired | Mood::Sad) {
+                    ui.painter().circle(
+                        rect.right_top() + vec2(-8., 7.),
+                        5.,
+                        Color32::from_rgb(223, 141, 52),
+                        egui::Stroke::new(1.5, Color32::WHITE),
+                    );
+                }
+                glass_ui::focus_ring(ui, &r, rect, 12., p);
+                let cursor = if r.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                };
+                r.on_hover_cursor(cursor).on_hover_text(format!(
+                    "{label}\n{}",
+                    tr(
+                        "拖动移动 · 滚轮或双指缩放 · 点击设置",
+                        "Drag to move · Scroll or pinch to resize · Click for options"
+                    )
+                ))
+            })
+            .inner;
+        if suppress {
+            self.motion.grab = None;
+            self.bubble = false;
+        } else if response.dragged_by(egui::PointerButton::Primary) || response.drag_stopped() {
+            self.bubble = false;
+            if let Some(pos) = response.interact_pointer_pos() {
+                let grab = *self.motion.grab.get_or_insert_with(|| {
+                    ctx.input(|i| i.pointer.press_origin().unwrap_or(icon.center())) - icon.min
+                });
+                move_to(bounds, layout, pos - grab);
+            }
+        } else if response.clicked() {
+            self.bubble = !self.bubble;
+            self.motion.bubble_anchor = Some(icon);
+            self.seed = now as usize;
+        }
+        if !down {
+            self.motion.grab = None;
+        }
+        if !self.bubble {
+            return;
+        }
+        // Keep controls stationary while their slider changes the portrait.
+        let anchor = self.motion.bubble_anchor.unwrap_or(icon);
+        let screen = ctx.content_rect().shrink(8.);
+        let above = anchor.center().y > screen.center().y;
+        let pivot = if above {
+            Align2::CENTER_BOTTOM
+        } else {
+            Align2::CENTER_TOP
+        };
+        let at = if above {
+            anchor.center_top() - vec2(0., 6.)
+        } else {
+            anchor.center_bottom() + vec2(0., 6.)
+        };
+        let bubble = egui::Area::new(Id::unique(BUBBLE))
+            .order(Order::Foreground)
+            .pivot(pivot)
+            .fixed_pos(at)
+            .constrain_to(screen)
+            .movable(false)
+            .show(ctx, |ui| {
+                dialog_frame(p).show(ui, |ui| {
+                    ui.set_width(234_f32.min(screen.width() - 40.));
+                    ui.label(
+                        RichText::new(format!("{} · {}", s.name, mood_name(s.mood()))).strong(),
+                    );
+                    ui.label(lines::line(&s, self.seed));
+                    ui.add_space(3.);
+                    self.size_controls(ui, p);
+                    ui.horizontal_wrapped(|ui| {
+                        if glass_ui::button(ui, tr("去小窝", "Visit"), true, p).clicked() {
+                            self.visit();
+                        }
+                        if ui.link(tr("今天先收起", "Hide for today")).clicked() {
+                            self.home.hidden_on = Some(local_day(now));
+                            self.bubble = false;
+                        }
+                    });
+                });
+            });
+        if ctx.input(|i| i.pointer.any_pressed())
+            && let Some(pos) = ctx.pointer_interact_pos()
+            && !response.rect.contains(pos)
+            && !bubble.response.rect.contains(pos)
+        {
+            self.bubble = false;
+        }
+    }
+
+    pub(super) fn size_controls(&mut self, ui: &mut Ui, p: &YejianPalette) {
+        let layout = &mut self.home.buddy;
+        let mut percent = (layout.scale * 100.).round() as i32;
+        let range = (BuddyLayout::MIN_SCALE * 100.) as i32..=(BuddyLayout::MAX_SCALE * 100.) as i32;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().slider_width = (ui.available_width() - 139.).clamp(36., 176.);
+            if glass_ui::icon_button(
+                ui,
+                IconKind::Minus,
+                tr("缩小伙伴", "Shrink buddy"),
+                false,
+                p,
+                26.,
+            )
+            .clicked()
+            {
+                percent -= 10;
+            }
+            let changed = ui
+                .add(
+                    egui::Slider::new(&mut percent, range.clone())
+                        .show_value(false)
+                        .text(tr("大小", "Size")),
+                )
+                .changed();
+            if glass_ui::icon_button(
+                ui,
+                IconKind::Plus,
+                tr("放大伙伴", "Enlarge buddy"),
+                false,
+                p,
+                26.,
+            )
+            .clicked()
+            {
+                percent += 10;
+            }
+            percent = percent.clamp(*range.start(), *range.end());
+            if changed || percent != (layout.scale * 100.).round() as i32 {
+                layout.scale = percent as f32 / 100.;
+            }
+            ui.label(
+                RichText::new(format!("{percent}%"))
+                    .color(p.text_secondary)
+                    .size(12.),
+            );
+        });
+        if ui
+            .link(tr("恢复默认位置和大小", "Reset position and size"))
+            .clicked()
+        {
+            *layout = BuddyLayout::default();
+            self.bubble = false;
+        }
+    }
+}

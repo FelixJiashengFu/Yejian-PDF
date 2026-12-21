@@ -256,6 +256,8 @@ impl Camera {
 
 pub(super) struct Stage {
     yaw: f32,
+    zoom: f32,
+    suppress_tap: bool,
     last_turn: f64,
     animation: Option<(Motion, f64)>,
 }
@@ -266,6 +268,8 @@ impl Default for Stage {
     fn default() -> Self {
         Self {
             yaw: REST_YAW,
+            zoom: 1.,
+            suppress_tap: false,
             last_turn: 0.,
             animation: None,
         }
@@ -281,6 +285,65 @@ pub(super) enum Motion {
 }
 
 impl Stage {
+    pub const MIN_ZOOM: f32 = 0.5;
+    pub const MAX_ZOOM: f32 = 2.5;
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0. {
+            self.zoom = (self.zoom * factor).clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        }
+    }
+
+    pub fn reset_zoom(&mut self) {
+        self.zoom = 1.;
+    }
+
+    /// Keep the feet on the lawn at small sizes. For close-ups, center the
+    /// projected eyes so zooming in doesn't push the face off the top edge.
+    fn framing(&self, area: Rect, astra: bool) -> (f32, Pos2) {
+        let scale =
+            (area.height() / if astra { 29. } else { 25. }).min(area.width() / 29.) * self.zoom;
+        let eye_height = if astra { 9.75 } else { 7.5 };
+        let ground_y =
+            (area.bottom() - area.height() * 0.15).max(area.center().y + eye_height * scale);
+        (scale, pos2(area.center().x, ground_y))
+    }
+
+    fn handle_zoom(&mut self, ui: &Ui, resp: &egui::Response) -> bool {
+        let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
+        let (factor, multi, down) = ui.ctx().input_mut(|i| {
+            let touch = i.multi_touch();
+            let inside = touch.map_or_else(
+                || resp.contains_pointer(),
+                |t| resp.interact_rect.contains(t.center_pos),
+            );
+            let mut factor = 1.;
+            if inside {
+                factor = i.zoom_delta();
+                // Consume wheel input before the garden's outer ScrollArea,
+                // even at a zoom limit. Ctrl-wheel is already in zoom_delta.
+                let wheel = std::mem::take(&mut i.smooth_scroll_delta);
+                if factor == 1. && touch.is_none() {
+                    factor = (speed * wheel.y).exp();
+                }
+            }
+            (
+                factor,
+                touch.is_some(),
+                i.pointer.primary_down() || i.any_touches(),
+            )
+        });
+        self.zoom_by(factor);
+        // A pinch can end with one finger still down and a synthetic click.
+        let suppress = self.suppress_tap || multi || factor != 1.;
+        self.suppress_tap = suppress && down;
+        suppress
+    }
+
     pub fn play(&mut self, motion: Motion, time: f64) {
         self.animation = Some((motion, time));
     }
@@ -301,11 +364,15 @@ impl Stage {
             egui::WidgetInfo::labeled(
                 egui::Role::Button,
                 true,
-                tr("拖动转身，点击摸摸", "Drag to rotate, tap to pat"),
+                tr(
+                    "拖动转身，滚轮或双指缩放，点击摸摸",
+                    "Drag to turn, scroll or pinch to zoom, tap to pat",
+                ),
             )
         });
         let time = ui.input(|i| i.time);
-        if resp.dragged() && resp.drag_delta().x != 0. {
+        let zooming = self.handle_zoom(ui, &resp);
+        if !zooming && resp.dragged() && resp.drag_delta().x != 0. {
             self.turn(resp.drag_delta().x * 0.012, time);
         }
         let t = if still { 0. } else { (time % 3600.) as f32 };
@@ -319,8 +386,7 @@ impl Stage {
         garden(&p, area, dark);
         let astra = s.kind == Kind::Astra;
         let mood = s.mood();
-        let scale = (area.height() / if astra { 29. } else { 25. }).min(area.width() / 29.);
-        let ground = pos2(area.center().x, area.bottom() - area.height() * 0.15);
+        let (scale, ground) = self.framing(area, astra);
         let look = if !still && !s.asleep && time - self.last_turn > 4. {
             resp.hover_pos()
                 .map_or(0., |m| (m.x - area.center().x) / area.width() * 0.55)
@@ -475,7 +541,7 @@ impl Stage {
                 color(if dark { 0xfdf2d6 } else { 0x306c71 }),
             );
         }
-        resp.on_hover_cursor(egui::CursorIcon::Grab).clicked()
+        !zooming && resp.on_hover_cursor(egui::CursorIcon::Grab).clicked()
     }
 }
 
@@ -600,6 +666,50 @@ pub(super) fn snack_icon(p: &Painter, at: Pos2, r: f32, snack: Snack) {
                 p.line_segment([a, b], stroke);
             }
             p.add(Shape::closed_line(pentagon, stroke));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_is_bounded_reversible_and_independent_of_rotation() {
+        let mut stage = Stage::default();
+        stage.turn(0.7, 1.);
+        let yaw = stage.yaw;
+        stage.zoom_by(1.25);
+        assert_eq!(stage.zoom(), 1.25);
+        stage.zoom_by(0.8);
+        assert_eq!(stage.zoom(), 1.);
+        stage.zoom_by(10.);
+        assert_eq!(stage.zoom(), Stage::MAX_ZOOM);
+        stage.zoom_by(0.01);
+        assert_eq!(stage.zoom(), Stage::MIN_ZOOM);
+        stage.reset_zoom();
+        for invalid in [0., -1., f32::INFINITY, f32::NAN] {
+            stage.zoom_by(invalid);
+        }
+        assert_eq!(stage.zoom(), 1.);
+        assert_eq!(stage.yaw, yaw);
+    }
+
+    #[test]
+    fn closeups_keep_both_mascots_faces_in_the_frame() {
+        let mut stage = Stage::default();
+        let area = Rect::from_min_size(pos2(27., 43.), vec2(326., 268.));
+        for astra in [false, true] {
+            stage.reset_zoom();
+            let (base, ground) = stage.framing(area, astra);
+            assert_eq!(ground.y, area.bottom() - 0.15 * area.height());
+            stage.zoom_by(Stage::MAX_ZOOM);
+            let (scale, origin) = stage.framing(area, astra);
+            assert_eq!(scale, base * Stage::MAX_ZOOM);
+            let (eye, z) = if astra { (10.45, 2.04) } else { (8.6, 4.04) };
+            let (sp, cp) = 0.23_f32.sin_cos();
+            let face_y = origin.y - scale * (eye * cp - z * sp * REST_YAW.cos());
+            assert!((face_y - area.center().y).abs() < 1.);
         }
     }
 }

@@ -1,4 +1,7 @@
 //! Shared desktop / tablet garden. The pet belongs to the reader, never a PDF.
+#[path = "pet/buddy.rs"]
+mod buddy;
+pub(crate) use buddy::owns_zoom as buddy_owns_zoom;
 #[path = "pet/lines.rs"]
 mod lines;
 #[path = "pet/stage.rs"]
@@ -29,6 +32,7 @@ pub struct Garden {
     feeding: bool,
     confirm_reset: bool,
     bubble: bool,
+    motion: buddy::MotionState,
     message: Option<(String, f64)>,
     seed: usize,
 }
@@ -176,22 +180,24 @@ impl Garden {
         space: Rect,
         allow_buddy: bool,
     ) -> bool {
+        let before = self.home.buddy;
         if !self.open {
+            let mut visibility_changed = false;
             if allow_buddy
                 && !self.home.hide_buddy
-                && space.width() >= 600.
-                && space.height() >= 340.
+                && space.width() >= 260.
+                && space.height() >= 270.
                 && self.home.pet.is_some()
             {
                 let was_hidden = self.home.hidden_on.clone();
                 self.buddy(ctx, p, space);
-                return self.home.hidden_on != was_hidden;
+                visibility_changed = self.home.hidden_on != was_hidden;
             } else {
                 self.bubble = false;
             }
-            return false;
+            return self.motion.save_due(ctx, self.home.buddy != before) || visibility_changed;
         }
-        let old = self.home.clone();
+        let mut old = self.home.clone();
         let screen = ctx.content_rect();
         let width = (screen.width() - 60.).clamp(120., 674.);
         let now = now_ms();
@@ -266,7 +272,8 @@ impl Garden {
         if self.home.reduce_motion || !ctx.input(|i| i.focused) {
             ctx.request_repaint_after(Duration::from_secs(30));
         }
-        self.home != old
+        old.buddy = self.home.buddy;
+        self.motion.save_due(ctx, self.home.buddy != before) || self.home != old
     }
 
     fn scene(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet, now: i64, h: f32) {
@@ -291,11 +298,25 @@ impl Garden {
                     self.stage.turn(angle, time);
                 }
             }
-            ui.label(
-                RichText::new(tr("拖动转身 · 轻点摸摸", "Drag to turn · tap to pat"))
-                    .color(p.text_secondary)
-                    .size(12.),
-            );
+            ui.add_space(4.);
+            glass_ui::vdivider(ui, p, 16.);
+            if glass_ui::icon_button(ui, IconKind::Minus, tr("缩小", "Zoom out"), false, p, 28.)
+                .clicked()
+            {
+                self.stage.zoom_by(1. / 1.2);
+            }
+            if ui
+                .button(format!("{:.0}%", self.stage.zoom() * 100.))
+                .on_hover_text(tr("恢复原始大小", "Reset zoom"))
+                .clicked()
+            {
+                self.stage.reset_zoom();
+            }
+            if glass_ui::icon_button(ui, IconKind::Plus, tr("放大", "Zoom in"), false, p, 28.)
+                .clicked()
+            {
+                self.stage.zoom_by(1.2);
+            }
         });
         if let Some((msg, until)) = &self.message
             && *until > time
@@ -475,7 +496,9 @@ impl Garden {
                     if let Some(s) = &mut self.home.pet {
                         s.kind = kind;
                     }
+                    let zoom = self.stage.zoom();
                     self.stage = Stage::default();
+                    self.stage.zoom_by(zoom);
                     self.stage.play(Motion::Hello, ui.input(|i| i.time));
                     self.message = None;
                 }
@@ -735,10 +758,7 @@ impl Garden {
         });
         let mut enabled = !self.home.hide_buddy;
         if ui
-            .checkbox(
-                &mut enabled,
-                tr("在右下角陪我阅读", "Show buddy in the corner"),
-            )
+            .checkbox(&mut enabled, tr("显示陪读伙伴", "Show reading buddy"))
             .changed()
         {
             self.home.hide_buddy = !enabled;
@@ -754,6 +774,17 @@ impl Garden {
                 .clicked()
         {
             self.home.hidden_on = None;
+        }
+        if enabled {
+            self.size_controls(ui, p);
+            ui.label(
+                RichText::new(tr(
+                    "拖动伙伴移动，滚轮或双指缩放。",
+                    "Drag to move. Scroll or pinch to resize.",
+                ))
+                .size(12.)
+                .color(p.text_secondary),
+            );
         }
         ui.checkbox(
             &mut self.home.reduce_motion,
@@ -791,6 +822,7 @@ impl Garden {
                 if glass_ui::button(ui, tr("确认重新领养", "Start over"), false, p).clicked()
                 {
                     self.home.pet = None;
+                    self.home.buddy = Default::default();
                     self.visit();
                     self.stage = Stage::default();
                 }
@@ -803,92 +835,6 @@ impl Garden {
             .clicked()
         {
             self.confirm_reset = true;
-        }
-    }
-
-    fn buddy(&mut self, ctx: &egui::Context, p: &YejianPalette, space: Rect) {
-        let now = now_ms();
-        ctx.request_repaint_after(Duration::from_secs(60));
-        if self
-            .home
-            .hidden_on
-            .as_ref()
-            .is_some_and(|day| *day == local_day(now))
-        {
-            return;
-        }
-        let Some(s) = self.home.pet.as_ref().map(|s| s.at(now)) else {
-            return;
-        };
-        let time = ctx.input(|i| i.time);
-        let dy = if self.home.reduce_motion || !ctx.input(|i| i.focused) {
-            0.
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
-            (time * if s.asleep { 1.14 } else { 1.85 }).sin() as f32 * 2.
-        };
-        let corner = space.right_bottom() - vec2(18., 86.);
-        let icon = egui::Area::new(egui::Id::unique("yejian-buddy"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(corner - Vec2::splat(60.))
-            .movable(false)
-            .show(ctx, |ui| {
-                let (rect, r) = ui.allocate_exact_size(Vec2::splat(60.), Sense::click());
-                let label = format!("{} · {}", s.name, mood_name(s.mood()));
-                r.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, self.bubble, &label)
-                });
-                portrait(ui, rect.shrink(2.).translate(vec2(0., dy)), s.kind);
-                if matches!(s.mood(), Mood::Hungry | Mood::Tired | Mood::Sad) {
-                    ui.painter().circle(
-                        rect.right_top() + vec2(-8., 7.),
-                        5.,
-                        Color32::from_rgb(223, 141, 52),
-                        egui::Stroke::new(1.5, Color32::WHITE),
-                    );
-                }
-                glass_ui::focus_ring(ui, &r, rect, 12., p);
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(label)
-                    .clicked()
-                {
-                    self.bubble = !self.bubble;
-                    self.seed = now as usize;
-                }
-            });
-        if !self.bubble {
-            return;
-        }
-        let bubble = egui::Area::new(egui::Id::unique("yejian-pet-bubble"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_BOTTOM)
-            .fixed_pos(corner - vec2(0., 66.))
-            .movable(false)
-            .show(ctx, |ui| {
-                dialog_frame(p).show(ui, |ui| {
-                    ui.set_width(234.);
-                    ui.label(
-                        RichText::new(format!("{} · {}", s.name, mood_name(s.mood()))).strong(),
-                    );
-                    ui.label(lines::line(&s, self.seed));
-                    ui.add_space(5.);
-                    ui.horizontal_wrapped(|ui| {
-                        if glass_ui::button(ui, tr("去小窝", "Visit"), true, p).clicked() {
-                            self.visit();
-                        }
-                        if ui.link(tr("今天先收起", "Hide for today")).clicked() {
-                            self.home.hidden_on = Some(local_day(now));
-                            self.bubble = false;
-                        }
-                    });
-                });
-            });
-        if ctx.input(|i| i.pointer.any_pressed())
-            && let Some(pos) = ctx.pointer_interact_pos()
-            && !icon.response.rect.contains(pos)
-            && !bubble.response.rect.contains(pos)
-        {
-            self.bubble = false;
         }
     }
 }
