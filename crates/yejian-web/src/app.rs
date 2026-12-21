@@ -1812,8 +1812,8 @@ impl WebReaderApp {
         let total_strokes: usize = self.strokes.values().map(Vec::len).sum();
         ui.label(
             RichText::new(crate::trf!(
-                "手写笔迹保存在浏览器 IndexedDB 中（当前共 {} 条）。可随时导出或导入 JSON 备份。",
-                "Handwriting is stored in browser IndexedDB ({} strokes saved). Export or import a JSON backup anytime.",
+                "手写笔迹仅保存在本机浏览器中（当前共 {} 条）。可随时导出或导入 JSON 备份。",
+                "Handwriting stays stored locally in this browser ({} strokes saved). Export or import a JSON backup anytime.",
                 total_strokes
             ))
             .size(11.5)
@@ -1850,8 +1850,8 @@ impl WebReaderApp {
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
-                "缩放：双指捏合、触控板捏合、Ctrl/⌘ + 滚轮，或 Ctrl/⌘ + +/-/0。\n渲染引擎：纯 Rust Hayro，在本机运行。",
-                "Zoom: pinch with two fingers or a trackpad, Ctrl/⌘ + wheel, or Ctrl/⌘ + +/-/0.\nEngine: pure-Rust Hayro, running on this device.",
+                "缩放：双指捏合、触控板捏合、Ctrl/⌘ + 滚轮，或 Ctrl/⌘ + +/-/0。\n隐私保护：PDF 完全在您的设备上本地渲染，不会上传至服务器。",
+                "Zoom: pinch with two fingers or a trackpad, Ctrl/⌘ + wheel, or Ctrl/⌘ + +/-/0.\nPrivacy: PDFs render privately on this device and are never uploaded.",
             ))
             .size(11.5)
             .color(palette.text_muted),

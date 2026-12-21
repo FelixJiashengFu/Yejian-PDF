@@ -116,6 +116,25 @@ pub fn paper_ink_name(id: &str, zh: &str) -> String {
     zh.to_string()
 }
 
+/// Format a primary-modifier shortcut (`⌘K` on macOS, `Ctrl+K` on Windows/Linux).
+pub fn shortcut(key: &str) -> String {
+    format_shortcut(cfg!(target_os = "macos"), false, key)
+}
+
+/// Format a Shift + primary-modifier shortcut (`⇧⌘Z` on macOS, `Ctrl+Shift+Z` on Windows/Linux).
+pub fn shift_shortcut(key: &str) -> String {
+    format_shortcut(cfg!(target_os = "macos"), true, key)
+}
+
+fn format_shortcut(is_macos: bool, shift: bool, key: &str) -> String {
+    match (is_macos, shift) {
+        (true, false) => format!("⌘{key}"),
+        (true, true) => format!("⇧⌘{key}"),
+        (false, false) => format!("Ctrl+{key}"),
+        (false, true) => format!("Ctrl+Shift+{key}"),
+    }
+}
+
 /// Localized label of a highlight color.
 pub fn highlight_label(color: yejian_core::HighlightColor) -> &'static str {
     if is_en() {
@@ -140,5 +159,26 @@ mod tests {
         set_lang(Lang::Zh);
         assert_eq!(tr("页", "Page"), "页");
         assert_eq!(background_name("sea_salt", "海盐"), "海盐");
+    }
+
+    #[test]
+    fn shortcut_formatting_for_macos_and_non_macos() {
+        assert_eq!(format_shortcut(true, false, "O"), "⌘O");
+        assert_eq!(format_shortcut(true, false, "F"), "⌘F");
+        assert_eq!(format_shortcut(true, false, "K"), "⌘K");
+        assert_eq!(format_shortcut(true, true, "Z"), "⇧⌘Z");
+
+        assert_eq!(format_shortcut(false, false, "O"), "Ctrl+O");
+        assert_eq!(format_shortcut(false, false, "F"), "Ctrl+F");
+        assert_eq!(format_shortcut(false, false, "K"), "Ctrl+K");
+        assert_eq!(format_shortcut(false, true, "Z"), "Ctrl+Shift+Z");
+
+        if cfg!(target_os = "macos") {
+            assert_eq!(shortcut("D"), "⌘D");
+            assert_eq!(shift_shortcut("Z"), "⇧⌘Z");
+        } else {
+            assert_eq!(shortcut("D"), "Ctrl+D");
+            assert_eq!(shift_shortcut("Z"), "Ctrl+Shift+Z");
+        }
     }
 }

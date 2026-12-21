@@ -298,6 +298,11 @@ pub fn show_top_bar(
             glass_ui::capsule(ui, palette, true, |ui| {
                 if active_tab.is_some() {
                     let is_bm = active_tab.is_some_and(|t| t.is_page_bookmarked(t.current_page));
+                    let bm_tip = crate::trf!(
+                        "收藏/取消当前页书签 ({})",
+                        "Toggle bookmark on this page ({})",
+                        crate::i18n::shortcut("D")
+                    );
                     if icon_button(
                         ui,
                         if is_bm {
@@ -305,10 +310,7 @@ pub fn show_top_bar(
                         } else {
                             IconKind::Bookmark
                         },
-                        crate::i18n::tr(
-                            "收藏/取消当前页书签 (⌘D)",
-                            "Toggle bookmark on this page (⌘D)",
-                        ),
+                        &bm_tip,
                         is_bm,
                         palette,
                     )
@@ -317,10 +319,15 @@ pub fn show_top_bar(
                         actions.push(ChromeAction::ToggleBookmark);
                     }
 
+                    let search_tip = crate::trf!(
+                        "全文搜索 ({})",
+                        "Search full text ({})",
+                        crate::i18n::shortcut("F")
+                    );
                     if icon_button(
                         ui,
                         IconKind::Search,
-                        crate::i18n::tr("全文搜索 (⌘F)", "Search full text (⌘F)"),
+                        &search_tip,
                         search_open,
                         palette,
                     )
@@ -345,10 +352,15 @@ pub fn show_top_bar(
                     }
                 }
 
+                let open_tip = crate::trf!(
+                    "打开 PDF 文件 ({})",
+                    "Open PDF file ({})",
+                    crate::i18n::shortcut("O")
+                );
                 if icon_button(
                     ui,
                     IconKind::OpenFolder,
-                    crate::i18n::tr("打开 PDF 文件 (⌘O)", "Open PDF file (⌘O)"),
+                    &open_tip,
                     false,
                     palette,
                 )
@@ -622,11 +634,7 @@ pub fn show_more_tools_popover(
         (anchor_rect.bottom() + 10.0).min(screen.bottom() - 150.0),
     );
 
-    let toolkit_shortcut = if cfg!(target_os = "macos") {
-        "⌘K"
-    } else {
-        "Ctrl+K"
-    };
+    let toolkit_shortcut = crate::i18n::shortcut("K");
 
     let area = egui::Area::new(egui::Id::unique("yejian_more_tools_popover"))
         .fixed_pos(pos)
@@ -640,7 +648,7 @@ pub fn show_more_tools_popover(
                     ui,
                     IconKind::Toolkit,
                     crate::i18n::tr("PDF 工具箱", "PDF Toolbox"),
-                    toolkit_shortcut,
+                    &toolkit_shortcut,
                     toolkit_open,
                     true,
                     palette,

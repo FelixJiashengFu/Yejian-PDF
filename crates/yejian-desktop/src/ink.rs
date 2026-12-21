@@ -540,35 +540,28 @@ pub fn toolbar(
         glass_ui::vdivider(ui, palette, 18.0);
 
         // Grouped Undo and Redo buttons (scoped to the active page).
+        let undo_tip = crate::trf!(
+            "撤销本页操作 ({})",
+            "Undo on this page ({})",
+            crate::i18n::shortcut("Z")
+        );
         if ui
             .add_enabled_ui(can_undo, |ui| {
-                glass_ui::icon_button(
-                    ui,
-                    IconKind::Undo,
-                    tr("撤销本页操作 (⌘Z / Ctrl+Z)", "Undo on this page (⌘Z / Ctrl+Z)"),
-                    false,
-                    palette,
-                    30.0,
-                )
+                glass_ui::icon_button(ui, IconKind::Undo, &undo_tip, false, palette, 30.0)
             })
             .inner
             .clicked()
         {
             out.push(InkEvent::Undo);
         }
+        let redo_tip = crate::trf!(
+            "重做本页操作 ({})",
+            "Redo on this page ({})",
+            crate::i18n::shift_shortcut("Z")
+        );
         if ui
             .add_enabled_ui(can_redo, |ui| {
-                glass_ui::icon_button(
-                    ui,
-                    IconKind::Redo,
-                    tr(
-                        "重做本页操作 (⇧⌘Z / Ctrl+Shift+Z)",
-                        "Redo on this page (⇧⌘Z / Ctrl+Shift+Z)",
-                    ),
-                    false,
-                    palette,
-                    30.0,
-                )
+                glass_ui::icon_button(ui, IconKind::Redo, &redo_tip, false, palette, 30.0)
             })
             .inner
             .clicked()
