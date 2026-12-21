@@ -10,7 +10,7 @@
 
 Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-mac-arm64.zip)
 
 [**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -20,11 +20,13 @@ Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网�
 
 <br>
 
+**[2.6.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.6.0)** · 新增离线 3D 宠物花园。五款伙伴可以自由拖动，滚轮或双指缩放，重新打开时记住位置和大小。
+
 **2.5.0** · 桌面端顶栏整合为三组液态玻璃胶囊并新增「界面」标签页，支持单标签页独立外观与防抖持久化；Web 与桌面端补齐按页手写撤销/重做、清空确认、渲染重试与密码弹窗（Web 笔迹改存 IndexedDB 并支持 JSON 备份）；MCP 内嵌阅读器支持 `/reader` 直开、即时预览滤镜、中英双语切换与结构化错误码，同时加固本地路径/URI 安全与无障碍体验。
 
 **macOS 2.4.1+** · 在访达中右键点选一份或多份 PDF，选择「打开方式 → 页间 PDF」。已打开的文件会切回原标签页。[设为默认阅读器](docs/INSTALL.zh-CN.md#在访达中打开-pdf)
 
-## 宠物花园 · 源码预览
+## 2.6 · 宠物花园
 
 从书架或顶栏「…」打开「宠物花园」，在四种苞苞和星环里选一只陪你读书。网页版阅读时从「外观 → 界面」进入。在书架和阅读页上，按住伙伴就能拖动，滚轮或双指捏合可以调整大小。位置和大小会自动保存。在花园里拖动可转身，轻点可摸摸它。喂食、玩耍可以增进亲密度，逐步解锁护目镜、学位帽和星光环。手写时伙伴会自动收起。
 

@@ -1,9 +1,9 @@
-# 页间 PDF 2.5 · 安装与构建
+# 页间 PDF 2.6 · 安装与构建
 
-桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。两个 ZIP 都包含 PDFium 与 MCP 命令行。 [v2.5.0 发布与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.5.0)
+桌面入口是 `yejian-pdf`，MCP 与 CLI 工具箱入口是 `yejian-pdf-mcp`。两个 ZIP 都包含 PDFium 与 MCP 命令行。 [v2.6.0 发布与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.6.0)
 
-- **Windows x64**。完整解压 ZIP 后双击 `yejian-pdf.exe`。请把 `pdfium.dll` 与 EXE 留在同一目录。Windows 可执行文件未签名。 [下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-win-x64.zip)
-- **macOS Apple Silicon**。退出旧版本，将解压后的「页间 PDF.app」移入「应用程序」，再打开一次。独立的 MCP 程序位于同级 `MCP/`。应用使用临时签名，未经 Apple 公证。 [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-mac-arm64.zip)
+- **Windows x64**。完整解压 ZIP 后双击 `yejian-pdf.exe`。请把 `pdfium.dll` 与 EXE 留在同一目录。Windows 可执行文件未签名。 [下载 Windows x64](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-win-x64.zip)
+- **macOS Apple Silicon**。退出旧版本，将解压后的「页间 PDF.app」移入「应用程序」，再打开一次。独立的 MCP 程序位于同级 `MCP/`。应用使用临时签名，未经 Apple 公证。 [下载 macOS Apple Silicon](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-mac-arm64.zip)
 
 ## 在访达中打开 PDF
 
@@ -60,7 +60,7 @@ cargo build --workspace --release --locked
 | Windows | `%LOCALAPPDATA%\Yejian-PDF-MCP` |
 | Linux | `$XDG_DATA_HOME/yejian-pdf-mcp` 或 `~/.local/share/yejian-pdf-mcp` |
 
-迁移时在程序退出后复制 `reading-memory.json`、`annotations.json` 和 `reading-stats.json`。原有 MCP `reading-memory.json` 可以继续读取，文件名与字节数仍是标识。
+迁移时在程序退出后复制 `reading-memory.json`、`annotations.json` 和 `reading-stats.json`。如需保留宠物与陪读位置，请同时复制 `pet.json`。飞行记录保存在 `flight-log.json`。原有 MCP `reading-memory.json` 可以继续读取，文件名与字节数仍是标识。
 
 ## 历史 v1.1.0 安装包
 

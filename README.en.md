@@ -10,7 +10,7 @@
 
 Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad on the web · Files never leave your device · Bundled MCP server
 
-[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.5.0/Yejian-PDF-2.5.0-mac-arm64.zip)
+[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-mac-arm64.zip)
 
 [**Open on iPad / in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -20,11 +20,13 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 
 <br>
 
+**[2.6.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.6.0)** · Adopt one of five offline 3D companions. Drag your buddy anywhere in the reading area, scroll or pinch to resize it, and pick up where you left off when you reopen the reader.
+
 **2.5.0** · Three-capsule Liquid Glass top bar with an Interface tab, per-tab appearance isolation and debounced persistence; page-scoped ink undo/redo, clear confirmation guards, render retry cards, Web password modal, and IndexedDB handwriting storage with JSON backup; HTTP `/reader` route, instant CSS preview, bilingual zh-CN/en UI, structured MCP error codes, and stronger security/accessibility/performance across the stack.
 
 **macOS 2.4.1+** · In Finder, select one or more PDFs and choose **Open With → 页间 PDF**. Reopening a document selects its existing tab. To make it the default, select a PDF and choose **Get Info → Open with → 页间 PDF → Change All**.
 
-## Pet garden · Source preview
+## 2.6 · Pet garden
 
 Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra. Drag your buddy around the bookshelf or reading area and scroll or pinch to resize it. Its position and size are saved. In the garden, drag to rotate and tap to pat. Offer a snack or play together to unlock goggles, a graduation cap and a star halo. Your buddy steps aside while you write.
 
