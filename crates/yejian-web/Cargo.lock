@@ -4897,6 +4897,7 @@ dependencies = [
  "pdfium-render",
  "rayon",
  "regex",
+ "self_cell",
  "serde",
  "serde_json",
  "sha2",

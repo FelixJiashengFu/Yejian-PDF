@@ -25,6 +25,7 @@ base64.workspace = true
 url.workspace = true
 directories.workspace = true
 jiff.workspace = true
+self_cell.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
