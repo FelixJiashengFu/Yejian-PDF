@@ -502,6 +502,14 @@ async fn handle_reader(State(state): State<Arc<HttpAppState>>) -> Response {
         CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
     resp
 }
 
@@ -1231,5 +1239,30 @@ mod tests {
                 "Loopback host {host} should start cleanly"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn reader_endpoint_sets_anti_framing_headers() {
+        let (_tmp, state) = test_state(4);
+        let resp = handle_reader(State(Arc::clone(&state))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-frame-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("content-security-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("frame-ancestors 'none'")
+        );
     }
 }
