@@ -2922,3 +2922,136 @@ async fn language_preference_and_structured_error_codes_test() {
         json!(999)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn toolkit_rejects_dangling_symlink_escape_with_path_denied() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let sample_in = allowed.join("sample.pdf");
+    std::fs::write(&sample_in, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("state"));
+    cfg.allowed_dirs = vec![allowed.clone()];
+    let server = McpServer::new(cfg);
+
+    // 1. action=extract against dangling symlink escaping allowed_dirs
+    let extract_outside = outside.join("canary-extract.pdf");
+    let extract_link = allowed.join("escape-extract.pdf");
+    symlink(&extract_outside, &extract_link).unwrap();
+
+    let extract_resp = rpc_call(
+        &server,
+        101,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "extract",
+                "file_path": sample_in.to_str().unwrap(),
+                "output_path": extract_link.to_str().unwrap(),
+                "pages": "1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(extract_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        extract_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(
+        !extract_resp["result"]["structuredContent"]["params"]
+            .to_string()
+            .contains("YEJIAN_ALLOWED_DIRS")
+    );
+    assert!(!extract_outside.exists());
+
+    // 2. action=merge against dangling symlink escaping allowed_dirs
+    let merge_outside = outside.join("canary-merge.pdf");
+    let merge_link = allowed.join("escape-merge.pdf");
+    symlink(&merge_outside, &merge_link).unwrap();
+    let file_paths = format!("{},{}", sample_in.display(), sample_in.display());
+
+    let merge_resp = rpc_call(
+        &server,
+        102,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "merge",
+                "file_paths": file_paths,
+                "output_path": merge_link.to_str().unwrap()
+            }
+        }),
+    )
+    .await;
+    assert_eq!(merge_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        merge_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(!merge_outside.exists());
+
+    // 3. action=rotate against dangling symlink escaping allowed_dirs
+    let rotate_outside = outside.join("canary-rotate.pdf");
+    let rotate_link = allowed.join("escape-rotate.pdf");
+    symlink(&rotate_outside, &rotate_link).unwrap();
+
+    let rotate_resp = rpc_call(
+        &server,
+        103,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "rotate",
+                "file_path": sample_in.to_str().unwrap(),
+                "output_path": rotate_link.to_str().unwrap(),
+                "degrees": 90
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rotate_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        rotate_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(!rotate_outside.exists());
+
+    // 4. action=split into output_dir containing a dangling symlink matching sample_part001.pdf
+    let split_dir = allowed.join("split-dir");
+    std::fs::create_dir_all(&split_dir).unwrap();
+    let split_outside = outside.join("canary-split.pdf");
+    symlink(&split_outside, split_dir.join("sample_part001.pdf")).unwrap();
+
+    let split_resp = rpc_call(
+        &server,
+        104,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "split",
+                "file_path": sample_in.to_str().unwrap(),
+                "output_dir": split_dir.to_str().unwrap(),
+                "split_mode": "single"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(split_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        split_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(!split_outside.exists());
+}
