@@ -549,6 +549,28 @@ fn show_interface_tab(
             actions.push(AppearanceAction::InterfaceChanged);
         }
     });
+
+    ui.add_space(10.0);
+
+    // 4. Single-key shortcuts (WCAG 2.2 SC 2.1.4)
+    crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
+        if glass_ui::switch_row(
+            ui,
+            &mut interface.single_key_shortcuts,
+            RichText::new(crate::i18n::tr("单键快捷键", "Single-key shortcuts"))
+                .size(12.5)
+                .color(palette.text_primary),
+            palette,
+        )
+        .on_hover_text(crate::i18n::tr(
+            "关闭后停用单字符快捷键（P / B / T / D / F / R / G / + / - / 0），改用 Alt+Shift 组合键，避免语音输入误触",
+            "When off, bare character shortcuts (P / B / T / D / F / R / G / + / - / 0) are disabled; use Alt+Shift chords instead",
+        ))
+        .changed()
+        {
+            actions.push(AppearanceAction::InterfaceChanged);
+        }
+    });
 }
 
 fn show_paper_inks_tab(

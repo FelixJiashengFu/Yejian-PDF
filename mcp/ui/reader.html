@@ -9415,6 +9415,24 @@
             return;
           }
 
+          if (mod && !e.altKey && !inInput) {
+            if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+              e.preventDefault();
+              stepZoom(1);
+              return;
+            }
+            if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+              e.preventDefault();
+              stepZoom(-1);
+              return;
+            }
+            if (!e.shiftKey && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+              e.preventDefault();
+              $('fitWidthBtn').click();
+              return;
+            }
+          }
+
           if (inInput || mod) return;
 
           // Reading focus ruler keyboard movement (Shift+ArrowUp / Shift+ArrowDown)

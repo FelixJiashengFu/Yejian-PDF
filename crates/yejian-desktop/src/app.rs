@@ -120,6 +120,7 @@ pub struct YejianDesktopApp {
 
     page_jump_editing: bool,
     page_jump_buf: String,
+    page_jump_focus_requested: bool,
 
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
@@ -222,6 +223,9 @@ impl YejianDesktopApp {
             }
             if let Some(v) = prefs.brand_collapsed {
                 interface.brand_collapsed = v;
+            }
+            if let Some(v) = prefs.single_key_shortcuts {
+                interface.single_key_shortcuts = v;
             }
             saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
@@ -365,6 +369,7 @@ impl YejianDesktopApp {
             fullscreen: false,
             page_jump_editing: false,
             page_jump_buf: String::new(),
+            page_jump_focus_requested: false,
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
@@ -1000,6 +1005,7 @@ impl YejianDesktopApp {
             language: Some(self.interface.language.id().to_string()),
             script_subtitle: Some(self.interface.script_subtitle),
             brand_collapsed: Some(self.interface.brand_collapsed),
+            single_key_shortcuts: Some(self.interface.single_key_shortcuts),
             timer_rect: self.focus_timer.saved_rect,
         }
     }
@@ -1702,12 +1708,18 @@ impl YejianDesktopApp {
             return;
         }
 
-        let (cmd_z, cmd_shift_z, k_p) = ctx.input(|i| {
+        let allow_single_key = self.interface.single_key_shortcuts;
+        let (cmd_z, cmd_redo, k_p) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let redo = (cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                || (i.modifiers.ctrl
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::Y));
             (
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                !cmd && !i.modifiers.alt && i.key_pressed(egui::Key::P),
+                redo,
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
             )
         });
         let inking = self
@@ -1718,7 +1730,7 @@ impl YejianDesktopApp {
             .tabs
             .get(self.active_tab)
             .is_some_and(|t| t.ink.confirm_clear_page.is_some());
-        if cmd_shift_z && inking && !wants_kb {
+        if cmd_redo && inking && !wants_kb {
             self.apply_ink_events(vec![crate::ink::InkEvent::Redo]);
             return;
         }
@@ -1744,24 +1756,14 @@ impl YejianDesktopApp {
             tab.selection = None;
             return;
         }
-        if esc && clear_dialog_open {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.ink.confirm_clear_page = None;
-            }
-            return;
-        }
-        if esc && inking && !self.focus_flight.open {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.ink.mode = crate::ink::InkMode::Off;
-                tab.ink.live = None;
-                tab.ink.confirm_clear_page = None;
-            }
-            return;
-        }
 
         if esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
+            } else if clear_dialog_open {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.ink.confirm_clear_page = None;
+                }
             } else if self.focus_popover_open || self.more_tools_popover_open {
                 self.focus_popover_open = false;
                 self.more_tools_popover_open = false;
@@ -1771,6 +1773,7 @@ impl YejianDesktopApp {
                 self.toolkit_modal.open = false;
             } else if self.page_jump_editing {
                 self.page_jump_editing = false;
+                self.page_jump_focus_requested = false;
             } else if self
                 .tabs
                 .get(self.active_tab)
@@ -1778,6 +1781,12 @@ impl YejianDesktopApp {
             {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.search.open = false;
+                }
+            } else if inking {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.ink.mode = crate::ink::InkMode::Off;
+                    tab.ink.live = None;
+                    tab.ink.confirm_clear_page = None;
                 }
             } else if self
                 .tabs
@@ -1807,21 +1816,36 @@ impl YejianDesktopApp {
         }
 
         let input_keys = ctx.input(|i| {
-            let no_cmd = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let no_alt = !i.modifiers.alt;
+            let no_cmd = !cmd && no_alt;
+            let zoom_in = (cmd
+                && no_alt
+                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Equals), allow_single_key)
+                || shortcut_pressed_allow_shift(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::Plus),
+                    allow_single_key,
+                );
+            let zoom_out = (cmd && no_alt && i.key_pressed(egui::Key::Minus))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Minus), allow_single_key);
+            let zoom_reset = (cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Num0), allow_single_key);
             (
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::B),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::T),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::D),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::F),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::R),
-                no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::B), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::T), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::D), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::F), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::R), allow_single_key),
+                allow_single_key && no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
                 no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
                 no_cmd
                     && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
-                no_cmd && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
-                no_cmd && i.key_pressed(egui::Key::Minus),
-                no_cmd && i.key_pressed(egui::Key::Num0),
+                zoom_in,
+                zoom_out,
+                zoom_reset,
                 no_cmd && i.key_pressed(egui::Key::ArrowUp),
                 no_cmd && i.key_pressed(egui::Key::ArrowDown),
             )
@@ -3100,6 +3124,7 @@ impl eframe::App for YejianDesktopApp {
                 central_viewport_rect,
                 &mut self.page_jump_editing,
                 &mut self.page_jump_buf,
+                &mut self.page_jump_focus_requested,
                 &palette,
             );
             let (timer_moved, open_flight) = show_focus_timer_hud(
@@ -3336,6 +3361,37 @@ fn paint_panel_glass(ui: &egui::Ui, palette: &YejianPalette) {
     glass_ui::paint_resting_glass(ui, palette.glass(glass::Surface::Panel), card);
 }
 
+/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
+/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
+fn shortcut_pressed(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
+}
+
+/// Variant of [`shortcut_pressed`] for keys that may require `Shift` on standard keyboard layouts
+/// (such as `+` via `Shift+=`): bare or `Shift+<key>` when `single_key_shortcuts` is enabled,
+/// or `Alt+Shift+<key>` regardless of the bare-key toggle.
+fn shortcut_pressed_allow_shift(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
+}
+
 /// Pages dissolve into the backdrop where the viewport clips them (a scroll edge effect),
 /// so no hard cut shows between the glass toolbar and the reading canvas.
 fn paint_scroll_edge_fades(
@@ -3477,6 +3533,7 @@ mod tests {
             script_subtitle: false,
             brand_collapsed: true,
             ui_tone: UiTone::Dark,
+            single_key_shortcuts: false,
         };
         let mut appearance = AppearanceState {
             dim_percent: 30.0,
@@ -3489,6 +3546,7 @@ mod tests {
         assert!(!interface.script_subtitle);
         assert!(interface.brand_collapsed);
         assert_eq!(interface.ui_tone, UiTone::Dark);
+        assert!(!interface.single_key_shortcuts);
         assert_eq!(appearance.dim_percent, 0.0);
     }
 
@@ -3526,6 +3584,9 @@ mod tests {
         }
         if let Some(tone) = prefs.ui_tone {
             interface.ui_tone = tone;
+        }
+        if let Some(v) = prefs.single_key_shortcuts {
+            interface.single_key_shortcuts = v;
         }
         if let Some(pi) = prefs.preserve_images {
             default_appearance.preserve_images = pi;
@@ -3568,6 +3629,7 @@ mod tests {
             fullscreen: false,
             page_jump_editing: false,
             page_jump_buf: String::new(),
+            page_jump_focus_requested: false,
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
@@ -3746,5 +3808,379 @@ mod tests {
         out.textures_delta.clear();
         assert!(actions.is_empty());
         assert_eq!(interface.ui_tone, UiTone::Auto);
+    }
+
+    fn dispatch_key(
+        app: &mut YejianDesktopApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.ctx().input_mut(|i| i.modifiers = modifiers);
+            app.handle_keyboard_shortcuts(ui.ctx());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn desktop_shortcut_pressed_respects_single_key_and_alt_shift_fallback() {
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        assert!(shortcut_pressed(none, true, true));
+        assert!(!shortcut_pressed(shift, true, true));
+        assert!(shortcut_pressed(alt_shift, true, true));
+        assert!(!shortcut_pressed(ctrl, true, true));
+
+        assert!(!shortcut_pressed(none, true, false));
+        assert!(shortcut_pressed(alt_shift, true, false));
+
+        assert!(shortcut_pressed_allow_shift(none, true, true));
+        assert!(shortcut_pressed_allow_shift(shift, true, true));
+        assert!(!shortcut_pressed_allow_shift(none, true, false));
+        assert!(!shortcut_pressed_allow_shift(shift, true, false));
+        assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
+    }
+
+    #[test]
+    fn desktop_zoom_shortcuts_accept_cmd_and_single_key_or_alt_shift() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-zoom-keys-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("zoom.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        app.tabs[0].effective_zoom_pct = 100.0;
+
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        // Bare '+' / '-' / '0' work when single_key_shortcuts is enabled.
+        dispatch_key(&mut app, &ctx, egui::Key::Equals, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(115.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Minus, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(100.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Num0, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        // Disable single-key shortcuts: bare keys stop firing.
+        app.interface.single_key_shortcuts = false;
+        dispatch_key(&mut app, &ctx, egui::Key::Plus, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        // Cmd/Ctrl zoom chords still work when single-key shortcuts are disabled.
+        dispatch_key(&mut app, &ctx, egui::Key::Equals, ctrl);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(115.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Minus, ctrl);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(100.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Num0, ctrl);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        // Alt+Shift fallback also works when single-key shortcuts are disabled.
+        dispatch_key(&mut app, &ctx, egui::Key::Equals, alt_shift);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(115.0));
+        dispatch_key(&mut app, &ctx, egui::Key::Num0, alt_shift);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_bare_shortcuts_respect_opt_out_and_alt_shift_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-optout-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("optout.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        app.interface.single_key_shortcuts = false;
+
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        // Bare character keys (and Shift+R) do nothing when opted out.
+        dispatch_key(&mut app, &ctx, egui::Key::P, egui::Modifiers::NONE);
+        assert!(!app.tabs[0].ink.active());
+        dispatch_key(&mut app, &ctx, egui::Key::B, egui::Modifiers::NONE);
+        assert!(!app.appearance_open);
+        dispatch_key(&mut app, &ctx, egui::Key::R, shift);
+        assert_eq!(app.tabs[0].rotation, yejian_core::PageRotation::Deg0);
+
+        // Alt+Shift chords still work when opted out.
+        dispatch_key(&mut app, &ctx, egui::Key::P, alt_shift);
+        assert!(app.tabs[0].ink.active());
+        dispatch_key(&mut app, &ctx, egui::Key::B, alt_shift);
+        assert!(app.appearance_open);
+
+        // Re-enabling single-key shortcuts restores bare keys and Shift+R.
+        app.interface.single_key_shortcuts = true;
+        dispatch_key(&mut app, &ctx, egui::Key::R, shift);
+        assert_eq!(app.tabs[0].rotation, yejian_core::PageRotation::Deg90);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_ink_redo_accepts_ctrl_y_and_cmd_shift_z() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-redo-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("redo.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        app.tabs[0].ink.mode = crate::ink::InkMode::Draw;
+
+        let stroke = yejian_core::InkStroke {
+            id: "s1".into(),
+            page: 1,
+            tool: yejian_core::InkTool::Pen,
+            color: "#111111".into(),
+            width: 0.004,
+            points: vec![[0.1, 0.1, 0.5], [0.2, 0.2, 0.5]],
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        app.apply_ink_events(vec![crate::ink::InkEvent::Finished(stroke)]);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 1);
+
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let ctrl_shift = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        // Undo via Ctrl+Z, then redo via Ctrl+Y.
+        dispatch_key(&mut app, &ctx, egui::Key::Z, ctrl);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 0);
+        dispatch_key(&mut app, &ctx, egui::Key::Y, ctrl);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 1);
+
+        // Undo via Ctrl+Z, then redo via Ctrl+Shift+Z.
+        dispatch_key(&mut app, &ctx, egui::Key::Z, ctrl);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 0);
+        dispatch_key(&mut app, &ctx, egui::Key::Z, ctrl_shift);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_escape_dismisses_overlays_before_exiting_handwriting() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-esc-order-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("esc.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+
+        // Turn on handwriting and every higher-priority overlay simultaneously.
+        app.tabs[0].ink.mode = crate::ink::InkMode::Draw;
+        app.password_modal = Some(PasswordModalState {
+            path: pdf_path.clone(),
+            password_input: String::new(),
+            error_message: None,
+            focus_requested: false,
+        });
+        app.tabs[0].ink.confirm_clear_page = Some((1, 1));
+        app.focus_popover_open = true;
+        app.focus_flight.open = true;
+        app.toolkit_modal.open = true;
+        app.page_jump_editing = true;
+        app.tabs[0].search.open = true;
+
+        // 1. Password modal closes first.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.password_modal.is_none());
+        assert!(app.tabs[0].ink.active());
+
+        // 2. Confirm-clear-page dialog closes second.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.tabs[0].ink.confirm_clear_page.is_none());
+        assert!(app.tabs[0].ink.active());
+
+        // 3. Popovers close third.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.focus_popover_open);
+        assert!(app.tabs[0].ink.active());
+
+        // 4. Focus flight closes fourth.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.focus_flight.open);
+        assert!(app.tabs[0].ink.active());
+
+        // 5. Toolkit modal closes fifth.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.toolkit_modal.open);
+        assert!(app.tabs[0].ink.active());
+
+        // 6. Inline page jump closes sixth.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.page_jump_editing);
+        assert!(app.tabs[0].ink.active());
+
+        // 7. Search bar closes seventh.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.tabs[0].search.open);
+        assert!(app.tabs[0].ink.active());
+
+        // 8. Only after all overlays are closed does Escape exit handwriting mode.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.tabs[0].ink.active());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_bottom_pill_page_jump_focuses_on_mount() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-pagejump-focus-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("jump.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+
+        app.page_jump_editing = true;
+        app.page_jump_buf = "1".into();
+        app.page_jump_focus_requested = true;
+
+        let raw = egui::RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = show_bottom_floating_pill(
+                ui.ctx(),
+                &app.tabs[0],
+                viewport,
+                &mut app.page_jump_editing,
+                &mut app.page_jump_buf,
+                &mut app.page_jump_focus_requested,
+                &palette,
+            );
+        });
+        out.textures_delta.clear();
+
+        assert!(!app.page_jump_focus_requested);
+        assert!(ctx.egui_wants_keyboard_input());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_key_shortcuts_defaults_true_and_persists_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-singlekey-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Fresh/legacy state defaults single_key_shortcuts to true.
+        {
+            let mut app = make_test_app(&dir);
+            assert!(app.interface.single_key_shortcuts);
+
+            app.interface.single_key_shortcuts = false;
+            app.apply_appearance_actions(vec![AppearanceAction::InterfaceChanged]);
+            app.flush_pending_persistence_sync(None);
+        }
+
+        // Restarted app restores single_key_shortcuts == false.
+        let restarted = make_test_app(&dir);
+        assert!(!restarted.interface.single_key_shortcuts);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
