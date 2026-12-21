@@ -3080,7 +3080,7 @@
     <header class="topbar" id="topbar" role="banner">
       <div class="brand-cluster">
         <div class="brand-mark">
-          <span class="brand-seal" aria-hidden="true">页</span>
+          <span class="brand-seal" aria-hidden="true" lang="zh-CN">页</span>
           <div class="brand-text">
             <span class="brand-name" data-i18n="brand.name">页间</span>
             <span class="brand-sub">PDF READER</span>
@@ -3153,7 +3153,7 @@
           </svg>
         </button>
 
-        <button class="btn icon-only show-narrow" id="moreActionsBtn" title="更多操作（双页 / 标尺 / 适合整页）" aria-label="更多操作" aria-expanded="false" aria-haspopup="true" aria-controls="moreActionsPopover">
+        <button class="btn icon-only show-narrow" id="moreActionsBtn" data-i18n-title="toolbar.moreTitle" data-i18n-aria="toolbar.moreAria" title="更多操作（双页 / 标尺 / 适合整页）" aria-label="更多操作" aria-expanded="false" aria-haspopup="true" aria-controls="moreActionsPopover">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <circle cx="5" cy="12" r="1.5" fill="currentColor"></circle>
             <circle cx="12" cy="12" r="1.5" fill="currentColor"></circle>
@@ -3181,9 +3181,9 @@
       <div class="connection-strip hidden" id="httpConnectedStrip">
         <div class="connection-strip-main">
           <span class="connection-dot" aria-hidden="true"></span>
-          <span class="connection-label" id="httpConnectedLabel">已连接本地服务 · 同源 /mcp</span>
+          <span class="connection-label" id="httpConnectedLabel" data-i18n="open.connectedSameOriginDefault">已连接本地服务 · 同源 /mcp</span>
         </div>
-        <button class="connection-switch-btn" id="toggleServerFormBtn" type="button">切换</button>
+        <button class="connection-switch-btn" id="toggleServerFormBtn" type="button" data-i18n="open.switchServer">切换</button>
       </div>
       <div class="row-flex">
         <button class="btn btn-accent" id="openFileBtn" style="flex:1;" data-i18n="open.chooseFile">选择本地 PDF</button>
@@ -3194,13 +3194,13 @@
         <input type="text" id="pathInput" class="input-field" data-i18n-placeholder="open.pathPlaceholder" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
         <button class="btn outlined" id="openPathBtn" data-i18n="open.loadPath">载入</button>
       </div>
-      <div class="demo-mode-note hidden" id="demoModeNote">
+      <div class="demo-mode-note hidden" id="demoModeNote" data-i18n="open.demoModeNote">
         当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。
       </div>
       <div id="standaloneServerBox" class="standalone-server-box hidden">
         <div class="section-hint" data-i18n="open.mcpHint">本地 MCP HTTP 连接</div>
         <div class="row-flex">
-          <label class="sr-only" for="mcpUrlInput">本地 MCP HTTP 地址</label>
+          <label class="sr-only" for="mcpUrlInput" data-i18n="open.mcpUrlLabel">本地 MCP HTTP 地址</label>
           <input type="url" id="mcpUrlInput" class="input-field" placeholder="http://127.0.0.1:3333/mcp" style="flex:1;" />
           <button class="btn outlined btn-sm" id="connectMcpBtn" type="button" data-i18n="open.connect">连接</button>
         </div>
@@ -3217,10 +3217,10 @@
     </div>
 
     <!-- Narrow-Viewport Overflow Menu (<= 780px) -->
-    <div class="floating-panel more-actions-panel" id="moreActionsPopover" role="dialog" aria-label="更多阅读操作">
+    <div class="floating-panel more-actions-panel" id="moreActionsPopover" role="dialog" data-i18n-aria="more.aria" aria-label="更多阅读操作">
       <div class="panel-title-row">
-        <h2 class="panel-title">更多操作</h2>
-        <button class="btn icon-only btn-sm" id="closeMoreActionsBtn" aria-label="关闭更多操作">
+        <h2 class="panel-title" data-i18n="more.title">更多操作</h2>
+        <button class="btn icon-only btn-sm" id="closeMoreActionsBtn" data-i18n-aria="more.closeAria" aria-label="关闭更多操作">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -3230,7 +3230,7 @@
             <path d="M2 5h7a3 3 0 0 1 3 3v12a2 2 0 0 0-2-2H2z"></path>
             <path d="M22 5h-7a3 3 0 0 0-3 3v12a2 2 0 0 1 2-2h8z"></path>
           </svg>
-          <span>双页模式</span>
+          <span data-i18n="toolbar.dualAria">双页模式</span>
           <span class="more-action-kbd" aria-hidden="true">D</span>
         </button>
         <button class="btn more-action-item" id="moreRulerBtn" aria-pressed="false">
@@ -3239,7 +3239,7 @@
             <rect x="3" y="10" width="18" height="4" rx="1"></rect>
             <line x1="3" y1="17" x2="21" y2="17"></line>
           </svg>
-          <span>阅读标尺</span>
+          <span data-i18n="toolbar.rulerAria">阅读标尺</span>
           <span class="more-action-kbd" aria-hidden="true">R</span>
         </button>
         <button class="btn more-action-item" id="moreFitPageBtn" aria-pressed="false">
@@ -3248,7 +3248,7 @@
             <polyline points="9 12 12 9 15 12"></polyline>
             <polyline points="9 15 12 12 15 15"></polyline>
           </svg>
-          <span>适合整页</span>
+          <span data-i18n="bottom.fitPageAria">适合整页</span>
         </button>
       </div>
     </div>
@@ -3262,8 +3262,8 @@
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
           <input type="search" id="searchInput" data-i18n-placeholder="search.placeholder" data-i18n-aria="search.inputAria" placeholder="搜索文档内容… (Enter 查找)" aria-label="搜索关键词" />
-          <button class="search-flag-btn" id="searchCaseBtn" data-i18n-title="search.caseTitle" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
-          <button class="search-flag-btn" id="searchRegexBtn" data-i18n-title="search.regexTitle" title="正则表达式搜索" aria-label="正则表达式搜索" aria-pressed="false">.*</button>
+          <button class="search-flag-btn" id="searchCaseBtn" data-i18n-title="search.caseTitle" data-i18n-aria="search.caseTitle" title="区分大小写" aria-label="区分大小写" aria-pressed="false">Aa</button>
+          <button class="search-flag-btn" id="searchRegexBtn" data-i18n-title="search.regexTitle" data-i18n-aria="search.regexTitle" title="正则表达式搜索" aria-label="正则表达式搜索" aria-pressed="false">.*</button>
         </div>
         <button class="btn btn-accent btn-sm" id="searchGoBtn" aria-busy="false">
           <span class="btn-spinner" aria-hidden="true"></span>
@@ -3292,7 +3292,7 @@
 
     <!-- Main Workspace -->
     <div class="workspace-area">
-      <div class="stage-render-progress" id="stageRenderProgress" role="progressbar" aria-label="正在渲染页面" aria-hidden="true">
+      <div class="stage-render-progress" id="stageRenderProgress" role="progressbar" data-i18n-aria="stage.renderingAria" aria-label="正在渲染页面" aria-hidden="true">
         <div class="stage-render-progress-bar"></div>
       </div>
       <!-- Left Drawer: Thumbnails | TOC Outline | Bookmarks & Notes (T) -->
@@ -3355,11 +3355,11 @@
       <!-- Reading Stage -->
       <main class="stage-scroll" id="stageScroll" tabindex="0" data-i18n-aria="stage.aria" aria-label="PDF 页面阅读区">
         <div class="stage-error-card hidden" id="stageErrorCard" role="alert" aria-live="assertive">
-          <div class="stage-error-title" id="stageErrorTitle">页面加载失败</div>
+          <div class="stage-error-title" id="stageErrorTitle" data-i18n="stageError.defaultTitle">页面加载失败</div>
           <div class="stage-error-msg" id="stageErrorMessage"></div>
           <div class="stage-error-actions">
-            <button class="btn btn-accent btn-sm" id="stageErrorRetryBtn">重试</button>
-            <button class="btn outlined btn-sm hidden" id="stageErrorSecondaryBtn">关闭提示</button>
+            <button class="btn btn-accent btn-sm" id="stageErrorRetryBtn" data-i18n="stageError.retry">重试</button>
+            <button class="btn outlined btn-sm hidden" id="stageErrorSecondaryBtn" data-i18n="stageError.dismiss">关闭提示</button>
           </div>
         </div>
         <div class="page-spread" id="pageSpread">
@@ -3550,8 +3550,8 @@
             <div class="row-flex" style="justify-content:space-between;align-items:center;gap:10px;">
               <span class="section-label" data-i18n="lang.label">界面语言</span>
               <div class="segmented-tabs" id="langSelector" role="group" data-i18n-aria="lang.aria" aria-label="界面语言" style="flex:0 0 auto;min-width:136px;">
-                <button type="button" class="seg-tab active" data-lang="zh-CN" aria-pressed="true">中文</button>
-                <button type="button" class="seg-tab" data-lang="en" aria-pressed="false">English</button>
+                <button type="button" class="seg-tab active" data-lang="zh-CN" lang="zh-CN" aria-pressed="true">中文</button>
+                <button type="button" class="seg-tab" data-lang="en" lang="en" aria-pressed="false">English</button>
               </div>
             </div>
           </div>
@@ -3559,25 +3559,25 @@
           <!-- Keyboard Shortcuts Accessibility Controls -->
           <div class="control-card" id="shortcutsControlCard">
             <div class="section-head" style="margin-bottom:0;">
-              <h3 class="section-label">键盘快捷键</h3>
+              <h3 class="section-label" data-i18n="shortcuts.section">键盘快捷键</h3>
               <span class="section-hint">SHORTCUTS</span>
             </div>
             <label class="switch-row">
               <span class="switch-copy">
-                <span class="switch-title">启用单键快捷键</span>
-                <span class="switch-desc">关闭后停用裸字符键，避免语音输入误触</span>
+                <span class="switch-title" data-i18n="shortcuts.enableSingleKey">启用单键快捷键</span>
+                <span class="switch-desc" data-i18n="shortcuts.enableSingleKeyDesc">关闭后停用裸字符键，避免语音输入误触</span>
               </span>
               <input type="checkbox" id="singleKeyShortcutsToggle" class="switch-input" checked />
             </label>
             <div class="slider-head">
-              <label for="shortcutModeSelect">触发方式</label>
-              <select id="shortcutModeSelect" class="select-field" aria-label="单键快捷键模式" style="padding:4px 8px;font-size:11.5px;">
-                <option value="on">直接单键 (默认)</option>
-                <option value="modifier">组合键 (需按 Alt+Shift)</option>
-                <option value="off">全部关闭</option>
+              <label for="shortcutModeSelect" data-i18n="shortcuts.triggerMode">触发方式</label>
+              <select id="shortcutModeSelect" class="select-field" data-i18n-aria="shortcuts.modeAria" aria-label="单键快捷键模式" style="padding:4px 8px;font-size:11.5px;">
+                <option value="on" data-i18n="shortcuts.modeOn">直接单键 (默认)</option>
+                <option value="modifier" data-i18n="shortcuts.modeModifier">组合键 (需按 Alt+Shift)</option>
+                <option value="off" data-i18n="shortcuts.modeOff">全部关闭</option>
               </select>
             </div>
-            <span class="switch-desc">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
+            <span class="switch-desc" data-i18n="shortcuts.rulerHint">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
           </div>
         </div>
 
@@ -3771,19 +3771,36 @@
           'toolbar.appearance': '外观',
           'toolbar.fullscreenTitle': '禅定全屏 (F)',
           'toolbar.fullscreenAria': '全屏阅读',
+          'toolbar.moreTitle': '更多操作（双页 / 标尺 / 适合整页）',
+          'toolbar.moreAria': '更多操作',
           'toolbar.askAi': 'AI 总结',
           'toolbar.askAiTitle': '发送当前页给 AI 助手提炼要点',
+          'more.aria': '更多阅读操作',
+          'more.title': '更多操作',
+          'more.closeAria': '关闭更多操作',
           'open.aria': '打开 PDF 文档',
           'open.title': '打开文档',
+          'open.connectedLocal': '已连接本地服务',
+          'open.connectedSameOriginDefault': '已连接本地服务 · 同源 /mcp',
+          'open.connectedSameOrigin': '已连接本地服务 · 同源 {path}',
+          'open.connectedRemote': '已连接本地服务 · {endpoint}',
+          'open.switchServer': '切换',
+          'open.collapseServer': '收起',
           'open.chooseFile': '选择本地 PDF',
           'open.sample': '内置示例',
           'open.pathPlaceholder': '输入本地 PDF 绝对路径…',
           'open.loadPath': '载入',
+          'open.demoModeNote': '当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。',
           'open.mcpHint': '本地 MCP HTTP 连接（可选）',
+          'open.mcpUrlLabel': '本地 MCP HTTP 地址',
           'open.connect': '连接',
+          'open.connecting': '连接中…',
+          'open.connectedStatus': '已连接 {url}',
           'open.apiKeyPlaceholder': 'API key（可选）',
           'open.recent': '最近阅读',
           'open.noRecent': '暂无最近阅读记录',
+          'open.recentNeedsServer': '需连接本地服务后重新选择',
+          'open.recentNeedsReselect': '需重新选择本地文件',
           'open.memoryLocated': '已定位阅读记忆《{fileName}》（P.{page}），请选择本地文件或输入路径打开',
           'search.aria': '文档全文搜索',
           'search.placeholder': '搜索文档内容… (Enter 查找)',
@@ -3814,6 +3831,14 @@
           'thumbs.pageLabel': '第 {page} 页',
           'outline.untitled': '未命名章节',
           'outline.empty': '当前文档未包含目录大纲。<br/>可切换「缩略图」或「笔记」快速导航。',
+          'outline.unsupported': '当前 MCP 服务不支持目录提取工具。<br/>可切换「缩略图」或「笔记」快速导航。',
+          'outline.loadFailed': '目录加载失败：{error}',
+          'outline.retry': '重试加载目录',
+          'demo.outline.cover': '封面 · 安静的力量',
+          'demo.outline.hidpi': '1. HiDPI 视网膜渲染与智能图像保护',
+          'demo.outline.lut': '1.1 线性光字形映射与光谱图例',
+          'demo.outline.typography': '2. 中英文精密排版与 500% 缩放测试',
+          'demo.outline.shortcuts': '3. 快捷键指南与工作流说明',
           'notes.bookmarksLabel': '页签书签',
           'notes.addBookmark': '收藏当前页',
           'notes.removeBookmark': '取消本页书签',
@@ -3823,6 +3848,7 @@
           'notes.deleteBookmarkAria': '删除第 {page} 页书签',
           'notes.editorLabel': '第 {page} 页阅读笔记',
           'notes.save': '保存笔记',
+          'notes.saving': '保存中…',
           'notes.placeholder': '在此记录关键结论、公式推导或批注…',
           'notes.allNotes': '全部笔记',
           'notes.count': '{count} 条',
@@ -3832,6 +3858,41 @@
           'notes.copyMd': '复制 Markdown',
           'notes.exportMd': '导出 .md',
           'notes.saved': '已保存第 {page} 页笔记',
+          'notes.savingBookmark': '正在保存第 {page} 页书签…',
+          'notes.removingBookmark': '正在移除第 {page} 页书签…',
+          'notes.bookmarkAdded': '已收藏第 {page} 页',
+          'notes.bookmarkRemoved': '已取消第 {page} 页书签',
+          'notes.bookmarkUnsupportedLocal': '服务器不支持书签工具，已保存到本地缓存',
+          'notes.bookmarkUnsupportedSession': '服务器不支持书签工具且当前环境禁止本地存储，书签仅本次会话有效',
+          'notes.bookmarkSyncFailedToast': '书签同步失败，请在「笔记」侧栏点击重试',
+          'notes.bookmarkSessionOnly': '当前环境禁止本地存储，书签仅在本次会话有效',
+          'notes.savingNote': '正在保存第 {page} 页笔记…',
+          'notes.noteUnsupportedLocal': '服务器不支持笔记工具，已保存到本地缓存',
+          'notes.noteUnsupportedSession': '服务器不支持笔记工具且当前环境禁止本地存储，笔记仅本次会话有效',
+          'notes.noteSavedLocalNoSync': '已本地保存第 {page} 页笔记（服务器不支持同步）',
+          'notes.noteSessionOnly': '第 {page} 页笔记未能持久化（当前环境禁止本地存储，仅本次会话有效）',
+          'notes.deletingNote': '正在删除第 {page} 页笔记…',
+          'notes.deleted': '已删除第 {page} 页笔记',
+          'notes.deleteUnsupportedLocal': '服务器不支持笔记工具，已在本地删除',
+          'notes.deleteUnsupportedSession': '服务器不支持笔记工具且当前环境禁止本地存储，更改仅本次会话有效',
+          'notes.deleteSessionOnly': '当前环境禁止本地存储，删除仅在本次会话有效',
+          'sync.pending': '正在将书签与笔记同步到服务器…',
+          'sync.failedGeneric': '书签与笔记同步失败',
+          'sync.failedSaveNote': '第 {page} 页笔记未能保存到服务器',
+          'sync.failedDeleteNote': '第 {page} 页笔记删除未能同步到服务器',
+          'sync.failedAddBookmark': '第 {page} 页书签未能保存到服务器',
+          'sync.failedRemoveBookmark': '第 {page} 页书签移除未能同步到服务器',
+          'sync.failedLoad': '从服务器加载书签与笔记失败',
+          'sync.loadLocalShown': '已暂时展示本地缓存内容。',
+          'sync.loadSandboxBlocked': '当前沙箱环境无法读取本地缓存。',
+          'sync.draftLocalSaved': '草稿已暂存于本地缓存，尚未持久化到服务器。',
+          'sync.draftSandboxBlocked': '当前沙箱环境禁止写入本地存储（localStorage），未完成服务器同步前刷新页面将丢失更改。',
+          'sync.colon': '：',
+          'sync.retry': '重试同步',
+          'sync.dismiss': '忽略',
+          'sync.unsupportedNoStorage': '当前 MCP 服务不支持书签/笔记工具，且沙箱环境禁止本地存储，书签与笔记仅在本次会话内有效。',
+          'sync.unsupportedLocalStorage': '当前 MCP 服务不支持书签/笔记工具，已切换为浏览器本地存储。',
+          'sync.demoNoStorage': '当前环境禁止本地存储（localStorage），书签与笔记仅在本次会话内有效。',
           'notes.copiedMd': '已复制 Markdown 书签与笔记到剪贴板',
           'notes.clipboardBlocked': '剪贴板受限，请点击「导出 .md」保存文件',
           'notes.exportedMd': '已导出 Markdown 笔记文件',
@@ -3848,6 +3909,37 @@
           'md.noNotes': '- （暂无笔记）',
           'md.notePageHeading': '### 第 {page} 页',
           'stage.aria': 'PDF 页面阅读区',
+          'stage.renderingAria': '正在渲染页面',
+          'stageError.defaultTitle': '页面加载失败',
+          'stageError.fallbackTitle': '操作失败',
+          'stageError.fallbackMessage': '请检查 MCP 服务连接后重试。',
+          'stageError.retry': '重试',
+          'stageError.dismiss': '关闭提示',
+          'stageError.renderPageFailed': '第 {page} 页渲染失败',
+          'stageError.renderSpreadFailed': '第 {pageA}–{pageB} 页渲染失败',
+          'stageError.retryRender': '重试渲染',
+          'stageError.openDocFailed': '文档打开失败',
+          'stageError.retryOpen': '重试打开',
+          'stageError.cannotReadLocal': '无法读取本地 PDF',
+          'stageError.emptyFile': '文件「{fileName}」为空（0 字节），无法作为 PDF 打开。',
+          'stageError.reselectPdf': '重新选择 PDF',
+          'stageError.fileTooLargeTitle': '本地 PDF 超出大小限制',
+          'stageError.fileTooLargeMsg': '文件「{fileName}」大小为 {sizeMb} MB，超过浏览器传输上限（{limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的 PDF 文件。',
+          'stageError.readFailedTitle': '本地 PDF 读取失败',
+          'stageError.readFailedMsg': '读取本地文件「{fileName}」失败{detail}。请确认文件未被移动或权限受限，然后重试。',
+          'stageError.retryRead': '重试读取',
+          'stageError.readCancelledTitle': '本地 PDF 读取已取消',
+          'stageError.readCancelledMsg': '文件「{fileName}」读取被中断。',
+          'stageError.readStartFailedMsg': '无法开始读取「{fileName}」：{error}',
+          'page.regionLabel': '第 {page} 页，共 {total} 页',
+          'page.srHeading': '第 {page} 页（共 {total} 页）',
+          'page.loadingCanvas': 'PDF 页面图像加载中',
+          'page.textUnsupportedNotice': '当前 MCP 服务不支持页面文本提取，无法提供屏幕阅读器文本层。',
+          'page.textUnsupportedCanvas': '《{fileName}》第 {page} 页（共 {total} 页）页面图像，当前 MCP 服务不支持文本提取',
+          'page.textErrorNotice': '本页文本提取失败，屏幕阅读器文本层暂不可用。',
+          'page.textErrorCanvas': '《{fileName}》第 {page} 页（共 {total} 页）页面图像，文本提取失败',
+          'page.textEmptyNotice': '本页未检测到可提取文本（可能为扫描件或纯图片页面）。',
+          'page.textEmptyCanvas': '《{fileName}》第 {page} 页（共 {total} 页）页面图像，未检测到可提取文本，可能为扫描件或纯图片页面',
           'appearance.aria': '阅读外观与清晰度',
           'appearance.title': '阅读外观',
           'appearance.subtitle': '背景与纸墨，各自成景。',
@@ -3894,6 +3986,24 @@
           'clarity.badgePreview': '{w}×{h} 物理像素 ({dpr} DPR · 缩放预览中)',
           'lang.label': '界面语言',
           'lang.aria': '界面语言',
+          'shortcuts.section': '键盘快捷键',
+          'shortcuts.enableSingleKey': '启用单键快捷键',
+          'shortcuts.enableSingleKeyDesc': '关闭后停用裸字符键，避免语音输入误触',
+          'shortcuts.triggerMode': '触发方式',
+          'shortcuts.modeAria': '单键快捷键模式',
+          'shortcuts.modeOn': '直接单键 (默认)',
+          'shortcuts.modeModifier': '组合键 (需按 Alt+Shift)',
+          'shortcuts.modeOff': '全部关闭',
+          'shortcuts.rulerHint': '开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺',
+          'shortcuts.base.drawer': '目录 / 缩略图 / 笔记',
+          'shortcuts.base.dual': '单页 / 双页对开模式',
+          'shortcuts.base.ruler': '阅读专注标尺',
+          'shortcuts.base.appearance': '阅读外观与清晰度',
+          'shortcuts.base.fullscreen': '禅定全屏',
+          'shortcuts.base.zoomOut': '缩小',
+          'shortcuts.base.zoomIn': '放大',
+          'shortcuts.base.fitWidth': '适合宽度',
+          'shortcuts.base.rotate': '顺时针旋转 90°',
           'bottom.aria': '翻页与缩放控制',
           'bottom.prevTitle': '上一页 (← / PageUp)',
           'bottom.prevAria': '上一页',
@@ -3903,6 +4013,7 @@
           'bottom.zoomOutTitle': '缩小 (-)',
           'bottom.zoomOutAria': '缩小',
           'bottom.zoomTitle': '选择缩放比例 (25%–500%)',
+          'bottom.zoomAria': '选择缩放比例，当前 {zoom}%',
           'bottom.zoomPresetsAria': '缩放预设',
           'bottom.zoomInTitle': '放大 (+)',
           'bottom.zoomInAria': '放大',
@@ -3965,6 +4076,17 @@
           'err.RENDER_EMPTY': '未能获取页面渲染图像，请重试。',
           'err.IMAGE_DECODE_FAILED': '页面图像解码失败，请重试。',
           'err.INTERNAL_ERROR': '操作未能完成，请稍后重试。',
+          'mcpErr.default': '连接失败，请检查服务地址和网络状态。',
+          'mcpErr.invalidUrl': '请输入以 http:// 或 https:// 开头的有效 MCP 服务地址。',
+          'mcpErr.emptyUrl': '请输入有效的 MCP HTTP 服务地址。',
+          'mcpErr.authRequired': '本地服务需要 API key，请输入密钥后点击连接。',
+          'mcpErr.timeout': '连接超时：服务长时间未响应，请确认 yejian-pdf-mcp --http 正常运行后重试。',
+          'mcpErr.auth401': '认证失败 (HTTP 401)：服务需要有效的 API key，请填写或核对密钥后重试。',
+          'mcpErr.origin403': '来源被拒绝 (HTTP 403)：当前页面来源不在服务允许列表中。请直接访问服务提供的 /reader 页面，或配置 YEJIAN_MCP_ALLOWED_ORIGINS。',
+          'mcpErr.networkFile': '无法连接到本地服务（网络错误或跨域被拦截）：请确认 yejian-pdf-mcp --http 已启动，并直接在浏览器打开服务端提供的 /reader 地址。',
+          'mcpErr.network': '无法连接到服务器（网络错误或地址不可达）：请确认 yejian-pdf-mcp --http 正在运行且地址与端口正确。',
+          'mcpErr.http': '连接失败 (HTTP {status})：请确认地址指向正确的 /mcp 端点。',
+          'mcpErr.generic': '连接失败：{message}',
         },
         en: {
           'doc.windowTitle': 'Yejian PDF · Reader',
@@ -3991,19 +4113,36 @@
           'toolbar.appearance': 'Style',
           'toolbar.fullscreenTitle': 'Zen fullscreen (F)',
           'toolbar.fullscreenAria': 'Fullscreen',
+          'toolbar.moreTitle': 'More actions (Spread / Ruler / Fit page)',
+          'toolbar.moreAria': 'More actions',
           'toolbar.askAi': 'Ask AI',
           'toolbar.askAiTitle': 'Send current page to AI for key takeaways',
+          'more.aria': 'More reading actions',
+          'more.title': 'More Actions',
+          'more.closeAria': 'Close more actions',
           'open.aria': 'Open PDF document',
           'open.title': 'Open Document',
+          'open.connectedLocal': 'Connected to local server',
+          'open.connectedSameOriginDefault': 'Connected to local server · same-origin /mcp',
+          'open.connectedSameOrigin': 'Connected to local server · same-origin {path}',
+          'open.connectedRemote': 'Connected to local server · {endpoint}',
+          'open.switchServer': 'Switch',
+          'open.collapseServer': 'Hide',
           'open.chooseFile': 'Choose PDF',
           'open.sample': 'Sample',
           'open.pathPlaceholder': 'Enter absolute local PDF path…',
           'open.loadPath': 'Open',
+          'open.demoModeNote': 'Demo mode is active. Connect a local HTTP MCP server or run inside an MCP host to open local PDFs.',
           'open.mcpHint': 'Local MCP HTTP server (optional)',
+          'open.mcpUrlLabel': 'Local MCP HTTP URL',
           'open.connect': 'Connect',
+          'open.connecting': 'Connecting…',
+          'open.connectedStatus': 'Connected to {url}',
           'open.apiKeyPlaceholder': 'API key (optional)',
           'open.recent': 'Recent',
           'open.noRecent': 'No recent documents yet',
+          'open.recentNeedsServer': 'Connect local server to reselect',
+          'open.recentNeedsReselect': 'Reselect local file to open',
           'open.memoryLocated': 'Found reading memory for "{fileName}" (P.{page}). Choose the local file or enter its path to open.',
           'search.aria': 'Full-text document search',
           'search.placeholder': 'Search document… (Enter)',
@@ -4034,6 +4173,14 @@
           'thumbs.pageLabel': 'Page {page}',
           'outline.untitled': 'Untitled section',
           'outline.empty': 'This document has no table of contents.<br/>Switch to Pages or Notes to navigate.',
+          'outline.unsupported': 'The connected MCP server does not support outline extraction.<br/>Switch to Pages or Notes to navigate.',
+          'outline.loadFailed': 'Failed to load outline: {error}',
+          'outline.retry': 'Retry outline',
+          'demo.outline.cover': 'Cover · The Power of Quiet',
+          'demo.outline.hidpi': '1. HiDPI Retina Rendering & Smart Image Preservation',
+          'demo.outline.lut': '1.1 Linear-Light Glyph Mapping & Spectrum Legend',
+          'demo.outline.typography': '2. Bilingual Precision Typography & 500% Zoom Test',
+          'demo.outline.shortcuts': '3. Keyboard Shortcuts & Reading Workflow',
           'notes.bookmarksLabel': 'Bookmarks',
           'notes.addBookmark': 'Bookmark page',
           'notes.removeBookmark': 'Remove bookmark',
@@ -4043,6 +4190,7 @@
           'notes.deleteBookmarkAria': 'Remove page {page} bookmark',
           'notes.editorLabel': 'Page {page} Note',
           'notes.save': 'Save',
+          'notes.saving': 'Saving…',
           'notes.placeholder': 'Write key takeaways, formulas, or annotations…',
           'notes.allNotes': 'All Notes',
           'notes.count': '{count}',
@@ -4052,6 +4200,41 @@
           'notes.copyMd': 'Copy Markdown',
           'notes.exportMd': 'Export .md',
           'notes.saved': 'Saved note for page {page}',
+          'notes.savingBookmark': 'Saving bookmark for page {page}…',
+          'notes.removingBookmark': 'Removing bookmark for page {page}…',
+          'notes.bookmarkAdded': 'Bookmarked page {page}',
+          'notes.bookmarkRemoved': 'Removed bookmark for page {page}',
+          'notes.bookmarkUnsupportedLocal': 'Server does not support bookmarks; saved locally.',
+          'notes.bookmarkUnsupportedSession': 'Server does not support bookmarks and local storage is blocked; kept for this session only.',
+          'notes.bookmarkSyncFailedToast': 'Bookmark sync failed. Open the Notes sidebar to retry.',
+          'notes.bookmarkSessionOnly': 'Local storage is unavailable; bookmark is kept for this session only.',
+          'notes.savingNote': 'Saving note for page {page}…',
+          'notes.noteUnsupportedLocal': 'Server does not support notes; saved locally.',
+          'notes.noteUnsupportedSession': 'Server does not support notes and local storage is blocked; kept for this session only.',
+          'notes.noteSavedLocalNoSync': 'Saved note for page {page} locally (server sync unavailable).',
+          'notes.noteSessionOnly': 'Could not persist note for page {page} (local storage is blocked; session only).',
+          'notes.deletingNote': 'Deleting note for page {page}…',
+          'notes.deleted': 'Deleted note for page {page}',
+          'notes.deleteUnsupportedLocal': 'Server does not support notes; deleted locally.',
+          'notes.deleteUnsupportedSession': 'Server does not support notes and local storage is blocked; change is session only.',
+          'notes.deleteSessionOnly': 'Local storage is unavailable; deletion applies to this session only.',
+          'sync.pending': 'Syncing bookmarks and notes to server…',
+          'sync.failedGeneric': 'Failed to sync bookmarks and notes',
+          'sync.failedSaveNote': 'Failed to save page {page} note to server',
+          'sync.failedDeleteNote': 'Failed to sync deletion of page {page} note to server',
+          'sync.failedAddBookmark': 'Failed to save page {page} bookmark to server',
+          'sync.failedRemoveBookmark': 'Failed to sync removal of page {page} bookmark to server',
+          'sync.failedLoad': 'Failed to load bookmarks and notes from server',
+          'sync.loadLocalShown': 'Showing locally cached entries for now.',
+          'sync.loadSandboxBlocked': 'Local cache cannot be read in this sandboxed environment.',
+          'sync.draftLocalSaved': 'Draft saved to local cache, not yet persisted to server.',
+          'sync.draftSandboxBlocked': 'Local storage is blocked in this sandboxed environment; refreshing before server sync succeeds will lose changes.',
+          'sync.colon': ': ',
+          'sync.retry': 'Retry sync',
+          'sync.dismiss': 'Dismiss',
+          'sync.unsupportedNoStorage': 'The connected MCP server does not support bookmarks/notes and local storage is blocked; changes apply to this session only.',
+          'sync.unsupportedLocalStorage': 'The connected MCP server does not support bookmarks/notes; using browser local storage instead.',
+          'sync.demoNoStorage': 'Local storage is blocked in this environment; bookmarks and notes apply to this session only.',
           'notes.copiedMd': 'Copied Markdown bookmarks & notes to clipboard',
           'notes.clipboardBlocked': 'Clipboard unavailable. Click "Export .md" to save.',
           'notes.exportedMd': 'Exported Markdown notes',
@@ -4068,6 +4251,37 @@
           'md.noNotes': '- (No notes)',
           'md.notePageHeading': '### Page {page}',
           'stage.aria': 'PDF reading stage',
+          'stage.renderingAria': 'Rendering page',
+          'stageError.defaultTitle': 'Failed to load page',
+          'stageError.fallbackTitle': 'Operation failed',
+          'stageError.fallbackMessage': 'Check the MCP server connection and try again.',
+          'stageError.retry': 'Retry',
+          'stageError.dismiss': 'Dismiss',
+          'stageError.renderPageFailed': 'Failed to render page {page}',
+          'stageError.renderSpreadFailed': 'Failed to render pages {pageA}–{pageB}',
+          'stageError.retryRender': 'Retry render',
+          'stageError.openDocFailed': 'Failed to open document',
+          'stageError.retryOpen': 'Retry open',
+          'stageError.cannotReadLocal': 'Cannot read local PDF',
+          'stageError.emptyFile': 'File "{fileName}" is empty (0 bytes) and cannot be opened as a PDF.',
+          'stageError.reselectPdf': 'Choose another PDF',
+          'stageError.fileTooLargeTitle': 'Local PDF exceeds size limit',
+          'stageError.fileTooLargeMsg': 'File "{fileName}" is {sizeMb} MB, exceeding the browser transfer limit ({limitMb} MB). Open it via "Open Document → server file path" or choose a smaller PDF.',
+          'stageError.readFailedTitle': 'Failed to read local PDF',
+          'stageError.readFailedMsg': 'Failed to read local file "{fileName}"{detail}. Verify the file was not moved and permissions allow reading, then try again.',
+          'stageError.retryRead': 'Retry read',
+          'stageError.readCancelledTitle': 'Local PDF read cancelled',
+          'stageError.readCancelledMsg': 'Reading file "{fileName}" was interrupted.',
+          'stageError.readStartFailedMsg': 'Could not start reading "{fileName}": {error}',
+          'page.regionLabel': 'Page {page} of {total}',
+          'page.srHeading': 'Page {page} of {total}',
+          'page.loadingCanvas': 'Loading PDF page image',
+          'page.textUnsupportedNotice': 'The connected MCP server does not support page text extraction; no screen-reader text layer is available.',
+          'page.textUnsupportedCanvas': 'Page {page} of {total} of "{fileName}" (page image; text extraction unsupported by MCP server)',
+          'page.textErrorNotice': 'Text extraction failed for this page; the screen-reader text layer is temporarily unavailable.',
+          'page.textErrorCanvas': 'Page {page} of {total} of "{fileName}" (page image; text extraction failed)',
+          'page.textEmptyNotice': 'No extractable text detected on this page (may be a scanned or image-only page).',
+          'page.textEmptyCanvas': 'Page {page} of {total} of "{fileName}" (page image; no extractable text detected, may be scanned or image-only)',
           'appearance.aria': 'Appearance and clarity',
           'appearance.title': 'Appearance',
           'appearance.subtitle': 'Background and ink, each a scene.',
@@ -4114,6 +4328,24 @@
           'clarity.badgePreview': '{w}×{h} physical px ({dpr} DPR · preview)',
           'lang.label': 'Language',
           'lang.aria': 'Interface language',
+          'shortcuts.section': 'Keyboard Shortcuts',
+          'shortcuts.enableSingleKey': 'Enable single-key shortcuts',
+          'shortcuts.enableSingleKeyDesc': 'Disable bare letter keys to avoid accidental voice-input triggers',
+          'shortcuts.triggerMode': 'Trigger mode',
+          'shortcuts.modeAria': 'Single-key shortcut mode',
+          'shortcuts.modeOn': 'Single key (default)',
+          'shortcuts.modeModifier': 'Modifier (Alt+Shift)',
+          'shortcuts.modeOff': 'Disabled',
+          'shortcuts.rulerHint': 'When the reading focus ruler is active, use Shift+↑ / Shift+↓ to move it',
+          'shortcuts.base.drawer': 'Outline / Thumbnails / Notes',
+          'shortcuts.base.dual': 'Single / Two-page spread',
+          'shortcuts.base.ruler': 'Reading focus ruler',
+          'shortcuts.base.appearance': 'Appearance & clarity',
+          'shortcuts.base.fullscreen': 'Zen fullscreen',
+          'shortcuts.base.zoomOut': 'Zoom out',
+          'shortcuts.base.zoomIn': 'Zoom in',
+          'shortcuts.base.fitWidth': 'Fit width',
+          'shortcuts.base.rotate': 'Rotate 90° clockwise',
           'bottom.aria': 'Page and zoom controls',
           'bottom.prevTitle': 'Previous page (← / PageUp)',
           'bottom.prevAria': 'Previous page',
@@ -4123,6 +4355,7 @@
           'bottom.zoomOutTitle': 'Zoom out (-)',
           'bottom.zoomOutAria': 'Zoom out',
           'bottom.zoomTitle': 'Choose zoom level (25%–500%)',
+          'bottom.zoomAria': 'Choose zoom level, currently {zoom}%',
           'bottom.zoomPresetsAria': 'Zoom presets',
           'bottom.zoomInTitle': 'Zoom in (+)',
           'bottom.zoomInAria': 'Zoom in',
@@ -4185,6 +4418,17 @@
           'err.RENDER_EMPTY': 'No rendered page image was returned. Please try again.',
           'err.IMAGE_DECODE_FAILED': 'Failed to decode the rendered page image. Please try again.',
           'err.INTERNAL_ERROR': 'Something went wrong. Please try again.',
+          'mcpErr.default': 'Connection failed. Check the server URL and network status.',
+          'mcpErr.invalidUrl': 'Enter a valid MCP server URL starting with http:// or https://.',
+          'mcpErr.emptyUrl': 'Enter a valid MCP HTTP server URL.',
+          'mcpErr.authRequired': 'The local server requires an API key. Enter the key and click Connect.',
+          'mcpErr.timeout': 'Connection timed out: the server did not respond. Verify yejian-pdf-mcp --http is running and try again.',
+          'mcpErr.auth401': 'Authentication failed (HTTP 401): the server requires a valid API key. Check the key and try again.',
+          'mcpErr.origin403': 'Origin rejected (HTTP 403): this page origin is not allowed. Open the /reader URL served by the server or configure YEJIAN_MCP_ALLOWED_ORIGINS.',
+          'mcpErr.networkFile': 'Could not connect to the local server (network or CORS error). Make sure yejian-pdf-mcp --http is running and open the server\'s /reader URL.',
+          'mcpErr.network': 'Could not connect to the server (network error or unreachable). Make sure yejian-pdf-mcp --http is running and the URL and port are correct.',
+          'mcpErr.http': 'Connection failed (HTTP {status}): verify the URL points to the /mcp endpoint.',
+          'mcpErr.generic': 'Connection failed: {message}',
         },
       };
 
@@ -4340,17 +4584,25 @@
         }
 
         updateNavigationUi();
+        updateZoomControls();
+        syncShortcutControlsAndTooltips();
         updateAppearanceSummary();
         renderAppearanceGrids();
         updateClarityBadge();
         renderRecentList();
         renderOutlineTree();
         renderBookmarksAndNotes();
+        renderAnnotationSyncBanner();
+        refreshActiveSlotAccessibility();
 
-        document.querySelectorAll('#thumbGrid .thumb-item[data-thumb-page]').forEach((item) => {
-          const p = Number(item.dataset.thumbPage);
-          const lbl = item.querySelector('.thumb-label');
-          if (lbl && Number.isFinite(p)) lbl.textContent = t('thumbs.pageLabel', { page: p });
+        document.querySelectorAll('#thumbGrid .thumb-item[data-page]').forEach((item) => {
+          const p = Number(item.dataset.page);
+          if (!Number.isFinite(p)) return;
+          const label = t('thumbs.pageLabel', { page: p });
+          const img = item.querySelector('img');
+          if (img) img.alt = label;
+          const lbl = item.querySelector('span');
+          if (lbl) lbl.textContent = label;
         });
         if (state.thumbsLoadedUpTo > 0 && state.thumbsLoadedUpTo < state.totalPages) {
           $('thumbLoadMoreBtn').textContent = t('thumbs.loadMoreProgress', {
@@ -5225,29 +5477,29 @@
       }
 
       function formatMcpConnectError(err) {
-        if (!err) return '连接失败，请检查服务地址和网络状态。';
+        if (!err) return t('mcpErr.default');
         if (err.kind === 'invalid-url') {
-          return '请输入以 http:// 或 https:// 开头的有效 MCP 服务地址。';
+          return t('mcpErr.invalidUrl');
         }
         if (err.isTimeout) {
-          return '连接超时：服务长时间未响应，请确认 yejian-pdf-mcp --http 正常运行后重试。';
+          return t('mcpErr.timeout');
         }
         if (err.status === 401) {
-          return '认证失败 (HTTP 401)：服务需要有效的 API key，请填写或核对密钥后重试。';
+          return t('mcpErr.auth401');
         }
         if (err.status === 403) {
-          return '来源被拒绝 (HTTP 403)：当前页面来源不在服务允许列表中。请直接访问服务提供的 /reader 页面，或配置 YEJIAN_MCP_ALLOWED_ORIGINS。';
+          return t('mcpErr.origin403');
         }
         if (err.isNetworkError || err.kind === 'network') {
           if (window.location.protocol === 'file:') {
-            return '无法连接到本地服务（网络错误或跨域被拦截）：请确认 yejian-pdf-mcp --http 已启动，并直接在浏览器打开服务端提供的 /reader 地址。';
+            return t('mcpErr.networkFile');
           }
-          return '无法连接到服务器（网络错误或地址不可达）：请确认 yejian-pdf-mcp --http 正在运行且地址与端口正确。';
+          return t('mcpErr.network');
         }
         if (err.kind === 'http' || (typeof err.status === 'number' && err.status >= 400)) {
-          return `连接失败 (HTTP ${err.status})：请确认地址指向正确的 /mcp 端点。`;
+          return t('mcpErr.http', { status: err.status });
         }
-        return `连接失败：${err.message || String(err)}`;
+        return t('mcpErr.generic', { message: err.message || String(err) });
       }
 
       function setMcpConnectError(msg) {
@@ -5382,11 +5634,11 @@
             Enables crisp visual QA offline with real charts & smart-image boxes!
          ========================================================================= */
       const DEMO_OUTLINE = [
-        { title: '封面 · 安静的力量', page: 1, level: 0 },
-        { title: '1. HiDPI 视网膜渲染与智能图像保护', page: 2, level: 0 },
-        { title: '1.1 线性光字形映射与光谱图例', page: 2, level: 1 },
-        { title: '2. 中英文精密排版与 500% 缩放测试', page: 3, level: 0 },
-        { title: '3. 快捷键指南与工作流说明', page: 4, level: 0 },
+        { titleKey: 'demo.outline.cover', page: 1, level: 0 },
+        { titleKey: 'demo.outline.hidpi', page: 2, level: 0 },
+        { titleKey: 'demo.outline.lut', page: 2, level: 1 },
+        { titleKey: 'demo.outline.typography', page: 3, level: 0 },
+        { titleKey: 'demo.outline.shortcuts', page: 4, level: 0 },
       ];
 
       const DEMO_PAGES_TEXT = [
@@ -5811,7 +6063,7 @@
           }
           return {
             docKey: 'yejian-demo.pdf::204800',
-            fileName: '安静的力量 · 页间示例.pdf',
+            fileName: t('doc.demoFileName'),
             startPage: s,
             endPage: e,
             totalPages: 4,
@@ -6072,7 +6324,7 @@
       function updateZoomControls() {
         const zoomBtn = $('zoomBtn');
         zoomBtn.textContent = `${state.zoom}%`;
-        zoomBtn.setAttribute('aria-label', `选择缩放比例，当前 ${state.zoom}%`);
+        zoomBtn.setAttribute('aria-label', t('bottom.zoomAria', { zoom: state.zoom }));
         if (zoomMenuCtrl) {
           zoomMenuCtrl.syncChecked((btn) => Number(btn.dataset.zoom) === state.zoom);
         } else {
@@ -6298,10 +6550,10 @@
 
       function showStageError(title, message, retryLabel, onRetry, secondaryLabel = null, onSecondary = null) {
         const card = $('stageErrorCard');
-        $('stageErrorTitle').textContent = title || '操作失败';
-        $('stageErrorMessage').textContent = message || '请检查 MCP 服务连接后重试。';
+        $('stageErrorTitle').textContent = title || t('stageError.fallbackTitle');
+        $('stageErrorMessage').textContent = message || t('stageError.fallbackMessage');
         const retryBtn = $('stageErrorRetryBtn');
-        retryBtn.textContent = retryLabel || '重试';
+        retryBtn.textContent = retryLabel || t('stageError.retry');
         stageErrorRetryHandler = typeof onRetry === 'function' ? onRetry : null;
         retryBtn.classList.toggle('hidden', !stageErrorRetryHandler);
 
@@ -6311,7 +6563,7 @@
           stageErrorSecondaryHandler = onSecondary;
           secBtn.classList.remove('hidden');
         } else if (renderCache.A) {
-          secBtn.textContent = '关闭提示';
+          secBtn.textContent = t('stageError.dismiss');
           stageErrorSecondaryHandler = () => hideStageError();
           secBtn.classList.remove('hidden');
         } else {
@@ -6369,8 +6621,10 @@
         }
       }
 
+      const lastSlotTextState = { A: null, B: null };
+
       function formatPageRegionLabel(pageNum, totalPages) {
-        return `第 ${pageNum} 页，共 ${totalPages} 页`;
+        return t('page.regionLabel', { page: pageNum, total: totalPages });
       }
 
       function parseTextToParagraphs(rawText) {
@@ -6389,12 +6643,14 @@
         const textLayer = $(slotKey === 'A' ? 'pageTextLayerA' : 'pageTextLayerB');
         if (!slot || !canvas || !textLayer) return;
 
+        lastSlotTextState[slotKey] = { pageNum, textState };
+
         const totalPages = Math.max(1, state.totalPages);
         slot.setAttribute('aria-label', formatPageRegionLabel(pageNum, totalPages));
 
         const frag = document.createDocumentFragment();
         const heading = document.createElement('h2');
-        heading.textContent = `第 ${pageNum} 页（共 ${totalPages} 页）`;
+        heading.textContent = t('page.srHeading', { page: pageNum, total: totalPages });
         frag.appendChild(heading);
 
         const paragraphs =
@@ -6412,15 +6668,20 @@
         } else {
           const notice = document.createElement('p');
           let canvasLabel;
+          const labelVars = {
+            fileName: state.fileName || t('doc.untitled'),
+            page: pageNum,
+            total: totalPages,
+          };
           if (textState && textState.status === 'unsupported') {
-            notice.textContent = '当前 MCP 服务不支持页面文本提取，无法提供屏幕阅读器文本层。';
-            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，当前 MCP 服务不支持文本提取`;
+            notice.textContent = t('page.textUnsupportedNotice');
+            canvasLabel = t('page.textUnsupportedCanvas', labelVars);
           } else if (textState && textState.status === 'error') {
-            notice.textContent = '本页文本提取失败，屏幕阅读器文本层暂不可用。';
-            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，文本提取失败`;
+            notice.textContent = t('page.textErrorNotice');
+            canvasLabel = t('page.textErrorCanvas', labelVars);
           } else {
-            notice.textContent = '本页未检测到可提取文本（可能为扫描件或纯图片页面）。';
-            canvasLabel = `《${state.fileName}》第 ${pageNum} 页（共 ${totalPages} 页）页面图像，未检测到可提取文本，可能为扫描件或纯图片页面`;
+            notice.textContent = t('page.textEmptyNotice');
+            canvasLabel = t('page.textEmptyCanvas', labelVars);
           }
           frag.appendChild(notice);
           canvas.removeAttribute('aria-hidden');
@@ -6432,7 +6693,25 @@
         textLayer.appendChild(frag);
       }
 
+      function refreshActiveSlotAccessibility() {
+        const totalPages = Math.max(1, state.totalPages);
+        if (lastSlotTextState.A) {
+          updateSlotAccessibility('A', lastSlotTextState.A.pageNum, lastSlotTextState.A.textState);
+        } else {
+          const slotA = $('pageSlotA');
+          const canvasA = $('pageCanvasA');
+          if (slotA) slotA.setAttribute('aria-label', formatPageRegionLabel(state.page, totalPages));
+          if (canvasA && canvasA.getAttribute('role') === 'img') {
+            canvasA.setAttribute('aria-label', t('page.loadingCanvas'));
+          }
+        }
+        if (state.dualPage && lastSlotTextState.B) {
+          updateSlotAccessibility('B', lastSlotTextState.B.pageNum, lastSlotTextState.B.textState);
+        }
+      }
+
       function clearSlotBTextLayer() {
+        lastSlotTextState.B = null;
         const slotB = $('pageSlotB');
         const canvasB = $('pageCanvasB');
         const textLayerB = $('pageTextLayerB');
@@ -6725,9 +7004,11 @@
             const msg = formatUserError(err);
             setStatus(null);
             showStageError(
-              hasPageB ? `第 ${pageA}–${pageB} 页渲染失败` : `第 ${pageA} 页渲染失败`,
+              hasPageB
+                ? t('stageError.renderSpreadFailed', { pageA, pageB })
+                : t('stageError.renderPageFailed', { page: pageA }),
               msg,
-              '重试渲染',
+              t('stageError.retryRender'),
               () => {
                 resetRenderCapability();
                 void renderVisiblePages();
@@ -7057,18 +7338,18 @@
       }
 
       function formatConnectedEndpointLabel(url) {
-        if (!url) return '已连接本地服务';
+        if (!url) return t('open.connectedLocal');
         try {
           const parsed = new URL(url, window.location.href);
           if (
             (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
             parsed.origin === window.location.origin
           ) {
-            return `已连接本地服务 · 同源 ${parsed.pathname || '/mcp'}`;
+            return t('open.connectedSameOrigin', { path: parsed.pathname || '/mcp' });
           }
-          return `已连接本地服务 · ${parsed.host}${parsed.pathname}`;
+          return t('open.connectedRemote', { endpoint: `${parsed.host}${parsed.pathname}` });
         } catch {
-          return `已连接本地服务 · ${url}`;
+          return t('open.connectedRemote', { endpoint: url });
         }
       }
 
@@ -7087,7 +7368,9 @@
         $('httpConnectedStrip').classList.toggle('hidden', !isHttp);
         if (isHttp) {
           $('httpConnectedLabel').textContent = formatConnectedEndpointLabel(state.httpMcpUrl);
-          $('toggleServerFormBtn').textContent = serverFormExpanded ? '收起' : '切换';
+          $('toggleServerFormBtn').textContent = serverFormExpanded
+            ? t('open.collapseServer')
+            : t('open.switchServer');
         }
 
         const hasError = !$('mcpConnectError').classList.contains('hidden');
@@ -7117,7 +7400,7 @@
             const classes = ['recent-item'];
             if (isActive) classes.push('active');
             if (needsReselect) {
-              const subText = isDemo ? '需连接本地服务后重新选择' : '需重新选择本地文件';
+              const subText = isDemo ? t('open.recentNeedsServer') : t('open.recentNeedsReselect');
               return `
                 <button class="${classes.join(' ')}" type="button" data-recent-idx="${idx}" ${disabled ? 'disabled aria-disabled="true"' : ''}>
                   <span class="recent-item-body">
@@ -7279,7 +7562,7 @@
       function flattenOutline(nodes, depth = 0, acc = []) {
         for (const n of nodes || []) {
           acc.push({
-            title: n.title || t('outline.untitled'),
+            title: n.titleKey ? t(n.titleKey) : (n.title || t('outline.untitled')),
             page: typeof n.page === 'number' ? n.page : null,
             level: typeof n.level === 'number' ? n.level : depth,
           });
@@ -7294,8 +7577,8 @@
         const list = $('outlineTree');
         if (state.outlineError) {
           list.innerHTML = `<li class="outline-error-card" role="alert">
-            <div>目录加载失败：${escapeHtml(state.outlineError)}</div>
-            <div><button class="btn btn-accent btn-sm" id="retryOutlineBtn">重试加载目录</button></div>
+            <div>${escapeHtml(t('outline.loadFailed', { error: state.outlineError }))}</div>
+            <div><button class="btn btn-accent btn-sm" id="retryOutlineBtn">${escapeHtml(t('outline.retry'))}</button></div>
           </li>`;
           const retryBtn = $('retryOutlineBtn');
           if (retryBtn) {
@@ -7309,8 +7592,7 @@
         const items = flattenOutline(state.outline);
         if (!items.length) {
           if (state.capabilities.outline === CAPABILITY_STATE.UNSUPPORTED && state.mode !== 'demo') {
-            list.innerHTML =
-              '<li class="empty-state">当前 MCP 服务不支持目录提取工具。<br/>可切换「缩略图」或「笔记」快速导航。</li>';
+            list.innerHTML = `<li class="empty-state">${t('outline.unsupported')}</li>`;
             return;
           }
           list.innerHTML = `<li class="empty-state">${t('outline.empty')}</li>`;
@@ -7378,23 +7660,23 @@
           return `${base} (${bareKey})`;
         };
 
-        $('toggleDrawerBtn').title = fmt('目录 / 缩略图 / 笔记', 'T', 'Alt+Shift+T');
-        $('toggleDualBtn').title = fmt('单页 / 双页对开模式', 'D', 'Alt+Shift+D');
-        $('toggleRulerBtn').title = fmt('阅读专注标尺', 'R', 'Alt+Shift+R');
-        $('toggleAppearanceBtn').title = fmt('阅读外观与清晰度', 'B', 'Alt+Shift+B');
-        $('toggleFullscreenBtn').title = fmt('禅定全屏', 'F', 'Alt+Shift+F');
-        $('zoomOutBtn').title = fmt('缩小', '-', 'Alt+Shift+-');
-        $('zoomInBtn').title = fmt('放大', '+', 'Alt+Shift++');
-        $('fitWidthBtn').title = fmt('适合宽度', '0', 'Alt+Shift+0');
-        $('rotateBtn').title = fmt('顺时针旋转 90°', 'Shift+R', '');
+        $('toggleDrawerBtn').title = fmt(t('shortcuts.base.drawer'), 'T', 'Alt+Shift+T');
+        $('toggleDualBtn').title = fmt(t('shortcuts.base.dual'), 'D', 'Alt+Shift+D');
+        $('toggleRulerBtn').title = fmt(t('shortcuts.base.ruler'), 'R', 'Alt+Shift+R');
+        $('toggleAppearanceBtn').title = fmt(t('shortcuts.base.appearance'), 'B', 'Alt+Shift+B');
+        $('toggleFullscreenBtn').title = fmt(t('shortcuts.base.fullscreen'), 'F', 'Alt+Shift+F');
+        $('zoomOutBtn').title = fmt(t('shortcuts.base.zoomOut'), '-', 'Alt+Shift+-');
+        $('zoomInBtn').title = fmt(t('shortcuts.base.zoomIn'), '+', 'Alt+Shift++');
+        $('fitWidthBtn').title = fmt(t('shortcuts.base.fitWidth'), '0', 'Alt+Shift+0');
+        $('rotateBtn').title = fmt(t('shortcuts.base.rotate'), 'Shift+R', '');
 
         const kbdText = (bareKey, modKey) => (mode === 'off' ? '' : mode === 'modifier' ? modKey : bareKey);
         const moreDualKbd = $('moreDualBtn').querySelector('.more-action-kbd');
         const moreRulerKbd = $('moreRulerBtn').querySelector('.more-action-kbd');
         if (moreDualKbd) moreDualKbd.textContent = kbdText('D', 'Alt+Shift+D');
         if (moreRulerKbd) moreRulerKbd.textContent = kbdText('R', 'Alt+Shift+R');
-        $('moreDualBtn').title = fmt('单页 / 双页对开模式', 'D', 'Alt+Shift+D');
-        $('moreRulerBtn').title = fmt('阅读专注标尺', 'R', 'Alt+Shift+R');
+        $('moreDualBtn').title = fmt(t('shortcuts.base.dual'), 'D', 'Alt+Shift+D');
+        $('moreRulerBtn').title = fmt(t('shortcuts.base.ruler'), 'R', 'Alt+Shift+R');
       }
 
       function setSingleKeyShortcutsMode(mode) {
@@ -7428,40 +7710,40 @@
         const saveBtn = $('saveNoteBtn');
         if (saveBtn) {
           saveBtn.disabled = state.annotationSync.pending;
-          saveBtn.textContent = state.annotationSync.pending ? '保存中…' : '保存笔记';
+          saveBtn.textContent = state.annotationSync.pending ? t('notes.saving') : t('notes.save');
         }
 
         if (state.annotationSync.pending) {
           banner.className = 'inline-retry-banner info';
-          banner.innerHTML = '<div class="inline-retry-text">正在将书签与笔记同步到服务器…</div>';
+          banner.innerHTML = `<div class="inline-retry-text">${escapeHtml(t('sync.pending'))}</div>`;
           return;
         }
 
         const failed = state.annotationSync.failedOp;
         if (failed) {
-          let label = '书签与笔记同步失败';
-          if (failed.type === 'save_note') label = `第 ${failed.page} 页笔记未能保存到服务器`;
-          else if (failed.type === 'delete_note') label = `第 ${failed.page} 页笔记删除未能同步到服务器`;
-          else if (failed.type === 'add_bookmark') label = `第 ${failed.page} 页书签未能保存到服务器`;
-          else if (failed.type === 'remove_bookmark') label = `第 ${failed.page} 页书签移除未能同步到服务器`;
-          else if (failed.type === 'load') label = '从服务器加载书签与笔记失败';
+          let label = t('sync.failedGeneric');
+          if (failed.type === 'save_note') label = t('sync.failedSaveNote', { page: failed.page });
+          else if (failed.type === 'delete_note') label = t('sync.failedDeleteNote', { page: failed.page });
+          else if (failed.type === 'add_bookmark') label = t('sync.failedAddBookmark', { page: failed.page });
+          else if (failed.type === 'remove_bookmark') label = t('sync.failedRemoveBookmark', { page: failed.page });
+          else if (failed.type === 'load') label = t('sync.failedLoad');
 
           const storageNote =
             failed.type === 'load'
               ? failed.localSaved
-                ? '已暂时展示本地缓存内容。'
-                : '当前沙箱环境无法读取本地缓存。'
+                ? t('sync.loadLocalShown')
+                : t('sync.loadSandboxBlocked')
               : failed.localSaved
-                ? '草稿已暂存于本地缓存，尚未持久化到服务器。'
-                : '当前沙箱环境禁止写入本地存储（localStorage），未完成服务器同步前刷新页面将丢失更改。';
+                ? t('sync.draftLocalSaved')
+                : t('sync.draftSandboxBlocked');
 
           banner.className = 'inline-retry-banner';
-          banner.innerHTML = `<div class="inline-retry-text"><strong>${escapeHtml(label)}</strong>：${escapeHtml(
+          banner.innerHTML = `<div class="inline-retry-text"><strong>${escapeHtml(label)}</strong>${escapeHtml(t('sync.colon'))}${escapeHtml(
             failed.errorMessage
           )}<br/>${escapeHtml(storageNote)}</div>
             <div class="inline-retry-actions">
-              <button class="btn btn-accent btn-sm" id="retryAnnotationSyncBtn">重试同步</button>
-              <button class="btn outlined btn-sm" id="dismissAnnotationSyncBtn">忽略</button>
+              <button class="btn btn-accent btn-sm" id="retryAnnotationSyncBtn">${escapeHtml(t('sync.retry'))}</button>
+              <button class="btn outlined btn-sm" id="dismissAnnotationSyncBtn">${escapeHtml(t('sync.dismiss'))}</button>
             </div>`;
           const retryBtn = $('retryAnnotationSyncBtn');
           if (retryBtn) retryBtn.onclick = () => void retryFailedAnnotationOp();
@@ -7478,20 +7760,17 @@
         if (state.mode !== 'demo' && state.capabilities.bookmarks === CAPABILITY_STATE.UNSUPPORTED) {
           if (!state.localStorageAvailable) {
             banner.className = 'inline-retry-banner warn';
-            banner.innerHTML =
-              '<div class="inline-retry-text">当前 MCP 服务不支持书签/笔记工具，且沙箱环境禁止本地存储，书签与笔记仅在本次会话内有效。</div>';
+            banner.innerHTML = `<div class="inline-retry-text">${escapeHtml(t('sync.unsupportedNoStorage'))}</div>`;
           } else {
             banner.className = 'inline-retry-banner info';
-            banner.innerHTML =
-              '<div class="inline-retry-text">当前 MCP 服务不支持书签/笔记工具，已切换为浏览器本地存储。</div>';
+            banner.innerHTML = `<div class="inline-retry-text">${escapeHtml(t('sync.unsupportedLocalStorage'))}</div>`;
           }
           return;
         }
 
         if (state.mode === 'demo' && !state.localStorageAvailable) {
           banner.className = 'inline-retry-banner warn';
-          banner.innerHTML =
-            '<div class="inline-retry-text">当前环境禁止本地存储（localStorage），书签与笔记仅在本次会话内有效。</div>';
+          banner.innerHTML = `<div class="inline-retry-text">${escapeHtml(t('sync.demoNoStorage'))}</div>`;
           return;
         }
 
@@ -7519,7 +7798,7 @@
           return;
         }
         if (op.type === 'add_bookmark' || op.type === 'remove_bookmark') {
-          await persistBookmarkToServer(op.page, op.type === 'add_bookmark', op.title || `第 ${op.page} 页`, op.localSaved);
+          await persistBookmarkToServer(op.page, op.type === 'add_bookmark', op.title || t('notes.bookmarkPageTitle', { page: op.page }), op.localSaved);
         }
       }
 
@@ -7594,9 +7873,9 @@
         chip.innerHTML = `
           <button class="bookmark-jump" data-bm-jump="${b.page}">
             <span style="font-family:var(--font-mono);color:var(--accent);font-weight:600;">P.${b.page}</span>
-            <span class="bookmark-title">${escapeHtml(b.title || `第 ${b.page} 页书签`)}</span>
+            <span class="bookmark-title">${escapeHtml(b.title || t('notes.bookmarkDefaultTitle', { page: b.page }))}</span>
           </button>
-          <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="删除第 ${b.page} 页书签">
+          <button class="btn icon-only btn-sm" data-bm-del="${b.page}" aria-label="${escapeHtml(t('notes.deleteBookmarkAria', { page: b.page }))}">
             <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>`;
         const jumpBtn = chip.querySelector('[data-bm-jump]');
@@ -7615,8 +7894,8 @@
         card.dataset.notePage = String(n.page);
         card.innerHTML = `
           <div class="note-card-head">
-            <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 6px;font-family:var(--font-mono);color:var(--accent);">第 ${n.page} 页</button>
-            <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="删除第 ${n.page} 页笔记">
+            <button class="btn btn-sm" data-note-jump="${n.page}" style="padding:0 6px;font-family:var(--font-mono);color:var(--accent);">${escapeHtml(t('notes.pageJump', { page: n.page }))}</button>
+            <button class="btn icon-only btn-sm" data-note-del="${n.page}" aria-label="${escapeHtml(t('notes.deleteNoteAria', { page: n.page }))}">
               <svg class="icon-svg" aria-hidden="true" focusable="false" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
             </button>
           </div>
@@ -7667,7 +7946,9 @@
               chip = createBookmarkRowElement(b);
             } else {
               const titleEl = chip.querySelector('.bookmark-title');
-              if (titleEl) titleEl.textContent = b.title || `第 ${b.page} 页书签`;
+              if (titleEl) titleEl.textContent = b.title || t('notes.bookmarkDefaultTitle', { page: b.page });
+              const delBtn = chip.querySelector('[data-bm-del]');
+              if (delBtn) delBtn.setAttribute('aria-label', t('notes.deleteBookmarkAria', { page: b.page }));
             }
             const refNode = bmBox.children[index] || null;
             if (chip !== refNode) {
@@ -7720,6 +8001,10 @@
             if (!card) {
               card = createNoteCardElement(n);
             } else {
+              const jumpBtn = card.querySelector('[data-note-jump]');
+              if (jumpBtn) jumpBtn.textContent = t('notes.pageJump', { page: n.page });
+              const delBtn = card.querySelector('[data-note-del]');
+              if (delBtn) delBtn.setAttribute('aria-label', t('notes.deleteNoteAria', { page: n.page }));
               const bodyEl = card.querySelector('.note-card-body');
               if (bodyEl && bodyEl.textContent !== n.content) {
                 bodyEl.textContent = n.content;
@@ -7750,7 +8035,11 @@
       async function persistBookmarkToServer(pageNum, shouldAdd, title, localSaved) {
         state.annotationSync.pending = true;
         renderAnnotationSyncBanner();
-        setStatus(shouldAdd ? `正在保存第 ${pageNum} 页书签…` : `正在移除第 ${pageNum} 页书签…`);
+        setStatus(
+          shouldAdd
+            ? t('notes.savingBookmark', { page: pageNum })
+            : t('notes.removingBookmark', { page: pageNum })
+        );
         try {
           await invokeRawTool('yejian_app_bookmarks_notes', {
             action: shouldAdd ? 'add_bookmark' : 'remove_bookmark',
@@ -7762,7 +8051,12 @@
           state.annotationSync.pending = false;
           state.annotationSync.failedOp = null;
           renderAnnotationSyncBanner();
-          setStatus(shouldAdd ? `已收藏第 ${pageNum} 页` : `已取消第 ${pageNum} 页书签`, 2000);
+          setStatus(
+            shouldAdd
+              ? t('notes.bookmarkAdded', { page: pageNum })
+              : t('notes.bookmarkRemoved', { page: pageNum }),
+            2000
+          );
         } catch (err) {
           state.annotationSync.pending = false;
           const capStatus = handleCapabilityError('bookmarks', err);
@@ -7770,8 +8064,8 @@
             state.annotationSync.failedOp = null;
             setStatus(
               localSaved
-                ? '服务器不支持书签工具，已保存到本地缓存'
-                : '服务器不支持书签工具且当前环境禁止本地存储，书签仅本次会话有效',
+                ? t('notes.bookmarkUnsupportedLocal')
+                : t('notes.bookmarkUnsupportedSession'),
               4000
             );
           } else {
@@ -7782,7 +8076,7 @@
               errorMessage: formatErrorMessage(err),
               localSaved,
             };
-            setStatus('书签同步失败，请在「笔记」侧栏点击重试', 4000);
+            setStatus(t('notes.bookmarkSyncFailedToast'), 4000);
           }
           renderAnnotationSyncBanner();
         }
@@ -7809,9 +8103,14 @@
         } else {
           renderAnnotationSyncBanner();
           if (localRes.ok) {
-            setStatus(shouldAdd ? `已收藏第 ${pageNum} 页` : `已取消第 ${pageNum} 页书签`, 2000);
+            setStatus(
+              shouldAdd
+                ? t('notes.bookmarkAdded', { page: pageNum })
+                : t('notes.bookmarkRemoved', { page: pageNum }),
+              2000
+            );
           } else {
-            setStatus('当前环境禁止本地存储，书签仅在本次会话有效', 3500);
+            setStatus(t('notes.bookmarkSessionOnly'), 3500);
           }
         }
       }
@@ -7819,7 +8118,7 @@
       async function persistNoteToServer(pageNum, text, localSaved) {
         state.annotationSync.pending = true;
         renderAnnotationSyncBanner();
-        setStatus(`正在保存第 ${pageNum} 页笔记…`);
+        setStatus(t('notes.savingNote', { page: pageNum }));
         try {
           await invokeRawTool('yejian_app_bookmarks_notes', {
             action: 'save_note',
@@ -7832,7 +8131,7 @@
           state.annotationSync.failedOp = null;
           renderBookmarksAndNotes();
           renderAnnotationSyncBanner();
-          setStatus(`已保存第 ${pageNum} 页笔记`, 2000);
+          setStatus(t('notes.saved', { page: pageNum }), 2000);
         } catch (err) {
           state.annotationSync.pending = false;
           if (state.page === pageNum) {
@@ -7843,8 +8142,8 @@
             state.annotationSync.failedOp = null;
             setStatus(
               localSaved
-                ? '服务器不支持笔记工具，已保存到本地缓存'
-                : '服务器不支持笔记工具且当前环境禁止本地存储，笔记仅本次会话有效',
+                ? t('notes.noteUnsupportedLocal')
+                : t('notes.noteUnsupportedSession'),
               4500
             );
           } else {
@@ -7891,11 +8190,11 @@
             setStatus(
               state.mode === 'demo'
                 ? t('notes.saved', { page: pageNum })
-                : `已本地保存第 ${pageNum} 页笔记（服务器不支持同步）`,
+                : t('notes.noteSavedLocalNoSync', { page: pageNum }),
               2400
             );
           } else {
-            setStatus(`第 ${pageNum} 页笔记未能持久化（当前环境禁止本地存储，仅本次会话有效）`, 4200);
+            setStatus(t('notes.noteSessionOnly', { page: pageNum }), 4200);
           }
         }
       }
@@ -7903,7 +8202,7 @@
       async function persistDeleteNoteToServer(pageNum, localSaved) {
         state.annotationSync.pending = true;
         renderAnnotationSyncBanner();
-        setStatus(`正在删除第 ${pageNum} 页笔记…`);
+        setStatus(t('notes.deletingNote', { page: pageNum }));
         try {
           await invokeRawTool('yejian_app_bookmarks_notes', {
             action: 'delete_note',
@@ -7915,7 +8214,7 @@
           state.annotationSync.failedOp = null;
           renderBookmarksAndNotes();
           renderAnnotationSyncBanner();
-          setStatus(`已删除第 ${pageNum} 页笔记`, 2000);
+          setStatus(t('notes.deleted', { page: pageNum }), 2000);
         } catch (err) {
           state.annotationSync.pending = false;
           const capStatus = handleCapabilityError('bookmarks', err);
@@ -7923,8 +8222,8 @@
             state.annotationSync.failedOp = null;
             setStatus(
               localSaved
-                ? '服务器不支持笔记工具，已在本地删除'
-                : '服务器不支持笔记工具且当前环境禁止本地存储，更改仅本次会话有效',
+                ? t('notes.deleteUnsupportedLocal')
+                : t('notes.deleteUnsupportedSession'),
               4000
             );
           } else {
@@ -7951,9 +8250,9 @@
         } else {
           renderAnnotationSyncBanner();
           if (localRes.ok) {
-            setStatus(`已删除第 ${pageNum} 页笔记`, 2000);
+            setStatus(t('notes.deleted', { page: pageNum }), 2000);
           } else {
-            setStatus('当前环境禁止本地存储，删除仅在本次会话有效', 3500);
+            setStatus(t('notes.deleteSessionOnly'), 3500);
           }
         }
       }
@@ -8005,8 +8304,8 @@
         searchSeq += 1;
         setSearchLoading(false);
         const counter = $('searchCounter');
-        if (counter && counter.textContent === '正在检索全文…') {
-          counter.textContent = '输入关键词以检索全文';
+        if (counter && counter.textContent === t('search.searching')) {
+          counter.textContent = t('search.idle');
         }
       }
 
@@ -8017,7 +8316,7 @@
         state.searchActiveIdx = -1;
         $('searchPrevBtn').disabled = true;
         $('searchNextBtn').disabled = true;
-        $('searchCounter').textContent = '输入关键词以检索全文';
+        $('searchCounter').textContent = t('search.idle');
         $('searchResults').innerHTML = '';
         renderSearchHighlightsForSlot('A', state.page);
         if (state.dualPage) renderSearchHighlightsForSlot('B', state.page + 1);
@@ -8283,7 +8582,7 @@
             $('passwordInput').dataset.pendingArgs = JSON.stringify(args);
             overlayFocusManager.open('passwordModal');
           }
-          showStageError('文档打开失败', msg, '重试打开', () => void openPdfSource(args));
+          showStageError(t('stageError.openDocFailed'), msg, t('stageError.retryOpen'), () => void openPdfSource(args));
         }
       }
 
@@ -8297,17 +8596,17 @@
           return;
         }
         if (typeof file.size === 'number' && file.size === 0) {
-          const emptyMsg = `文件「${file.name}」为空（0 字节），无法作为 PDF 打开。`;
+          const emptyMsg = t('stageError.emptyFile', { fileName: file.name });
           setStatus(null);
-          showStageError('无法读取本地 PDF', emptyMsg, '重新选择 PDF', () => $('fileInput').click());
+          showStageError(t('stageError.cannotReadLocal'), emptyMsg, t('stageError.reselectPdf'), () => $('fileInput').click());
           return;
         }
         if (typeof file.size === 'number' && file.size > MAX_LOCAL_PDF_BYTES) {
           const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
           const limitMb = Math.round(MAX_LOCAL_PDF_BYTES / (1024 * 1024));
-          const limitMsg = `文件「${file.name}」大小为 ${sizeMb} MB，超过浏览器传输上限（${limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的 PDF 文件。`;
+          const limitMsg = t('stageError.fileTooLargeMsg', { fileName: file.name, sizeMb, limitMb });
           setStatus(null);
-          showStageError('本地 PDF 超出大小限制', limitMsg, '重新选择 PDF', () => $('fileInput').click());
+          showStageError(t('stageError.fileTooLargeTitle'), limitMsg, t('stageError.reselectPdf'), () => $('fileInput').click());
           return;
         }
         hideStageError();
@@ -8320,22 +8619,25 @@
           void openPdfSource({ pdf_base64: base64, file_name: file.name });
         };
         reader.onerror = () => {
-          const detail = reader.error && reader.error.message ? `（${reader.error.message}）` : '';
-          const readErrMsg = `读取本地文件「${file.name}」失败${detail}。请确认文件未被移动或权限受限，然后重试。`;
+          const detail = reader.error && reader.error.message ? ` (${reader.error.message})` : '';
+          const readErrMsg = t('stageError.readFailedMsg', { fileName: file.name, detail });
           setStatus(null);
           showStageError(
-            '本地 PDF 读取失败',
+            t('stageError.readFailedTitle'),
             readErrMsg,
-            '重试读取',
+            t('stageError.retryRead'),
             () => void handleLocalPdfFile(file),
-            '重新选择 PDF',
+            t('stageError.reselectPdf'),
             () => $('fileInput').click()
           );
         };
         reader.onabort = () => {
           setStatus(null);
-          showStageError('本地 PDF 读取已取消', `文件「${file.name}」读取被中断。`, '重试读取', () =>
-            void handleLocalPdfFile(file)
+          showStageError(
+            t('stageError.readCancelledTitle'),
+            t('stageError.readCancelledMsg', { fileName: file.name }),
+            t('stageError.retryRead'),
+            () => void handleLocalPdfFile(file)
           );
         };
         try {
@@ -8343,9 +8645,9 @@
         } catch (err) {
           setStatus(null);
           showStageError(
-            '本地 PDF 读取失败',
-            `无法开始读取「${file.name}」：${formatErrorMessage(err)}`,
-            '重新选择 PDF',
+            t('stageError.readFailedTitle'),
+            t('stageError.readStartFailedMsg', { fileName: file.name, error: formatErrorMessage(err) }),
+            t('stageError.reselectPdf'),
             () => $('fileInput').click()
           );
         }
@@ -8864,13 +9166,13 @@
           const url = $('mcpUrlInput').value.trim();
           const apiKey = $('mcpApiKeyInput').value.trim();
           if (!url) {
-            setMcpConnectError('请输入有效的 MCP HTTP 服务地址。');
+            setMcpConnectError(t('mcpErr.emptyUrl'));
             syncOpenPopoverModeUi();
             return;
           }
           const btn = $('connectMcpBtn');
           btn.disabled = true;
-          btn.textContent = state.lang === 'en' ? 'Connecting…' : '连接中…';
+          btn.textContent = t('open.connecting');
           setMcpConnectError('');
           try {
             const verifiedConn = await verifyHttpMcpConnection(url, apiKey);
@@ -8887,7 +9189,7 @@
             setMcpConnectError('');
             syncOpenPopoverModeUi();
             closeOverlay('openPopover');
-            setStatus(`已连接 ${verifiedConn.url}`, 2600);
+            setStatus(t('open.connectedStatus', { url: verifiedConn.url }), 2600);
             await bootstrapPreferences();
             applyBackdropStyles();
             renderRecentList();
@@ -9620,7 +9922,7 @@
           $('mcpUrlInput').value = mcpUrl;
 
           if (health.authRequired && !apiKeyParam) {
-            setMcpConnectError('本地服务需要 API key，请输入密钥后点击连接。');
+            setMcpConnectError(t('mcpErr.authRequired'));
             return false;
           }
 
