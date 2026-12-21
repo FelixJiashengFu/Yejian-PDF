@@ -3,3 +3,5 @@ dist/
 *.tgz
 .env
 *.log
+test-results/
+playwright-report/
