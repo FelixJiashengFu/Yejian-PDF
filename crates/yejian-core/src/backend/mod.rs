@@ -74,15 +74,6 @@ impl PageRotation {
         }
     }
 
-    pub const fn rotate_ccw(self) -> Self {
-        match self {
-            Self::Deg0 => Self::Deg270,
-            Self::Deg90 => Self::Deg0,
-            Self::Deg180 => Self::Deg90,
-            Self::Deg270 => Self::Deg180,
-        }
-    }
-
     pub const fn swaps_axes(self) -> bool {
         matches!(self, Self::Deg90 | Self::Deg270)
     }
