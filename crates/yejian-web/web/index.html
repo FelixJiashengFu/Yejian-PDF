@@ -68,6 +68,7 @@
   <canvas id="yejian_canvas" aria-hidden="true"></canvas>
   <div id="yejian_a11y_root">
     <header id="yejian_a11y_header" aria-label="页间 PDF 工具栏"></header>
+    <aside id="yejian_a11y_nav" aria-label="阅读导航" hidden></aside>
     <main id="yejian_a11y_main" aria-label="阅读区域"></main>
     <aside id="yejian_a11y_drawer" aria-label="阅读外观" hidden></aside>
     <div id="yejian_a11y_status" class="a11y-sr" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -93,11 +94,13 @@
       if (e.target && e.target !== canvasEl && e.target !== document.body && e.target !== document.documentElement) return;
       const key = e.key.toLowerCase();
       const isOpen = !e.shiftKey && (key === "o" || e.code === "KeyO");
+      const isFind = !e.shiftKey && (key === "f" || e.code === "KeyF");
+      const isBookmark = !e.shiftKey && (key === "d" || e.code === "KeyD");
       const isZoom =
         key === "+" || key === "=" || key === "-" || key === "_" || key === "0" ||
         e.code === "Equal" || e.code === "Minus" || e.code === "Digit0" ||
         e.code === "NumpadAdd" || e.code === "NumpadSubtract" || e.code === "Numpad0";
-      if (isOpen || isZoom) e.preventDefault();
+      if (isOpen || isFind || isBookmark || isZoom) e.preventDefault();
     });
     import init from "./yejian-web.js";
     init().catch((e) => {

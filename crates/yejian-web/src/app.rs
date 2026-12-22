@@ -12,15 +12,16 @@ use eframe::egui::{
 use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
-    BACKGROUNDS, FlightLogState, InkBackupBundle, InkHistory, InkStroke, PAPER_INKS, PageRotation,
-    PdfEngine, Polarity, RenderPageRequest, ThemeRenderOptions, YejianDocument, YejianError,
-    clear_strokes_on_page, current_unix_secs_f64, find_airport, remove_strokes_by_ids,
-    render_background, resolve_paper_ink,
+    BACKGROUNDS, BookmarkEntry, DocumentNavState, FlightLogState, InkBackupBundle, InkHistory,
+    InkStroke, OutlineNode, PAPER_INKS, PageRotation, PageSizePt, PdfEngine, Polarity,
+    RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianDocument, YejianError,
+    clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id, now_iso8601,
+    remove_strokes_by_ids, render_background, resolve_paper_ink, search_document,
 };
 
 use crate::a11y::{
-    A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, GardenSnapshot, PageTextSection,
-    PetControl, PetSnapshot, normalize_page_text,
+    A11yAction, A11yBridge, A11yDrawerTab, A11yNavTab, A11ySnapshot, GardenSnapshot,
+    PageTextSection, PetControl, PetSnapshot, normalize_page_text,
 };
 use crate::flight::{
     FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
@@ -63,6 +64,9 @@ const TOAST_MIN_BOTTOM_MARGIN: f32 = 18.0;
 const TOAST_ESTIMATED_HEIGHT: f32 = 38.0;
 /// Debounce window before coalesced handwriting edits are serialized and written to IndexedDB.
 const INK_SAVE_DEBOUNCE_SECS: f64 = 0.4;
+/// Pages scanned per animation frame during full-text search so WASM stays responsive.
+const SEARCH_PAGES_PER_FRAME: u32 = 16;
+const SEARCH_MAX_MATCHES: usize = 200;
 
 /// Settings kept in the browser's local storage.
 #[derive(Clone, Serialize, Deserialize)]
@@ -236,14 +240,17 @@ impl DevArgs {
 
 struct OpenDoc {
     doc: YejianDocument,
-    /// Page sizes in PDF points.
+    /// Unrotated page sizes in PDF points.
     sizes: Vec<Vec2>,
+    /// Extracted PDF outline (table of contents).
+    outline: Vec<OutlineNode>,
 }
 
 struct PageTexture {
     tex: TextureHandle,
     width_px: u32,
     ink: String,
+    rotation: PageRotation,
 }
 
 enum PageRenderState {
@@ -331,6 +338,111 @@ impl From<A11yDrawerTab> for DrawerTab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavTab {
+    Outline,
+    Bookmarks,
+}
+
+impl From<NavTab> for A11yNavTab {
+    fn from(tab: NavTab) -> Self {
+        match tab {
+            NavTab::Outline => Self::Outline,
+            NavTab::Bookmarks => Self::Bookmarks,
+        }
+    }
+}
+
+impl From<A11yNavTab> for NavTab {
+    fn from(tab: A11yNavTab) -> Self {
+        match tab {
+            A11yNavTab::Outline => Self::Outline,
+            A11yNavTab::Bookmarks => Self::Bookmarks,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct WebSearchHit {
+    page: u32,
+    snippet: String,
+    page_matches: usize,
+}
+
+#[derive(Clone, Debug)]
+struct WebSearchJob {
+    query: String,
+    case_sensitive: bool,
+    regex: bool,
+    next_page: u32,
+    total_pages: u32,
+    jumped_initial: bool,
+}
+
+#[derive(Clone, Debug)]
+struct WebSearchState {
+    open: bool,
+    query: String,
+    last_executed_query: String,
+    case_sensitive: bool,
+    regex: bool,
+    focus_requested: bool,
+    show_snippets: bool,
+    request_id: u64,
+    total_matches: usize,
+    searched_pages: u32,
+    total_pages: u32,
+    completed: bool,
+    flat_hits: Vec<WebSearchHit>,
+    active_hit_idx: usize,
+    error: Option<String>,
+    active_job: Option<WebSearchJob>,
+}
+
+impl Default for WebSearchState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            last_executed_query: String::new(),
+            case_sensitive: false,
+            regex: false,
+            focus_requested: false,
+            show_snippets: true,
+            request_id: 0,
+            total_matches: 0,
+            searched_pages: 0,
+            total_pages: 0,
+            completed: false,
+            flat_hits: Vec::new(),
+            active_hit_idx: 0,
+            error: None,
+            active_job: None,
+        }
+    }
+}
+
+impl WebSearchState {
+    fn clear_results(&mut self) {
+        self.total_matches = 0;
+        self.searched_pages = 0;
+        self.total_pages = 0;
+        self.completed = false;
+        self.flat_hits.clear();
+        self.active_hit_idx = 0;
+        self.error = None;
+        self.active_job = None;
+    }
+
+    fn is_searching(&self) -> bool {
+        self.active_job.is_some()
+    }
+
+    fn active_hit(&self) -> Option<&WebSearchHit> {
+        self.flat_hits.get(self.active_hit_idx)
+    }
+}
+
 pub struct WebReaderApp {
     settings: Settings,
     garden: crate::pet::Garden,
@@ -344,6 +456,12 @@ pub struct WebReaderApp {
     backdrop: Option<Backdrop>,
     drawer_open: bool,
     drawer_tab: DrawerTab,
+    nav_drawer_open: bool,
+    nav_tab: NavTab,
+    outline_expanded: HashSet<String>,
+    search: WebSearchState,
+    /// Per-document bookmarks and page rotation (persisted in IndexedDB `doc_nav` store).
+    doc_nav: HashMap<String, DocumentNavState>,
     focus_flight: FocusFlightController,
     sound: crate::sound::Soundscape,
     /// Zoom relative to the fitted page width.
@@ -510,6 +628,7 @@ impl WebReaderApp {
             }
         }
         idb::load_all(&ink_storage, &cc.egui_ctx);
+        idb::load_all_nav(&ink_storage, &cc.egui_ctx);
 
         let home = cc
             .storage
@@ -539,6 +658,11 @@ impl WebReaderApp {
             } else {
                 DrawerTab::Backdrop
             },
+            nav_drawer_open: false,
+            nav_tab: NavTab::Outline,
+            outline_expanded: HashSet::new(),
+            search: WebSearchState::default(),
+            doc_nav: HashMap::new(),
             focus_flight,
             sound: Default::default(),
             zoom: dev.zoom.unwrap_or(1.0).clamp(MIN_ZOOM, MAX_ZOOM),
@@ -662,6 +786,7 @@ impl WebReaderApp {
                             .unwrap_or(vec2(595.0, 842.0))
                     })
                     .collect();
+                let outline = doc.outline().unwrap_or_default();
                 let resume = self
                     .settings
                     .last_pages
@@ -671,6 +796,8 @@ impl WebReaderApp {
                 let start = self.dev.page.unwrap_or(resume).clamp(1, count.max(1));
                 self.pages.clear();
                 self.page_texts.clear();
+                self.outline_expanded.clear();
+                self.search.clear_results();
                 self.current_page = start;
                 self.visible_pages = (start, start);
                 self.jump_to = Some(start);
@@ -678,7 +805,11 @@ impl WebReaderApp {
                 self.page_jump_buf.clear();
                 self.page_jump_focus_requested = false;
                 let missing = doc.missing_glyphs();
-                self.doc = Some(OpenDoc { doc, sizes });
+                self.doc = Some(OpenDoc {
+                    doc,
+                    sizes,
+                    outline,
+                });
                 self.invalidate_ink_index();
                 if missing > 0 {
                     self.toast(ctx, crate::i18n::missing_glyphs(missing));
@@ -730,6 +861,11 @@ impl WebReaderApp {
             self.settings.last_pages.insert(key, self.current_page);
         }
         self.pages.clear();
+        self.page_texts.clear();
+        self.outline_expanded.clear();
+        self.nav_drawer_open = false;
+        self.search.open = false;
+        self.search.clear_results();
         self.current_page = 1;
         self.jump_to = None;
         self.page_jump_editing = false;
@@ -802,6 +938,44 @@ impl WebReaderApp {
                         self.storage_error = Some(e);
                     }
                 },
+                InkStorageEvent::LoadedAllNav(Ok(entries)) => {
+                    let active_key = self.active_doc_key();
+                    let mut active_rotation_changed = false;
+                    for (doc_key, loaded) in entries {
+                        let entry = self.doc_nav.entry(doc_key.clone()).or_default();
+                        let mut seen_bm: HashSet<String> =
+                            entry.bookmarks.iter().map(|b| b.id.clone()).collect();
+                        for bm in loaded.bookmarks {
+                            if seen_bm.insert(bm.id.clone()) {
+                                entry.bookmarks.push(bm);
+                            }
+                        }
+                        entry.bookmarks.sort_by_key(|b| b.page);
+                        if entry.rotation == PageRotation::Deg0
+                            && loaded.rotation != PageRotation::Deg0
+                        {
+                            entry.rotation = loaded.rotation;
+                            if active_key.as_deref() == Some(doc_key.as_str()) {
+                                active_rotation_changed = true;
+                            }
+                        }
+                    }
+                    if active_rotation_changed {
+                        self.pages.clear();
+                    }
+                }
+                InkStorageEvent::LoadedAllNav(Err(e)) => {
+                    self.idb_unavailable = true;
+                    if self.storage_error.is_none() {
+                        self.storage_error = Some(e);
+                    }
+                }
+                InkStorageEvent::SavedNav { doc_key, result } => {
+                    if let Err(e) = result {
+                        log::warn!("failed to save doc nav for {doc_key}: {e}");
+                        self.storage_error = Some(e);
+                    }
+                }
                 InkStorageEvent::ImportedBackup(Ok(bundle)) => {
                     let (touched, added) = bundle.merge_into(&mut self.strokes);
                     if !touched.is_empty() {
@@ -879,6 +1053,7 @@ impl WebReaderApp {
 
     fn render_page_texture(&mut self, ctx: &egui::Context, page: u32, width_px: u32) {
         let Some(doc) = &self.doc else { return };
+        let rotation = self.current_rotation();
         let ink = self.paper_ink();
         let theme = ThemeRenderOptions {
             paper_ink: ink.clone(),
@@ -888,8 +1063,9 @@ impl WebReaderApp {
             gamma: 1.0,
             sharpen: 0.0,
         };
-        let req =
-            RenderPageRequest::at_width(page, width_px).with_max_dimension(MAX_TEXTURE_PX as u32);
+        let req = RenderPageRequest::at_width(page, width_px)
+            .with_max_dimension(MAX_TEXTURE_PX as u32)
+            .with_rotation(rotation);
         match doc.doc.render_page_themed(&req, &theme) {
             Ok(bmp) => {
                 let tex = upload(
@@ -904,6 +1080,7 @@ impl WebReaderApp {
                         tex,
                         width_px,
                         ink: ink.id,
+                        rotation,
                     }),
                 );
             }
@@ -1092,8 +1269,223 @@ impl WebReaderApp {
         self.zoom_changed_at = ctx.input(|i| i.time);
     }
 
+    // --------------------------------------------------- navigation & search
+
+    fn active_doc_key(&self) -> Option<String> {
+        self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+    }
+
+    fn current_rotation(&self) -> PageRotation {
+        self.active_doc_key()
+            .and_then(|k| self.doc_nav.get(&k))
+            .map_or(PageRotation::Deg0, |n| n.rotation)
+    }
+
+    fn is_page_bookmarked(&self, page: u32) -> bool {
+        self.active_doc_key()
+            .and_then(|k| self.doc_nav.get(&k))
+            .is_some_and(|n| n.bookmarks.iter().any(|b| b.page == page))
+    }
+
+    fn rotate_cw(&mut self, ctx: &egui::Context) {
+        let Some(doc_key) = self.active_doc_key() else {
+            return;
+        };
+        let next = {
+            let nav = self.doc_nav.entry(doc_key.clone()).or_default();
+            nav.rotation = nav.rotation.rotate_cw();
+            let next = nav.rotation;
+            idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
+            next
+        };
+        self.pages.clear();
+        let msg = crate::trf!(
+            "已顺时针旋转至 {}°",
+            "Rotated clockwise to {}°",
+            next.degrees()
+        );
+        self.toast(ctx, msg);
+    }
+
+    fn toggle_bookmark_current_page(&mut self, ctx: &egui::Context) {
+        let Some(doc_key) = self.active_doc_key() else {
+            return;
+        };
+        let page = self.current_page;
+        let added = {
+            let nav = self.doc_nav.entry(doc_key.clone()).or_default();
+            if let Some(pos) = nav.bookmarks.iter().position(|b| b.page == page) {
+                nav.bookmarks.remove(pos);
+                idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
+                false
+            } else {
+                nav.bookmarks.push(BookmarkEntry {
+                    id: new_annotation_id(),
+                    doc_key: doc_key.clone(),
+                    page,
+                    title: crate::trf!("第 {} 页", "Page {}", page),
+                    created_at: now_iso8601(),
+                });
+                nav.bookmarks.sort_by_key(|b| b.page);
+                idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
+                true
+            }
+        };
+        let msg = if added {
+            crate::trf!("已收藏第 {} 页书签", "Bookmarked page {}", page)
+        } else {
+            crate::trf!("已移除第 {} 页书签", "Removed bookmark on page {}", page)
+        };
+        self.toast(ctx, msg);
+    }
+
+    fn remove_bookmark(&mut self, ctx: &egui::Context, bookmark_id: &str) {
+        let Some(doc_key) = self.active_doc_key() else {
+            return;
+        };
+        if let Some(nav) = self.doc_nav.get_mut(&doc_key) {
+            let before = nav.bookmarks.len();
+            nav.bookmarks.retain(|b| b.id != bookmark_id);
+            if nav.bookmarks.len() != before {
+                idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
+            }
+        }
+    }
+
+    fn start_search(&mut self, ctx: &egui::Context) {
+        let Some(total_pages) = self.doc.as_ref().map(|d| d.doc.page_count()) else {
+            return;
+        };
+        let query = self.search.query.trim().to_string();
+        if query.is_empty() {
+            self.search.clear_results();
+            return;
+        }
+        self.search.request_id = self.search.request_id.wrapping_add(1).max(1);
+        self.search.last_executed_query = query.clone();
+        self.search.clear_results();
+        self.search.total_pages = total_pages;
+        if total_pages == 0 {
+            self.search.completed = true;
+            return;
+        }
+        self.search.active_job = Some(WebSearchJob {
+            query,
+            case_sensitive: self.search.case_sensitive,
+            regex: self.search.regex,
+            next_page: 1,
+            total_pages,
+            jumped_initial: false,
+        });
+        ctx.request_repaint();
+    }
+
+    fn step_search(&mut self, ctx: &egui::Context) {
+        let Some(mut job) = self.search.active_job.take() else {
+            return;
+        };
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        let remaining = SEARCH_MAX_MATCHES.saturating_sub(self.search.total_matches);
+        if remaining == 0 || job.next_page > job.total_pages {
+            self.search.completed = true;
+            return;
+        }
+
+        let chunk_end = (job.next_page + SEARCH_PAGES_PER_FRAME - 1).min(job.total_pages);
+        let opts = SearchOptions {
+            query: job.query.clone(),
+            case_sensitive: job.case_sensitive,
+            regex: job.regex,
+            start_page: Some(job.next_page),
+            end_page: Some(chunk_end),
+            max_matches: remaining,
+            include_rects: false,
+        };
+
+        match search_document(&doc.doc, &opts) {
+            Ok(res) => {
+                self.search.total_matches += res.total_matches;
+                self.search.searched_pages = chunk_end;
+                for m in res.matches {
+                    if m.snippets.is_empty() {
+                        self.search.flat_hits.push(WebSearchHit {
+                            page: m.page,
+                            snippet: crate::trf!("第 {} 页（{} 处匹配）", "Page {} ({} matches)", m.page, m.count),
+                            page_matches: m.count,
+                        });
+                    } else {
+                        for snippet in m.snippets {
+                            self.search.flat_hits.push(WebSearchHit {
+                                page: m.page,
+                                snippet,
+                                page_matches: m.count,
+                            });
+                        }
+                    }
+                }
+                if !job.jumped_initial && !self.search.flat_hits.is_empty() {
+                    job.jumped_initial = true;
+                    self.search.active_hit_idx = 0;
+                    self.jump_to = Some(self.search.flat_hits[0].page);
+                }
+                job.next_page = chunk_end + 1;
+                if job.next_page > job.total_pages
+                    || self.search.total_matches >= SEARCH_MAX_MATCHES
+                {
+                    self.search.completed = true;
+                } else {
+                    self.search.active_job = Some(job);
+                    ctx.request_repaint();
+                }
+            }
+            Err(e) => {
+                self.search.error = Some(e.to_string());
+                self.search.completed = true;
+            }
+        }
+    }
+
+    fn jump_to_search_hit(&mut self, idx: usize) {
+        if let Some(hit) = self.search.flat_hits.get(idx) {
+            self.search.active_hit_idx = idx;
+            self.jump_to = Some(hit.page);
+        }
+    }
+
+    fn next_search_hit(&mut self) {
+        if self.search.flat_hits.is_empty() {
+            return;
+        }
+        let next = (self.search.active_hit_idx + 1) % self.search.flat_hits.len();
+        self.jump_to_search_hit(next);
+    }
+
+    fn prev_search_hit(&mut self) {
+        if self.search.flat_hits.is_empty() {
+            return;
+        }
+        let len = self.search.flat_hits.len();
+        let prev = (self.search.active_hit_idx + len - 1) % len;
+        self.jump_to_search_hit(prev);
+    }
+
     fn show_pages(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) {
-        let Some(sizes) = self.doc.as_ref().map(|d| d.sizes.clone()) else {
+        let rotation = self.current_rotation();
+        let Some(sizes) = self.doc.as_ref().map(|d| {
+            d.sizes
+                .iter()
+                .map(|s| {
+                    let rot = PageSizePt {
+                        width: s.x,
+                        height: s.y,
+                    }
+                    .rotated(rotation);
+                    vec2(rot.width, rot.height)
+                })
+                .collect::<Vec<_>>()
+        }) else {
             return;
         };
         let view = ui.available_rect_before_wrap();
@@ -1240,6 +1632,7 @@ impl WebReaderApp {
                             Color32::WHITE,
                         );
                         let stale = t.ink != ink_id
+                            || t.rotation != rotation
                             || (settled
                                 && (t.width_px as f32 - want_px as f32).abs()
                                     > want_px as f32 * 0.12);
@@ -1281,7 +1674,7 @@ impl WebReaderApp {
                         strokes,
                         ink_index,
                         page,
-                        PageRotation::Deg0,
+                        rotation,
                         rect,
                     );
                     if drawing {
@@ -1292,7 +1685,7 @@ impl WebReaderApp {
                             ink_state,
                             page,
                             rect,
-                            PageRotation::Deg0,
+                            rotation,
                             strokes,
                             ink_index,
                             erase,
@@ -1420,6 +1813,38 @@ impl WebReaderApp {
                 }
                 A11yAction::OpenFlightBoarding => {
                     self.focus_flight.open_boarding();
+                }
+                A11yAction::ToggleNavDrawer => {
+                    if self.doc.is_some() {
+                        self.nav_drawer_open = !self.nav_drawer_open;
+                    }
+                }
+                A11yAction::CloseNavDrawer => {
+                    self.nav_drawer_open = false;
+                }
+                A11yAction::SelectNavTab(tab) => {
+                    if self.doc.is_some() {
+                        self.nav_tab = tab.into();
+                        self.nav_drawer_open = true;
+                    }
+                }
+                A11yAction::ToggleSearch => {
+                    if self.doc.is_some() {
+                        self.search.open = !self.search.open;
+                        if self.search.open {
+                            self.search.focus_requested = true;
+                        }
+                    }
+                }
+                A11yAction::ToggleBookmark => {
+                    if self.doc.is_some() {
+                        self.toggle_bookmark_current_page(ctx);
+                    }
+                }
+                A11yAction::RotateCw => {
+                    if self.doc.is_some() {
+                        self.rotate_cw(ctx);
+                    }
                 }
                 A11yAction::ToggleDrawer => {
                     self.drawer_open = !self.drawer_open;
@@ -1573,6 +1998,11 @@ impl WebReaderApp {
             current_page: self.current_page,
             zoom_percent: (self.zoom * 100.0).round() as u32,
             ink_active: self.ink.active(),
+            nav_drawer_open: self.nav_drawer_open,
+            nav_tab: self.nav_tab.into(),
+            search_open: self.search.open,
+            current_page_bookmarked: self.is_page_bookmarked(self.current_page),
+            rotation_degrees: self.current_rotation().degrees(),
             drawer_open: self.drawer_open,
             drawer_tab: self.drawer_tab.into(),
             background_id: self.settings.background.clone(),
@@ -1661,8 +2091,23 @@ impl WebReaderApp {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if glass_ui::chip(
+                let compact = ui.ctx().content_rect().width() < 460.0;
+                let btn_size = if compact { 26.0 } else { 30.0 };
+                ui.spacing_mut().item_spacing.x = if compact { 6.0 } else { 10.0 };
+                if compact {
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::Appearance,
+                        tr("阅读外观", "Reading appearance"),
+                        self.drawer_open,
+                        palette,
+                        30.0,
+                    )
+                    .clicked()
+                    {
+                        self.drawer_open = !self.drawer_open;
+                    }
+                } else if glass_ui::chip(
                     ui,
                     Some(IconKind::Appearance),
                     tr("外观", "Look"),
@@ -1676,6 +2121,9 @@ impl WebReaderApp {
                 }
                 glass_ui::capsule(ui, palette, true, |ui| {
                     ui.set_height(34.0);
+                    if compact {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                    }
                     if glass_ui::icon_button(
                         ui,
                         IconKind::Airplane,
@@ -1689,7 +2137,7 @@ impl WebReaderApp {
                         },
                         self.focus_flight.open || self.focus_flight.is_flying(),
                         palette,
-                        30.0,
+                        btn_size,
                     )
                     .clicked()
                     {
@@ -1701,25 +2149,73 @@ impl WebReaderApp {
                         tr("打开文件", "Open file"),
                         false,
                         palette,
-                        30.0,
+                        btn_size,
                     )
                     .clicked()
                     {
                         self.start_loading(tr("正在打开…", "Opening…"));
                         platform::pick_file(&self.inbox, ui.ctx());
                     }
-                    if self.doc.is_some()
-                        && glass_ui::icon_button(
+                    if self.doc.is_some() {
+                        if glass_ui::icon_button(
                             ui,
                             IconKind::Close,
                             tr("关闭文档", "Close document"),
                             false,
                             palette,
-                            30.0,
+                            btn_size,
                         )
                         .clicked()
-                    {
-                        self.close_document();
+                        {
+                            self.close_document();
+                        }
+                        let is_bm = self.is_page_bookmarked(self.current_page);
+                        if glass_ui::icon_button(
+                            ui,
+                            if is_bm {
+                                IconKind::BookmarkFilled
+                            } else {
+                                IconKind::Bookmark
+                            },
+                            tr(
+                                "收藏/取消当前页书签 (⌘D / Ctrl+D)",
+                                "Toggle bookmark on this page (⌘D / Ctrl+D)",
+                            ),
+                            is_bm,
+                            palette,
+                            btn_size,
+                        )
+                        .clicked()
+                        {
+                            self.toggle_bookmark_current_page(ui.ctx());
+                        }
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::Search,
+                            tr("全文搜索 (⌘F / Ctrl+F)", "Search full text (⌘F / Ctrl+F)"),
+                            self.search.open,
+                            palette,
+                            btn_size,
+                        )
+                        .clicked()
+                        {
+                            self.search.open = !self.search.open;
+                            if self.search.open {
+                                self.search.focus_requested = true;
+                            }
+                        }
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::Sidebar,
+                            tr("目录与书签导航", "Outline & bookmarks navigator"),
+                            self.nav_drawer_open,
+                            palette,
+                            btn_size,
+                        )
+                        .clicked()
+                        {
+                            self.nav_drawer_open = !self.nav_drawer_open;
+                        }
                     }
                 });
             });
@@ -1731,9 +2227,10 @@ impl WebReaderApp {
     fn show_bottom_pill(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> Option<Rect> {
         let Some(doc) = &self.doc else { return None };
         let total = doc.doc.page_count();
+        let rotation = self.current_rotation();
         let screen = ctx.content_rect();
-        let small = screen.width() < 385.0;
-        let button_size = if small { 27.0 } else { 34.0 };
+        let small = screen.width() < 420.0;
+        let button_size = if small { 25.0 } else { 34.0 };
         let inner = egui::Area::new(egui::Id::unique("yejian-web-bottom"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -18.0))
@@ -1835,6 +2332,22 @@ impl WebReaderApp {
                             let dark = self.paper_is_dark();
                             self.ink.toggle(dark);
                         }
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::RotateCw,
+                            &crate::trf!(
+                                "顺时针旋转 90° (Shift+R · 当前 {}°)",
+                                "Rotate 90° clockwise (Shift+R · now {}°)",
+                                rotation.degrees()
+                            ),
+                            rotation != PageRotation::Deg0,
+                            palette,
+                            button_size,
+                        )
+                        .clicked()
+                        {
+                            self.rotate_cw(ctx);
+                        }
                         glass_ui::vdivider(ui, palette, 18.0);
                         let centre = ui.ctx().content_rect().size() * 0.5;
                         if b(ui, IconKind::Minus, tr("缩小", "Zoom out")) {
@@ -1890,6 +2403,700 @@ impl WebReaderApp {
                 if self.loading { ui.spinner(); }
             });
         });
+    }
+
+    // --------------------------------------------------------- nav drawer
+
+    fn show_nav_drawer(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
+        if !self.nav_drawer_open {
+            return;
+        }
+        let Some((total_pages, outline, doc_key)) = self
+            .doc
+            .as_ref()
+            .map(|d| (d.doc.page_count(), d.outline.clone(), d.doc.doc_key().to_string()))
+        else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 24.0).clamp(200.0, 320.0);
+        let max_h = drawer_scroll_max_height(screen.height());
+        let mut jump_page: Option<u32> = None;
+        let mut toggle_bm = false;
+        let mut remove_bm_id: Option<String> = None;
+        let mut close_nav = false;
+        let bookmarks: Vec<BookmarkEntry> = self
+            .doc_nav
+            .get(&doc_key)
+            .map(|n| n.bookmarks.clone())
+            .unwrap_or_default();
+        let current_bookmarked = bookmarks.iter().any(|b| b.page == self.current_page);
+
+        egui::Area::new(egui::Id::unique("yejian-web-nav-drawer"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::LEFT_TOP, vec2(12.0, TOP_BAR_H + 4.0))
+            .constrain_to(screen)
+            .show(ctx, |ui| {
+                glass_ui::card(
+                    ui,
+                    palette.glass(Surface::Panel).radius(22.0),
+                    Margin::same(14),
+                    |ui| {
+                        ui.set_width((width - 28.0).max(160.0));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr("阅读导航", "Navigator"))
+                                    .font(kai(18.0))
+                                    .color(palette.text_primary),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if glass_ui::close_button(ui, tr("关闭导航", "Close navigator"), palette)
+                                        .clicked()
+                                    {
+                                        close_nav = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} / {}",
+                                            self.current_page,
+                                            total_pages.max(1)
+                                        ))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(palette.text_secondary),
+                                    );
+                                },
+                            );
+                        });
+                        let (rule, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 2.0),
+                            Sense::hover(),
+                        );
+                        let filled =
+                            self.current_page as f32 / total_pages.max(1) as f32;
+                        ui.painter().rect_filled(rule, 1, palette.divider);
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                rule.min,
+                                vec2((rule.width() * filled).max(2.0), 2.0),
+                            ),
+                            1,
+                            palette.accent,
+                        );
+                        ui.add_space(8.0);
+
+                        let tabs = [
+                            (NavTab::Outline, IconKind::Outline, tr("目录", "Outline")),
+                            (NavTab::Bookmarks, IconKind::Bookmark, tr("书签", "Bookmarks")),
+                        ];
+                        let cur = tabs
+                            .iter()
+                            .position(|(t, _, _)| *t == self.nav_tab)
+                            .unwrap_or(0);
+                        let segs: Vec<Seg<'_>> = tabs
+                            .iter()
+                            .map(|(_, icon, label)| Seg::icon(*icon, label))
+                            .collect();
+                        if let Some(i) = glass_ui::segmented(
+                            ui,
+                            "web-nav-tabs",
+                            &segs,
+                            cur,
+                            palette,
+                            32.0,
+                            true,
+                        ) {
+                            self.nav_tab = tabs[i].0;
+                        }
+                        ui.add_space(8.0);
+
+                        match self.nav_tab {
+                            NavTab::Outline => {
+                                if outline.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.vertical_centered(|ui| {
+                                        let (r, _) = ui
+                                            .allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                                        ui.painter().circle_filled(
+                                            r.center(),
+                                            20.0,
+                                            palette.accent.gamma_multiply(0.12),
+                                        );
+                                        paint_icon(
+                                            ui.painter(),
+                                            r.shrink(10.0),
+                                            IconKind::Outline,
+                                            palette.accent,
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(tr(
+                                                "此文档没有内嵌目录",
+                                                "No embedded outline",
+                                            ))
+                                            .strong()
+                                            .size(13.5)
+                                            .color(palette.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new(tr(
+                                                "按 ⌘D / Ctrl+D 收藏当前页，在书签中快速返回。",
+                                                "Press ⌘D / Ctrl+D to bookmark pages for quick return.",
+                                            ))
+                                            .size(11.5)
+                                            .color(palette.text_secondary),
+                                        );
+                                        ui.add_space(8.0);
+                                        if glass_ui::chip(
+                                            ui,
+                                            Some(IconKind::Bookmark),
+                                            tr("查看书签", "View bookmarks"),
+                                            true,
+                                            palette,
+                                            28.0,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.nav_tab = NavTab::Bookmarks;
+                                        }
+                                    });
+                                    ui.add_space(10.0);
+                                } else {
+                                    let reading_page =
+                                        outline_reading_page(&outline, self.current_page);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("web-outline-scroll", &doc_key))
+                                        .max_height(max_h)
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            for (idx, node) in outline.iter().enumerate() {
+                                                let path = format!("{idx}");
+                                                render_web_outline_node(
+                                                    ui,
+                                                    reading_page,
+                                                    node,
+                                                    &path,
+                                                    0,
+                                                    &mut self.outline_expanded,
+                                                    palette,
+                                                    &mut jump_page,
+                                                );
+                                            }
+                                        });
+                                }
+                            }
+                            NavTab::Bookmarks => {
+                                ui.horizontal(|ui| {
+                                    let icon = if current_bookmarked {
+                                        IconKind::BookmarkFilled
+                                    } else {
+                                        IconKind::Bookmark
+                                    };
+                                    let label = if current_bookmarked {
+                                        tr("已收藏本页", "Bookmarked")
+                                    } else {
+                                        tr("收藏当前页", "Bookmark page")
+                                    };
+                                    if glass_ui::chip(
+                                        ui,
+                                        Some(icon),
+                                        label,
+                                        current_bookmarked,
+                                        palette,
+                                        28.0,
+                                    )
+                                    .on_hover_text(tr(
+                                        "收藏或取消当前页书签 (⌘D / Ctrl+D)",
+                                        "Toggle bookmark on current page (⌘D / Ctrl+D)",
+                                    ))
+                                    .clicked()
+                                    {
+                                        toggle_bm = true;
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(crate::trf!(
+                                                    "{} 条",
+                                                    "{} saved",
+                                                    bookmarks.len()
+                                                ))
+                                                .size(11.5)
+                                                .color(palette.text_muted),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(6.0);
+                                if bookmarks.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.vertical_centered(|ui| {
+                                        let (r, _) = ui
+                                            .allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                                        paint_icon(
+                                            ui.painter(),
+                                            r.shrink(6.0),
+                                            IconKind::Bookmark,
+                                            palette.accent,
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(tr("还没有书签", "No bookmarks yet"))
+                                                .size(13.5)
+                                                .strong()
+                                                .color(palette.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new(tr(
+                                                "点击上方按钮或按 ⌘D / Ctrl+D 收藏页面。",
+                                                "Tap above or press ⌘D / Ctrl+D to save a page.",
+                                            ))
+                                            .size(11.5)
+                                            .color(palette.text_secondary),
+                                        );
+                                    });
+                                    ui.add_space(10.0);
+                                } else {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("web-bookmarks-scroll", &doc_key))
+                                        .max_height((max_h - 36.0).max(80.0))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            for bm in &bookmarks {
+                                                let active = bm.page == self.current_page;
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    let row_w =
+                                                        (ui.available_width() - 32.0).max(80.0);
+                                                    let (rect, resp) = ui.allocate_exact_size(
+                                                        vec2(row_w, 32.0),
+                                                        Sense::click(),
+                                                    );
+                                                    if active {
+                                                        ui.painter().rect_filled(
+                                                            rect,
+                                                            8,
+                                                            palette.accent.gamma_multiply(0.12),
+                                                        );
+                                                    } else if resp.hovered() || resp.has_focus() {
+                                                        ui.painter().rect_filled(
+                                                            rect,
+                                                            8,
+                                                            palette.card_hover,
+                                                        );
+                                                    }
+                                                    let title = if bm.title.trim().is_empty()
+                                                        || bm.title == format!("第 {} 页", bm.page)
+                                                        || bm.title == format!("Page {}", bm.page)
+                                                    {
+                                                        crate::trf!("第 {} 页", "Page {}", bm.page)
+                                                    } else {
+                                                        format!("P.{} · {}", bm.page, bm.title)
+                                                    };
+                                                    ui.painter().text(
+                                                        pos2(rect.left() + 10.0, rect.center().y),
+                                                        Align2::LEFT_CENTER,
+                                                        &title,
+                                                        egui::FontId::proportional(12.5),
+                                                        if active {
+                                                            palette.accent
+                                                        } else {
+                                                            palette.text_primary
+                                                        },
+                                                    );
+                                                    if resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    if resp.on_hover_text(&title).clicked() {
+                                                        jump_page = Some(bm.page);
+                                                    }
+                                                    if glass_ui::icon_button(
+                                                        ui,
+                                                        IconKind::Trash,
+                                                        tr("删除书签", "Delete bookmark"),
+                                                        false,
+                                                        palette,
+                                                        26.0,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        remove_bm_id = Some(bm.id.clone());
+                                                    }
+                                                });
+                                            }
+                                        });
+                                }
+                            }
+                        }
+                    },
+                );
+            });
+
+        if close_nav {
+            self.nav_drawer_open = false;
+        }
+        if let Some(p) = jump_page {
+            self.current_page = p.clamp(1, total_pages.max(1));
+            self.jump_to = Some(self.current_page);
+        }
+        if toggle_bm {
+            self.toggle_bookmark_current_page(ctx);
+        }
+        if let Some(id) = remove_bm_id {
+            self.remove_bookmark(ctx, &id);
+        }
+    }
+
+    // ------------------------------------------------------- search overlay
+
+    fn show_search_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        drawer_rect: Option<Rect>,
+        palette: &YejianPalette,
+    ) {
+        if !self.search.open || self.doc.is_none() {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let right_inset = drawer_rect.map_or(0.0, |r| (screen.right() - r.left()).max(0.0) + 8.0);
+        let available = screen.width() - right_inset - 24.0;
+        let width = available.clamp(240.0, 420.0).min((screen.width() - 16.0).max(200.0));
+        let pos = pos2(
+            (screen.right() - right_inset - width - 12.0).max(screen.left() + 8.0),
+            screen.top() + TOP_BAR_H + 6.0,
+        );
+
+        let mut run_search = false;
+        let mut next_hit = false;
+        let mut prev_hit = false;
+        let mut jump_idx: Option<usize> = None;
+        let mut close_search = false;
+
+        egui::Area::new(egui::Id::unique("yejian-web-search"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .constrain_to(screen)
+            .show(ctx, |ui| {
+                floating_glass(ui, palette, 18.0, Margin::symmetric(12, 10), |ui| {
+                    ui.set_width((width - 24.0).max(160.0));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let find = glass_ui::icon_button(
+                            ui,
+                            IconKind::Search,
+                            tr("查找 (Enter)", "Find (Enter)"),
+                            false,
+                            palette,
+                            28.0,
+                        );
+                        let input = ui.add(
+                            egui::TextEdit::singleline(&mut self.search.query)
+                                .desired_width((ui.available_width() - 116.0).max(56.0))
+                                .margin(Margin::symmetric(9, 6))
+                                .hint_text(tr("搜索全文", "Search document")),
+                        );
+                        let enter = (input.lost_focus() || input.has_focus())
+                            && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                        if self.search.focus_requested || enter || find.clicked() {
+                            input.request_focus();
+                            self.search.focus_requested = false;
+                        }
+                        let case = glass_ui::chip(
+                            ui,
+                            None,
+                            "Aa",
+                            self.search.case_sensitive,
+                            palette,
+                            26.0,
+                        )
+                        .on_hover_text(tr("区分大小写", "Match case"))
+                        .clicked();
+                        let regex =
+                            glass_ui::chip(ui, None, ".*", self.search.regex, palette, 26.0)
+                                .on_hover_text(tr("正则表达式", "Regular expression"))
+                                .clicked();
+                        self.search.case_sensitive ^= case;
+                        self.search.regex ^= regex;
+                        if glass_ui::close_button(
+                            ui,
+                            tr("关闭搜索 (Esc)", "Close search (Esc)"),
+                            palette,
+                        )
+                        .clicked()
+                        {
+                            close_search = true;
+                        }
+
+                        if input.changed() || case || regex {
+                            self.search.clear_results();
+                        }
+                        if !self.search.query.trim().is_empty()
+                            && (enter || find.clicked() || case || regex)
+                        {
+                            if !self.search.flat_hits.is_empty()
+                                && self.search.query.trim() == self.search.last_executed_query
+                                && !case
+                                && !regex
+                            {
+                                if enter && ctx.input(|i| i.modifiers.shift) {
+                                    prev_hit = true;
+                                } else {
+                                    next_hit = true;
+                                }
+                            } else {
+                                run_search = true;
+                            }
+                        }
+                    });
+
+                    if self.search.is_searching() {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0).color(palette.accent));
+                            ui.label(
+                                RichText::new(crate::trf!(
+                                    "正在查找… {} / {} 页",
+                                    "Searching… {} / {} pages",
+                                    self.search.searched_pages,
+                                    self.search.total_pages
+                                ))
+                                .size(12.0)
+                                .color(palette.text_secondary),
+                            );
+                        });
+                    } else if let Some(err) = &self.search.error {
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(err).size(12.0).color(palette.danger))
+                                .truncate(),
+                        )
+                        .on_hover_text(err);
+                    }
+
+                    if !self.search.flat_hits.is_empty() {
+                        ui.add_space(4.0);
+                        let idx = self.search.active_hit_idx;
+                        let hit_count = self.search.flat_hits.len();
+                        let total_matches = self.search.total_matches;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.label(
+                                RichText::new(format!("{} / {hit_count}", idx + 1))
+                                    .monospace()
+                                    .size(12.5)
+                                    .color(palette.accent),
+                            );
+                            if total_matches > hit_count {
+                                ui.label(
+                                    RichText::new(crate::trf!(
+                                        "共 {} 处",
+                                        "{} hits",
+                                        total_matches
+                                    ))
+                                    .size(11.5)
+                                    .color(palette.text_muted),
+                                );
+                            }
+                            if ui.available_width() > 175.0
+                                && let Some(hit) = self.search.active_hit()
+                            {
+                                ui.label(
+                                    RichText::new(crate::trf!("第 {} 页", "Page {}", hit.page))
+                                        .size(12.0)
+                                        .color(palette.text_secondary),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if glass_ui::icon_button(
+                                        ui,
+                                        IconKind::ChevronDown,
+                                        tr("展开或收起匹配列表", "Show or hide matches"),
+                                        self.search.show_snippets,
+                                        palette,
+                                        26.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.search.show_snippets = !self.search.show_snippets;
+                                    }
+                                    glass_ui::vdivider(ui, palette, 16.0);
+                                    if glass_ui::icon_button(
+                                        ui,
+                                        IconKind::ChevronRight,
+                                        tr("下一处 (Enter)", "Next match (Enter)"),
+                                        false,
+                                        palette,
+                                        26.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        next_hit = true;
+                                    }
+                                    if glass_ui::icon_button(
+                                        ui,
+                                        IconKind::ChevronLeft,
+                                        tr("上一处 (Shift+Enter)", "Previous match (Shift+Enter)"),
+                                        false,
+                                        palette,
+                                        26.0,
+                                    )
+                                    .clicked()
+                                    {
+                                        prev_hit = true;
+                                    }
+                                },
+                            );
+                        });
+
+                        if self.search.show_snippets {
+                            glass_ui::hdivider(ui, palette);
+                            let list_h = (screen.bottom() - ui.next_widget_position().y - 76.0)
+                                .clamp(56.0, 236.0);
+                            let query_trim = self.search.query.trim().to_string();
+                            let is_regex = self.search.regex;
+                            let case_sensitive = self.search.case_sensitive;
+                            egui::ScrollArea::vertical()
+                                .id_salt(("web-search-snippets", self.search.request_id))
+                                .max_height(list_h)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    for (i, hit) in self.search.flat_hits.iter().enumerate() {
+                                        let active = i == idx;
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            vec2((ui.available_width() - 4.0).max(120.0), 34.0),
+                                            Sense::click(),
+                                        );
+                                        if !ui.is_rect_visible(r) {
+                                            continue;
+                                        }
+                                        if active || resp.hovered() || resp.has_focus() {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                8,
+                                                if active {
+                                                    palette.accent.gamma_multiply(0.13)
+                                                } else {
+                                                    palette.card_hover
+                                                },
+                                            );
+                                        }
+                                        let page_badge = if hit.page_matches > 1 {
+                                            format!("P.{} ({})", hit.page, hit.page_matches)
+                                        } else {
+                                            format!("P.{}", hit.page)
+                                        };
+                                        let page_rect = ui.painter().text(
+                                            pos2(r.left() + 8.0, r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            page_badge,
+                                            egui::FontId::monospace(11.0),
+                                            if active {
+                                                palette.accent
+                                            } else {
+                                                palette.text_secondary
+                                            },
+                                        );
+                                        let clip = Rect::from_min_max(
+                                            pos2(
+                                                (r.left() + 50.0).max(page_rect.right() + 8.0),
+                                                r.top(),
+                                            ),
+                                            pos2(r.right() - 8.0, r.bottom()),
+                                        );
+                                        let painter = ui.painter().with_clip_rect(clip);
+                                        let mut job = egui::text::LayoutJob::default();
+                                        let style = egui::TextFormat {
+                                            font_id: egui::FontId::proportional(12.0),
+                                            color: palette.text_primary,
+                                            ..Default::default()
+                                        };
+                                        let snippet = &hit.snippet;
+                                        let span = (!is_regex)
+                                            .then(|| {
+                                                literal_span(snippet, &query_trim, case_sensitive)
+                                            })
+                                            .flatten();
+                                        let start = span.as_ref().map_or(0, |s| s.start);
+                                        let end = span.as_ref().map_or(0, |s| s.end);
+                                        let prefix = &snippet[..start];
+                                        let prefix_w = painter
+                                            .layout_no_wrap(
+                                                prefix.to_owned(),
+                                                style.font_id.clone(),
+                                                style.color,
+                                            )
+                                            .size()
+                                            .x;
+                                        job.append(prefix, 0.0, style.clone());
+                                        if end > start {
+                                            job.append(
+                                                &snippet[start..end],
+                                                0.0,
+                                                egui::TextFormat {
+                                                    background: palette.search_fill,
+                                                    ..style.clone()
+                                                },
+                                            );
+                                        }
+                                        job.append(&snippet[end..], 0.0, style);
+                                        let galley = painter.layout_job(job);
+                                        let offset = (prefix_w - clip.width() * 0.3)
+                                            .clamp(0.0, (galley.size().x - clip.width()).max(0.0));
+                                        painter.galley(
+                                            pos2(
+                                                clip.left() - offset,
+                                                clip.center().y - galley.size().y * 0.5,
+                                            ),
+                                            galley,
+                                            palette.text_primary,
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if resp.on_hover_text(snippet).clicked() {
+                                            jump_idx = Some(i);
+                                        }
+                                    }
+                                });
+                        }
+                    } else if self.search.completed && self.search.error.is_none() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr(
+                                "未找到匹配项，试试更短的关键词。",
+                                "No matches. Try a shorter phrase.",
+                            ))
+                            .size(12.0)
+                            .color(palette.text_secondary),
+                        );
+                    }
+                });
+            });
+
+        if close_search {
+            self.search.open = false;
+            self.search.active_job = None;
+        } else if run_search {
+            self.start_search(ctx);
+        } else if let Some(i) = jump_idx {
+            self.jump_to_search_hit(i);
+        } else if next_hit {
+            self.next_search_hit();
+        } else if prev_hit {
+            self.prev_search_hit();
+        }
     }
 
     // ------------------------------------------------------------- drawer
@@ -2577,6 +3784,7 @@ impl eframe::App for WebReaderApp {
         let pet_changed = self.handle_a11y_actions(&ctx);
         self.handle_incoming(&ctx);
         self.flush_due_ink(&ctx, ctx.input(|i| i.time));
+        self.step_search(&ctx);
         let previous_page = self.current_page;
         let palette = self.palette();
         apply_palette_to_context(&ctx, &palette);
@@ -2671,6 +3879,8 @@ impl eframe::App for WebReaderApp {
                 });
             }
         }
+        self.show_nav_drawer(&ctx, &palette);
+        self.show_search_overlay(&ctx, drawer_rect, &palette);
         self.show_password_modal(&ctx, &palette);
         self.show_storage_error_banner(&ctx, drawer_rect, &palette);
         let hud_chrome = ActiveHudChrome {
@@ -2709,7 +3919,8 @@ impl eframe::App for WebReaderApp {
         }
 
         // Keyboard: arrows and Page Up/Down step pages; P (or Alt+Shift+P) toggles handwriting;
-        // G (or Alt+Shift+G) toggles Focus Flight; Ctrl/Cmd+O opens a PDF; Ctrl/Cmd +/-/0 zooms;
+        // G (or Alt+Shift+G) toggles Focus Flight; Ctrl/Cmd+O opens a PDF; Ctrl/Cmd+F searches;
+        // Ctrl/Cmd+D toggles bookmark; Shift+R rotates 90° CW; Ctrl/Cmd +/-/0 zooms;
         // Escape closes overlays in priority order.
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
         let allow_single_key = self.settings.single_key_shortcuts;
@@ -2722,6 +3933,9 @@ impl eframe::App for WebReaderApp {
             k_undo,
             k_redo,
             k_open,
+            k_find,
+            k_bookmark,
+            k_rotate,
             k_zoom_in,
             k_zoom_out,
             k_zoom_reset,
@@ -2755,6 +3969,13 @@ impl eframe::App for WebReaderApp {
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 redo,
                 cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::O),
+                cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::F),
+                cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::D),
+                allow_single_key
+                    && !cmd
+                    && no_alt
+                    && i.modifiers.shift
+                    && i.key_pressed(egui::Key::R),
                 zoom_in,
                 zoom_out,
                 zoom_reset,
@@ -2764,58 +3985,56 @@ impl eframe::App for WebReaderApp {
         if garden_input {
             // The garden handles Escape and owns keyboard input while editing a name.
         } else if k_esc {
-            if self.password_modal.is_some() {
-                self.password_modal = None;
-            } else if self.ink.confirm_clear_page.is_some() {
-                self.ink.confirm_clear_page = None;
-            } else if self.page_jump_editing {
-                self.page_jump_editing = false;
-            } else if self.focus_flight.open {
-                self.focus_flight.open = false;
-            } else if self.drawer_open {
-                self.drawer_open = false;
-            } else if self.doc.is_some() && self.ink.active() {
-                self.ink.mode = InkMode::Off;
-                self.ink.live = None;
-            }
-        } else if !typing && !self.focus_flight.open && self.password_modal.is_none() {
-            if k_open {
-                self.start_loading(tr("正在打开…", "Opening…"));
-                platform::pick_file(&self.inbox, &ctx);
-            }
-            if k_g {
-                self.focus_flight.open = true;
-            }
-            if self.doc.is_some() {
-                if k_p {
-                    let dark = self.paper_is_dark();
-                    self.ink.toggle(dark);
+            self.handle_escape_key();
+        } else if !self.focus_flight.open && self.password_modal.is_none() {
+            if k_find && self.doc.is_some() {
+                self.search.open = true;
+                self.search.focus_requested = true;
+            } else if k_bookmark && self.doc.is_some() {
+                self.toggle_bookmark_current_page(&ctx);
+            } else if !typing {
+                if k_open {
+                    self.start_loading(tr("正在打开…", "Opening…"));
+                    platform::pick_file(&self.inbox, &ctx);
                 }
-                if k_redo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
-                {
-                    self.apply_ink(&ctx, &key, vec![InkEvent::Redo]);
-                } else if k_undo
-                    && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
-                {
-                    self.apply_ink(&ctx, &key, vec![InkEvent::Undo]);
+                if k_g {
+                    self.focus_flight.open = true;
                 }
-                let centre = screen.size() * 0.5;
-                if k_zoom_in {
-                    self.zoom_by(&ctx, 1.2, centre);
+                if self.doc.is_some() {
+                    if k_p {
+                        let dark = self.paper_is_dark();
+                        self.ink.toggle(dark);
+                    }
+                    if k_rotate {
+                        self.rotate_cw(&ctx);
+                    }
+                    if k_redo
+                        && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+                    {
+                        self.apply_ink(&ctx, &key, vec![InkEvent::Redo]);
+                    } else if k_undo
+                        && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
+                    {
+                        self.apply_ink(&ctx, &key, vec![InkEvent::Undo]);
+                    }
+                    let centre = screen.size() * 0.5;
+                    if k_zoom_in {
+                        self.zoom_by(&ctx, 1.2, centre);
+                    }
+                    if k_zoom_out {
+                        self.zoom_by(&ctx, 1.0 / 1.2, centre);
+                    }
+                    if k_zoom_reset {
+                        let r = 1.0 / self.zoom;
+                        self.zoom_by(&ctx, r, centre);
+                    }
                 }
-                if k_zoom_out {
-                    self.zoom_by(&ctx, 1.0 / 1.2, centre);
+                if prev && self.current_page > 1 {
+                    self.jump_to = Some(self.current_page - 1);
                 }
-                if k_zoom_reset {
-                    let r = 1.0 / self.zoom;
-                    self.zoom_by(&ctx, r, centre);
+                if next && self.current_page < total {
+                    self.jump_to = Some(self.current_page + 1);
                 }
-            }
-            if prev && self.current_page > 1 {
-                self.jump_to = Some(self.current_page - 1);
-            }
-            if next && self.current_page < total {
-                self.jump_to = Some(self.current_page + 1);
             }
         }
         if let Some(d) = &self.doc {
@@ -2846,6 +4065,195 @@ impl eframe::App for WebReaderApp {
 }
 
 // ------------------------------------------------------------------ helpers
+
+impl WebReaderApp {
+    /// Dismiss active modals/overlays in predictable priority order on Escape.
+    fn handle_escape_key(&mut self) {
+        if self.password_modal.is_some() {
+            self.password_modal = None;
+        } else if self.ink.confirm_clear_page.is_some() {
+            self.ink.confirm_clear_page = None;
+        } else if self.page_jump_editing {
+            self.page_jump_editing = false;
+        } else if self.search.open {
+            self.search.open = false;
+            self.search.active_job = None;
+        } else if self.focus_flight.open {
+            self.focus_flight.open = false;
+        } else if self.nav_drawer_open {
+            self.nav_drawer_open = false;
+        } else if self.drawer_open {
+            self.drawer_open = false;
+        } else if self.doc.is_some() && self.ink.active() {
+            self.ink.mode = InkMode::Off;
+            self.ink.live = None;
+        }
+    }
+}
+
+/// Start page of the outline entry that contains `current_page` (0 when none does).
+fn outline_reading_page(nodes: &[OutlineNode], current_page: u32) -> u32 {
+    fn walk(nodes: &[OutlineNode], current_page: u32, best: &mut u32) {
+        for n in nodes {
+            if let Some(p) = n.page
+                && p <= current_page
+                && p >= *best
+            {
+                *best = p;
+            }
+            walk(&n.children, current_page, best);
+        }
+    }
+    let mut best = 0;
+    walk(nodes, current_page, &mut best);
+    best
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_web_outline_node(
+    ui: &mut egui::Ui,
+    current_page: u32,
+    node: &OutlineNode,
+    path: &str,
+    depth: usize,
+    expanded_set: &mut HashSet<String>,
+    palette: &YejianPalette,
+    jump_page: &mut Option<u32>,
+) {
+    let has_children = !node.children.is_empty();
+    let is_expanded = if depth == 0 {
+        !expanded_set.contains(path)
+    } else {
+        expanded_set.contains(path)
+    };
+    let is_current = node.page == Some(current_page) && current_page > 0;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let indent = (depth as f32 * 12.0).min(48.0);
+        if indent > 0.0 {
+            ui.add_space(indent);
+        }
+
+        if has_children {
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+            paint_icon(
+                ui.painter(),
+                cr.shrink(3.5),
+                if is_expanded {
+                    IconKind::ChevronDown
+                } else {
+                    IconKind::ChevronRight
+                },
+                palette.text_muted,
+            );
+            if cresp.clicked() {
+                if expanded_set.contains(path) {
+                    expanded_set.remove(path);
+                } else {
+                    expanded_set.insert(path.to_string());
+                }
+            }
+        } else {
+            ui.add_space(18.0);
+        }
+
+        let row_w = (ui.available_width() - 4.0).max(80.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
+        if is_current {
+            ui.painter()
+                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
+            ui.painter().rect_filled(
+                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
+                2,
+                palette.accent,
+            );
+        } else if resp.hovered() || resp.has_focus() {
+            ui.painter().rect_filled(rect, 8, palette.card_hover);
+        }
+
+        let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
+        let right_reserve = if page_str.is_empty() {
+            6.0
+        } else {
+            15.0 + 7.0 * page_str.len() as f32
+        };
+        let title_clip = Rect::from_min_max(
+            pos2(rect.left() + 10.0, rect.top()),
+            pos2(
+                (rect.right() - right_reserve).max(rect.left() + 12.0),
+                rect.bottom(),
+            ),
+        );
+        ui.painter().with_clip_rect(title_clip).text(
+            pos2(title_clip.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            &node.title,
+            egui::FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
+            if is_current {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            },
+        );
+        if !page_str.is_empty() {
+            ui.painter().text(
+                pos2(rect.right() - 10.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                page_str,
+                egui::FontId::monospace(11.0),
+                if is_current {
+                    palette.accent
+                } else {
+                    palette.text_secondary
+                },
+            );
+        }
+
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.on_hover_text(&node.title).clicked()
+            && let Some(p) = node.page
+        {
+            *jump_page = Some(p);
+        }
+    });
+
+    if has_children && is_expanded {
+        for (i, child) in node.children.iter().enumerate() {
+            let cpath = format!("{path}.{i}");
+            render_web_outline_node(
+                ui,
+                current_page,
+                child,
+                &cpath,
+                depth + 1,
+                expanded_set,
+                palette,
+                jump_page,
+            );
+        }
+    }
+}
+
+fn literal_span(
+    snippet: &str,
+    query: &str,
+    case_sensitive: bool,
+) -> Option<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return None;
+    }
+    let start = if case_sensitive {
+        snippet.find(query)
+    } else {
+        snippet
+            .to_ascii_lowercase()
+            .find(&query.to_ascii_lowercase())
+    }?;
+    Some(start..start + query.len())
+}
 
 /// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
 /// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
@@ -3375,6 +4783,11 @@ mod tests {
             backdrop: None,
             drawer_open: false,
             drawer_tab: DrawerTab::Backdrop,
+            nav_drawer_open: false,
+            nav_tab: NavTab::Outline,
+            outline_expanded: HashSet::new(),
+            search: WebSearchState::default(),
+            doc_nav: HashMap::new(),
             focus_flight: FocusFlightController::from_log(FlightLogState::default()),
             sound: Default::default(),
             zoom: 1.0,
@@ -3957,5 +5370,108 @@ mod tests {
         app.flush_due_ink(&ctx, 1.95);
         assert_eq!(drain_saved_doc_keys(&app), vec![doc_key.to_string()]);
         assert!(app.dirty_ink_deadlines.is_empty());
+    }
+
+    #[test]
+    fn chunked_search_finds_hits_and_steps_through_results() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+
+        app.search.open = true;
+        app.search.query = "yejian".into();
+        app.start_search(&ctx);
+        assert!(app.search.is_searching());
+
+        let mut steps = 0;
+        while app.search.is_searching() && steps < 20 {
+            app.step_search(&ctx);
+            steps += 1;
+        }
+        assert!(app.search.completed);
+        assert!(app.search.error.is_none());
+        assert!(!app.search.flat_hits.is_empty());
+        let first_page = app.search.flat_hits[0].page;
+        assert_eq!(app.jump_to, Some(first_page));
+
+        if app.search.flat_hits.len() > 1 {
+            app.next_search_hit();
+            assert_eq!(app.search.active_hit_idx, 1);
+            app.prev_search_hit();
+            assert_eq!(app.search.active_hit_idx, 0);
+        }
+    }
+
+    #[test]
+    fn bookmark_toggle_and_rotation_persist_via_doc_nav_and_invalidate_cache() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        let doc_key = app.active_doc_key().unwrap();
+
+        // Toggle bookmark on page 2
+        app.current_page = 2;
+        assert!(!app.is_page_bookmarked(2));
+        app.toggle_bookmark_current_page(&ctx);
+        assert!(app.is_page_bookmarked(2));
+        assert_eq!(app.doc_nav[&doc_key].bookmarks.len(), 1);
+        assert_eq!(app.doc_nav[&doc_key].bookmarks[0].page, 2);
+
+        // Rotate through all 4 angles and check serialization roundtrip
+        app.rotate_cw(&ctx);
+        assert_eq!(app.current_rotation(), PageRotation::Deg90);
+        let serialized = yejian_core::serialize_doc_nav(&app.doc_nav[&doc_key]).unwrap();
+        let restored = yejian_core::deserialize_doc_nav(&serialized).unwrap();
+        assert_eq!(restored.rotation, PageRotation::Deg90);
+        assert_eq!(restored.bookmarks.len(), 1);
+        assert_eq!(restored.bookmarks[0].page, 2);
+
+        app.rotate_cw(&ctx);
+        assert_eq!(app.current_rotation(), PageRotation::Deg180);
+        app.rotate_cw(&ctx);
+        assert_eq!(app.current_rotation(), PageRotation::Deg270);
+        app.rotate_cw(&ctx);
+        assert_eq!(app.current_rotation(), PageRotation::Deg0);
+
+        // Toggle bookmark off
+        app.toggle_bookmark_current_page(&ctx);
+        assert!(!app.is_page_bookmarked(2));
+    }
+
+    #[test]
+    fn escape_dismissal_follows_predictable_priority_order() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+
+        app.page_jump_editing = true;
+        app.search.open = true;
+        app.focus_flight.open = true;
+        app.nav_drawer_open = true;
+        app.drawer_open = true;
+        app.ink.mode = InkMode::Draw;
+
+        app.handle_escape_key();
+        assert!(!app.page_jump_editing);
+        assert!(app.search.open);
+
+        app.handle_escape_key();
+        assert!(!app.search.open);
+        assert!(app.focus_flight.open);
+
+        app.handle_escape_key();
+        assert!(!app.focus_flight.open);
+        assert!(app.nav_drawer_open);
+
+        app.handle_escape_key();
+        assert!(!app.nav_drawer_open);
+        assert!(app.drawer_open);
+
+        app.handle_escape_key();
+        assert!(!app.drawer_open);
+        assert!(app.ink.active());
+
+        app.handle_escape_key();
+        assert!(!app.ink.active());
     }
 }
