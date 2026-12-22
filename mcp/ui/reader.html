@@ -3316,6 +3316,7 @@
         </div>
 
         <div class="drawer-body hidden" id="panelOutline" role="tabpanel" aria-labelledby="tabLeftOutline">
+          <div class="outline-error-card hidden" id="outlineError" role="alert"></div>
           <ul class="outline-list" id="outlineTree"></ul>
         </div>
 
@@ -7296,11 +7297,13 @@
 
       function renderOutlineTree() {
         const list = $('outlineTree');
+        const errorBox = $('outlineError');
         if (state.outlineError) {
-          list.innerHTML = `<li class="outline-error-card" role="alert">
-            <div>目录加载失败：${escapeHtml(state.outlineError)}</div>
-            <div><button class="btn btn-accent btn-sm" id="retryOutlineBtn">重试加载目录</button></div>
-          </li>`;
+          list.innerHTML = '';
+          list.classList.add('hidden');
+          errorBox.classList.remove('hidden');
+          errorBox.innerHTML = `<div>目录加载失败：${escapeHtml(state.outlineError)}</div>
+            <div><button class="btn btn-accent btn-sm" id="retryOutlineBtn">重试加载目录</button></div>`;
           const retryBtn = $('retryOutlineBtn');
           if (retryBtn) {
             retryBtn.onclick = () => {
@@ -7310,6 +7313,9 @@
           }
           return;
         }
+        errorBox.innerHTML = '';
+        errorBox.classList.add('hidden');
+        list.classList.remove('hidden');
         const items = flattenOutline(state.outline);
         if (!items.length) {
           if (state.capabilities.outline === CAPABILITY_STATE.UNSUPPORTED && state.mode !== 'demo') {
