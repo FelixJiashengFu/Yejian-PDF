@@ -1,7 +1,9 @@
 //! The browser reader: a continuous page column with the desktop app's glass chrome.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+#[cfg(target_arch = "wasm32")]
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke,
@@ -59,6 +61,8 @@ const MAX_PAGE_RENDER_ATTEMPTS: u8 = 2;
 const TOAST_GAP: f32 = 16.0;
 const TOAST_MIN_BOTTOM_MARGIN: f32 = 18.0;
 const TOAST_ESTIMATED_HEIGHT: f32 = 38.0;
+/// Debounce window before coalesced handwriting edits are serialized and written to IndexedDB.
+const INK_SAVE_DEBOUNCE_SECS: f64 = 0.4;
 
 /// Settings kept in the browser's local storage.
 #[derive(Clone, Serialize, Deserialize)]
@@ -379,6 +383,70 @@ pub struct WebReaderApp {
     idb_unavailable: bool,
     /// Two-finger pan to apply while handwriting (fingers do not scroll then).
     pan: Vec2,
+    /// Context handle used to dispatch IndexedDB flushes from lifecycle hooks without a `Ui`.
+    egui_ctx: egui::Context,
+    /// Pending debounced IndexedDB save deadlines (`doc_key -> egui input time in seconds`).
+    dirty_ink_deadlines: BTreeMap<String, f64>,
+    /// Snapshot of currently dirty documents shared with `pagehide`/`beforeunload` listeners.
+    #[cfg(target_arch = "wasm32")]
+    pending_pagehide_ink: Arc<Mutex<HashMap<String, Vec<InkStroke>>>>,
+    /// Browser lifecycle listeners removed on drop.
+    #[cfg(target_arch = "wasm32")]
+    lifecycle_listeners: Vec<LifecycleListener>,
+}
+
+#[cfg(target_arch = "wasm32")]
+type LifecycleListener = (
+    &'static str,
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+);
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for WebReaderApp {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            for (event_name, cb) in self.lifecycle_listeners.drain(..) {
+                let _ = window.remove_event_listener_with_callback(
+                    event_name,
+                    wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn register_ink_flush_listeners(
+    pending: &Arc<Mutex<HashMap<String, Vec<InkStroke>>>>,
+    ink_storage: &InkStorageInbox,
+    ctx: &egui::Context,
+) -> Vec<LifecycleListener> {
+    let Some(window) = web_sys::window() else {
+        return Vec::new();
+    };
+    // iPadOS can end a page in the background without `pagehide`, so save when it is hidden too.
+    const EVENTS: [&str; 3] = ["pagehide", "beforeunload", "visibilitychange"];
+    let mut listeners = Vec::with_capacity(EVENTS.len());
+    for event_name in EVENTS {
+        let pending = Arc::clone(pending);
+        let ink_storage = ink_storage.clone();
+        let ctx = ctx.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            let docs = pending
+                .lock()
+                .map(|mut map| std::mem::take(&mut *map))
+                .unwrap_or_default();
+            for (doc_key, strokes) in docs {
+                idb::save_doc(&doc_key, &strokes, &ink_storage, &ctx);
+            }
+        });
+        let _ = window.add_event_listener_with_callback(
+            event_name,
+            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+        );
+        listeners.push((event_name, cb));
+    }
+    listeners
 }
 
 fn wardrobe_label(pet: &yejian_core::pet::Pet, outfit: yejian_core::pet::Outfit) -> String {
@@ -448,6 +516,12 @@ impl WebReaderApp {
             .and_then(|s| eframe::get_value::<yejian_core::pet::Home>(s, PET_KEY))
             .unwrap_or_default()
             .checked();
+        #[cfg(target_arch = "wasm32")]
+        let pending_pagehide_ink = Arc::new(Mutex::new(HashMap::new()));
+        #[cfg(target_arch = "wasm32")]
+        let lifecycle_listeners =
+            register_ink_flush_listeners(&pending_pagehide_ink, &ink_storage, &cc.egui_ctx);
+
         let app = Self {
             settings,
             garden: crate::pet::Garden::new(home),
@@ -493,6 +567,12 @@ impl WebReaderApp {
             storage_error: None,
             idb_unavailable: false,
             pan: Vec2::ZERO,
+            egui_ctx: cc.egui_ctx.clone(),
+            dirty_ink_deadlines: BTreeMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            pending_pagehide_ink,
+            #[cfg(target_arch = "wasm32")]
+            lifecycle_listeners,
         };
         let mut app = app;
         if app.dev.pen {
@@ -572,6 +652,7 @@ impl WebReaderApp {
     ) {
         match self.engine.open_bytes(bytes.clone(), name.clone(), password) {
             Ok(doc) => {
+                self.flush_dirty_ink_with_ctx(ctx);
                 self.password_modal = None;
                 let count = doc.page_count();
                 let sizes = (1..=count)
@@ -643,6 +724,7 @@ impl WebReaderApp {
     }
 
     fn close_document(&mut self) {
+        self.flush_dirty_ink();
         if let Some(doc) = self.doc.take() {
             let key = doc.doc.doc_key().to_string();
             self.settings.last_pages.insert(key, self.current_page);
@@ -727,6 +809,7 @@ impl WebReaderApp {
                     }
                     for doc_key in &touched {
                         self.ink_histories.remove(doc_key);
+                        self.clear_dirty_ink(doc_key);
                         if let Some(doc_strokes) = self.strokes.get(doc_key) {
                             idb::save_doc(doc_key, doc_strokes, &self.ink_storage, ctx);
                         }
@@ -892,8 +975,83 @@ impl WebReaderApp {
             }
         }
         if dirty {
-            idb::save_doc(doc_key, strokes, &self.ink_storage, ctx);
             self.invalidate_ink_index();
+            self.mark_ink_dirty(ctx, doc_key);
+        }
+    }
+
+    fn mark_ink_dirty(&mut self, ctx: &egui::Context, doc_key: &str) {
+        let now = ctx.input(|i| i.time);
+        self.dirty_ink_deadlines
+            .insert(doc_key.to_string(), now + INK_SAVE_DEBOUNCE_SECS);
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(mut pending) = self.pending_pagehide_ink.lock() {
+            let strokes = self.strokes.get(doc_key).cloned().unwrap_or_default();
+            pending.insert(doc_key.to_string(), strokes);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(INK_SAVE_DEBOUNCE_SECS));
+    }
+
+    fn clear_dirty_ink(&mut self, doc_key: &str) {
+        self.dirty_ink_deadlines.remove(doc_key);
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(mut pending) = self.pending_pagehide_ink.lock() {
+            pending.remove(doc_key);
+        }
+    }
+
+    fn dispatch_dirty_ink_save(&mut self, ctx: &egui::Context, doc_key: &str) {
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(mut pending) = self.pending_pagehide_ink.lock()
+            && pending.remove(doc_key).is_none()
+        {
+            // Already flushed by a `pagehide`/`beforeunload` listener with no newer edits.
+            return;
+        }
+        let empty = Vec::new();
+        let doc_strokes = self.strokes.get(doc_key).unwrap_or(&empty);
+        idb::save_doc(doc_key, doc_strokes, &self.ink_storage, ctx);
+    }
+
+    fn flush_due_ink(&mut self, ctx: &egui::Context, now: f64) {
+        if self.dirty_ink_deadlines.is_empty() {
+            return;
+        }
+        let mut due = Vec::new();
+        let mut next_deadline: Option<f64> = None;
+        for (doc_key, &deadline) in &self.dirty_ink_deadlines {
+            if now >= deadline {
+                due.push(doc_key.clone());
+            } else {
+                next_deadline = Some(match next_deadline {
+                    Some(prev) => prev.min(deadline),
+                    None => deadline,
+                });
+            }
+        }
+        for doc_key in due {
+            self.dirty_ink_deadlines.remove(&doc_key);
+            self.dispatch_dirty_ink_save(ctx, &doc_key);
+        }
+        if let Some(deadline) = next_deadline {
+            let wait = (deadline - now).max(0.0);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        }
+    }
+
+    fn flush_dirty_ink(&mut self) {
+        let ctx = self.egui_ctx.clone();
+        self.flush_dirty_ink_with_ctx(&ctx);
+    }
+
+    fn flush_dirty_ink_with_ctx(&mut self, ctx: &egui::Context) {
+        if self.dirty_ink_deadlines.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = self.dirty_ink_deadlines.keys().cloned().collect();
+        self.dirty_ink_deadlines.clear();
+        for doc_key in keys {
+            self.dispatch_dirty_ink_save(ctx, &doc_key);
         }
     }
 
@@ -913,6 +1071,7 @@ impl WebReaderApp {
             return;
         }
         for key in keys {
+            self.clear_dirty_ink(&key);
             let empty = Vec::new();
             let doc_strokes = self.strokes.get(&key).unwrap_or(&empty);
             idb::save_doc(&key, doc_strokes, &self.ink_storage, ctx);
@@ -2410,12 +2569,14 @@ impl eframe::App for WebReaderApp {
             }
         }
         self.focus_flight.sync_sound(&mut self.sound);
+        self.flush_due_ink(ctx, ctx.input(|i| i.time));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let pet_changed = self.handle_a11y_actions(&ctx);
         self.handle_incoming(&ctx);
+        self.flush_due_ink(&ctx, ctx.input(|i| i.time));
         let previous_page = self.current_page;
         let palette = self.palette();
         apply_palette_to_context(&ctx, &palette);
@@ -2669,6 +2830,7 @@ impl eframe::App for WebReaderApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.flush_dirty_ink();
         self.focus_flight.sync_prefs_to_log();
         self.settings.flight_log = self.focus_flight.log.clone();
         // Deterministic LRU eviction keeps `last_pages` bounded without losing recent books.
@@ -3241,6 +3403,12 @@ mod tests {
             storage_error: None,
             idb_unavailable: false,
             pan: Vec2::ZERO,
+            egui_ctx: egui::Context::default(),
+            dirty_ink_deadlines: BTreeMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            pending_pagehide_ink: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_arch = "wasm32")]
+            lifecycle_listeners: Vec::new(),
         }
     }
 
@@ -3608,5 +3776,186 @@ mod tests {
             banner_rect.width(),
             screen.width()
         );
+    }
+
+    fn sample_stroke(id: &str, page: u32) -> InkStroke {
+        InkStroke {
+            id: id.into(),
+            page,
+            tool: yejian_core::InkTool::Pen,
+            color: "#111111".into(),
+            width: 0.004,
+            points: vec![[0.1, 0.1, 0.5], [0.2, 0.2, 0.5]],
+            created_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    fn set_ctx_time(ctx: &egui::Context, time: f64) {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |_ui| {},
+        );
+        out.textures_delta.clear();
+    }
+
+    fn drain_saved_doc_keys(app: &WebReaderApp) -> Vec<String> {
+        app.ink_storage
+            .drain()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                InkStorageEvent::SavedDoc { doc_key, result } => {
+                    assert!(result.is_ok(), "expected save_doc Ok, got {result:?}");
+                    Some(doc_key)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rapid_apply_ink_burst_coalesces_into_single_debounced_save() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        let doc_key = "burst-doc.pdf::100";
+
+        // Simulate rapid drawing and erasing frames within the debounce window.
+        for i in 0..10u32 {
+            let t = 1.0 + f64::from(i) * 0.05;
+            set_ctx_time(&ctx, t);
+            app.apply_ink(
+                &ctx,
+                doc_key,
+                vec![InkEvent::Finished(sample_stroke(&format!("s-{i}"), 1))],
+            );
+            app.flush_due_ink(&ctx, t);
+        }
+        // Erase several strokes across consecutive frames (like an eraser drag).
+        for i in 0..5u32 {
+            let t = 1.50 + f64::from(i) * 0.05;
+            set_ctx_time(&ctx, t);
+            app.apply_ink(&ctx, doc_key, vec![InkEvent::Erase(vec![format!("s-{i}")])]);
+            app.flush_due_ink(&ctx, t);
+        }
+
+        // Still inside the 400 ms debounce window after the last edit at t = 1.70: zero saves.
+        assert!(
+            drain_saved_doc_keys(&app).is_empty(),
+            "burst edits should not dispatch immediate IndexedDB writes"
+        );
+        assert!(app.dirty_ink_deadlines.contains_key(doc_key));
+
+        // Before the deadline (1.70 + 0.40 = 2.10), still no save.
+        app.flush_due_ink(&ctx, 2.09);
+        assert!(drain_saved_doc_keys(&app).is_empty());
+
+        // Once the deadline expires, all 15 edits coalesce into a single save_doc call.
+        app.flush_due_ink(&ctx, 2.11);
+        assert_eq!(drain_saved_doc_keys(&app), vec![doc_key.to_string()]);
+        assert!(app.dirty_ink_deadlines.is_empty());
+        assert_eq!(app.strokes.get(doc_key).map(Vec::len), Some(5));
+    }
+
+    #[test]
+    fn close_document_and_document_switch_flush_dirty_ink_immediately() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        set_ctx_time(&ctx, 5.0);
+
+        // Open first doc and make a debounced edit.
+        app.open_bytes(&ctx, "first.pdf".into(), TEST_PDF.to_vec(), None);
+        let first_key = app.doc.as_ref().unwrap().doc.doc_key().to_string();
+        app.apply_ink(
+            &ctx,
+            &first_key,
+            vec![InkEvent::Finished(sample_stroke("s-close", 1))],
+        );
+        assert!(drain_saved_doc_keys(&app).is_empty());
+
+        // Closing the document flushes immediately without waiting for the debounce timer.
+        app.close_document();
+        assert_eq!(drain_saved_doc_keys(&app), vec![first_key.clone()]);
+        assert!(app.dirty_ink_deadlines.is_empty());
+
+        // Re-open, make another debounced edit, then switch to another document via open_bytes.
+        app.open_bytes(&ctx, "first.pdf".into(), TEST_PDF.to_vec(), None);
+        app.apply_ink(
+            &ctx,
+            &first_key,
+            vec![InkEvent::Finished(sample_stroke("s-switch", 1))],
+        );
+        assert!(drain_saved_doc_keys(&app).is_empty());
+
+        app.open_bytes(&ctx, "second.pdf".into(), TEST_PDF.to_vec(), None);
+        assert_eq!(drain_saved_doc_keys(&app), vec![first_key]);
+        assert!(app.dirty_ink_deadlines.is_empty());
+    }
+
+    #[test]
+    fn eframe_save_flushes_pending_dirty_ink() {
+        use eframe::App as _;
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        set_ctx_time(&ctx, 10.0);
+        let doc_key = "save-hook.pdf::42";
+        app.apply_ink(
+            &ctx,
+            doc_key,
+            vec![InkEvent::Finished(sample_stroke("s-save", 1))],
+        );
+        assert!(drain_saved_doc_keys(&app).is_empty());
+
+        let mut storage = MemoryStorage::default();
+        app.save(&mut storage);
+
+        assert_eq!(drain_saved_doc_keys(&app), vec![doc_key.to_string()]);
+        assert!(app.dirty_ink_deadlines.is_empty());
+    }
+
+    #[test]
+    fn edits_during_inflight_save_stay_dirty_and_failures_record_for_retry() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        let doc_key = "inflight.pdf::99";
+
+        set_ctx_time(&ctx, 1.0);
+        app.apply_ink(
+            &ctx,
+            doc_key,
+            vec![InkEvent::Finished(sample_stroke("s-1", 1))],
+        );
+        // Dispatch first save at deadline 1.4.
+        app.flush_due_ink(&ctx, 1.45);
+        assert_eq!(drain_saved_doc_keys(&app), vec![doc_key.to_string()]);
+
+        // A new edit arrives while the prior save is still in flight.
+        set_ctx_time(&ctx, 1.5);
+        app.apply_ink(
+            &ctx,
+            doc_key,
+            vec![InkEvent::Finished(sample_stroke("s-2", 1))],
+        );
+        assert!(app.dirty_ink_deadlines.contains_key(doc_key));
+
+        // Prior save completes with an error: `failed_ink_saves` records it AND the newer edit stays dirty.
+        app.ink_storage.push(InkStorageEvent::SavedDoc {
+            doc_key: doc_key.to_string(),
+            result: Err("quota exceeded".into()),
+        });
+        app.handle_incoming(&ctx);
+        assert!(app.failed_ink_saves.contains(doc_key));
+        assert!(app.storage_error.is_some());
+        assert!(
+            app.dirty_ink_deadlines.contains_key(doc_key),
+            "new edit made while prior save was in flight must remain dirty"
+        );
+
+        // Next debounce expiry flushes the newer edit.
+        app.flush_due_ink(&ctx, 1.95);
+        assert_eq!(drain_saved_doc_keys(&app), vec![doc_key.to_string()]);
+        assert!(app.dirty_ink_deadlines.is_empty());
     }
 }

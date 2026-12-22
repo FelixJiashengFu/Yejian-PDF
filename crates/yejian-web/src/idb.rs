@@ -48,8 +48,13 @@ const DB_NAME = "yejian_pdf_ink";
 const DB_VERSION = 1;
 const STORE_NAME = "strokes";
 
+let dbPromise = null;
+
 function openDb() {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) {
+    return dbPromise;
+  }
+  const promise = new Promise((resolve, reject) => {
     if (typeof indexedDB === "undefined") {
       reject(new Error("IndexedDB is not available in this browser context"));
       return;
@@ -67,10 +72,39 @@ function openDb() {
         db.createObjectStore(STORE_NAME);
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        if (dbPromise === promise) {
+          dbPromise = null;
+        }
+      };
+      db.onversionchange = () => {
+        if (dbPromise === promise) {
+          dbPromise = null;
+        }
+        try {
+          db.close();
+        } catch (_) {}
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error || new Error("Failed to open IndexedDB"));
     req.onblocked = () => reject(new Error("IndexedDB open was blocked"));
   });
+  dbPromise = promise;
+  promise.catch(() => {
+    if (dbPromise === promise) {
+      dbPromise = null;
+    }
+  });
+  return promise;
+}
+
+function resetIfClosed(err) {
+  if (err && err.name === "InvalidStateError") {
+    dbPromise = null;
+  }
 }
 
 export async function idb_load_all() {
@@ -93,6 +127,7 @@ export async function idb_load_all() {
       cursorReq.onerror = () => reject(cursorReq.error || new Error("IndexedDB cursor failed"));
       tx.onabort = () => reject(tx.error || new Error("IndexedDB read aborted"));
     } catch (err) {
+      resetIfClosed(err);
       reject(err);
     }
   });
@@ -109,6 +144,7 @@ export async function idb_put_doc(docKey, strokesJson) {
       tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed"));
       tx.onabort = () => reject(tx.error || new Error("IndexedDB write aborted"));
     } catch (err) {
+      resetIfClosed(err);
       reject(err);
     }
   });
@@ -125,6 +161,7 @@ export async function idb_delete_doc(docKey) {
       tx.onerror = () => reject(tx.error || new Error("IndexedDB delete failed"));
       tx.onabort = () => reject(tx.error || new Error("IndexedDB delete aborted"));
     } catch (err) {
+      resetIfClosed(err);
       reject(err);
     }
   });
