@@ -234,8 +234,8 @@ pub fn show_toolkit_modal(
                     } else {
                         ui.label(
                             RichText::new(tr(
-                                "可直接添加本地 PDF 进行合并或体检。",
-                                "Choose local PDFs to merge or inspect.",
+                                "可直接添加本地文件进行合并或体检。",
+                                "Choose local files to merge or inspect.",
                             ))
                             .size(12.0)
                             .color(palette.text_secondary),
@@ -272,8 +272,8 @@ fn show_extract_split_tab(
             IconKind::DualPage,
             tr("提取与拆分", "Extract & split"),
             tr(
-                "打开本地 PDF 后，可提取指定页或按范围拆分。",
-                "Open a local PDF to extract pages or split it into files.",
+                "打开本地文档后，可提取指定页或按范围拆分。",
+                "Open a local document to extract pages or split it into files.",
             ),
         );
         return;
@@ -442,24 +442,21 @@ fn show_merge_tab(
         if glass_ui::chip(
             ui,
             Some(IconKind::Plus),
-            tr("添加 PDF…", "Add PDFs…"),
+            tr("添加文件…", "Add files…"),
             false,
             palette,
             29.0,
         )
         .clicked()
-            && let Some(files) = rfd::FileDialog::new()
-                .set_title(crate::i18n::tr(
-                    "选择要合并的 PDF 文件",
-                    "Choose PDF files to merge",
-                ))
-                .add_filter(crate::i18n::tr("PDF 文档", "PDF document"), &["pdf"])
+            && let Some(files) = crate::app::document_dialog()
+                .set_title(crate::i18n::tr("选择要合并的文件", "Choose files to merge"))
                 .pick_files()
         {
             modal.merge_files.extend(files);
         }
         if let Some(p) = current_path
-            && glass_ui::button(ui, tr("加入当前文档", "Add current PDF"), false, palette).clicked()
+            && glass_ui::button(ui, tr("加入当前文档", "Add current file"), false, palette)
+                .clicked()
         {
             modal.merge_files.push(p.clone());
         }
@@ -478,8 +475,8 @@ fn show_merge_tab(
             IconKind::DualPage,
             tr("按顺序合并", "Merge in order"),
             tr(
-                "添加至少两份 PDF，可在保存前调整顺序。",
-                "Add at least two PDFs. Reorder them before saving.",
+                "添加至少两份文件，图片、电子书、文稿都可以，保存前可调整顺序。",
+                "Add two or more files: PDFs, books, documents or pictures. Reorder them before saving.",
             ),
         );
     } else {
@@ -528,7 +525,7 @@ fn show_merge_tab(
     crate::glass_ui::switch_row(
         ui,
         &mut modal.merge_add_bookmarks,
-        tr("为每份文档生成目录书签", "Bookmark each PDF"),
+        tr("为每份文档生成目录书签", "Bookmark each file"),
         palette,
     );
     ui.add_space(8.0);
@@ -565,8 +562,8 @@ fn show_rotate_tab(
             IconKind::RotateCw,
             tr("旋转并另存", "Rotate & save"),
             tr(
-                "打开本地 PDF 后，可单独旋转指定页面。",
-                "Open a local PDF to rotate specific pages.",
+                "打开本地文档后，可单独旋转指定页面。",
+                "Open a local document to rotate specific pages.",
             ),
         );
         return;
@@ -653,8 +650,8 @@ fn show_export_images_tab(
     let Some(tab) = active_tab else {
         ui.label(
             RichText::new(crate::i18n::tr(
-                "请先打开一个 PDF 文档即可导出高清主题页面图片。",
-                "Open a PDF first to export high-resolution themed page images.",
+                "先打开一份文档，即可导出高清主题页面图片。",
+                "Open a document first to export high-resolution themed page images.",
             ))
             .color(palette.text_secondary),
         );
@@ -806,7 +803,7 @@ fn show_inspect_tab(
                 ui,
                 palette,
                 !busy,
-                tr("体检当前文档", "Inspect current PDF"),
+                tr("体检当前文档", "Inspect current file"),
             )
         {
             actions.push(ToolkitUiAction::Submit(ToolkitRequest::Inspect {
@@ -818,7 +815,7 @@ fn show_inspect_tab(
                 glass_ui::chip(
                     ui,
                     Some(IconKind::OpenFolder),
-                    tr("选择 PDF…", "Choose PDF…"),
+                    tr("选择文件…", "Choose file…"),
                     current_path.is_none(),
                     palette,
                     30.0,
@@ -826,9 +823,7 @@ fn show_inspect_tab(
             })
             .inner
             .clicked()
-            && let Some(p) = rfd::FileDialog::new()
-                .add_filter(crate::i18n::tr("PDF 文档", "PDF document"), &["pdf"])
-                .pick_file()
+            && let Some(p) = crate::app::document_dialog().pick_file()
         {
             actions.push(ToolkitUiAction::Submit(ToolkitRequest::Inspect {
                 input: p,

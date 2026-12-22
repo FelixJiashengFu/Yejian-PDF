@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use crate::i18n::Lang;
-use yejian_core::pet::{Action, Kind, Outfit};
+use yejian_core::pet::{Action, Decor, Kind, Outfit};
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
@@ -20,15 +20,28 @@ pub enum PetControl {
     Adopt(Kind),
     Care(Action),
     Wear(Outfit),
+    Decorate(Decor),
+    Collect(usize),
     Buddy(bool),
     ReduceMotion(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GardenSnapshot {
-    pub pet: Option<(String, u32, bool, Outfit)>,
+    pub pet: Option<PetSnapshot>,
     pub buddy: bool,
     pub reduced: bool,
+}
+
+/// Each entry is the item, its label and whether it is available (or on display).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PetSnapshot {
+    pub stats: String,
+    pub asleep: bool,
+    pub outfit: Outfit,
+    pub outfits: [(Outfit, String, bool); 8],
+    pub decor: [(Decor, String, bool); 8],
+    pub wishes: [(String, bool); 3],
 }
 
 /// Drawer tab mirrored between `WebReaderApp` and the semantic DOM overlay.
@@ -489,7 +502,7 @@ impl A11yBridge {
             }
         }
         if let Some(btn) = self.el("yejian_a11y_open_btn") {
-            btn.set_text_content(Some(pick(l, "打开 PDF", "Open PDF")));
+            btn.set_text_content(Some(pick(l, "打开文件", "Open file")));
         }
         if let Some(btn) = self.el("yejian_a11y_flight_btn") {
             let label = if s.flight_flying {
@@ -530,7 +543,7 @@ impl A11yBridge {
             )));
         }
         if let Some(btn) = self.el("yejian_a11y_welcome_open") {
-            btn.set_text_content(Some(pick(l, "打开 PDF", "Open PDF")));
+            btn.set_text_content(Some(pick(l, "打开文件", "Open file")));
         }
         if let Some(btn) = self.el("yejian_a11y_welcome_sample") {
             btn.set_text_content(Some(pick(l, "阅读示例", "Sample")));
@@ -807,10 +820,10 @@ impl A11yBridge {
             );
         }
         let adopted = garden.pet.is_some();
-        let sleeping = garden.pet.as_ref().is_some_and(|p| p.2);
+        let sleeping = garden.pet.as_ref().is_some_and(|p| p.asleep);
         if let Some(status) = self.ensure_el(&panel, "p", "yejian_pet_stats", Some("a11y-sr")) {
             let _ = status.set_attribute("aria-live", "polite");
-            status.set_text_content(garden.pet.as_ref().map(|p| p.0.as_str()));
+            status.set_text_content(garden.pet.as_ref().map(|p| p.stats.as_str()));
         }
         for (id, zh, en, action) in [
             ("pat", "摸摸", "Pat", Action::Pat),
@@ -832,6 +845,24 @@ impl A11yBridge {
                 "Buckyball candy",
                 Action::Feed(Snack::Candy),
             ),
+            (
+                "cake",
+                "草莓蛋糕，3 露珠",
+                "Strawberry cake, 3 dew",
+                Action::Feed(Snack::Cake),
+            ),
+            (
+                "cocoa",
+                "热可可，4 露珠",
+                "Hot cocoa, 4 dew",
+                Action::Feed(Snack::Cocoa),
+            ),
+            (
+                "star",
+                "星星糖，6 露珠",
+                "Star candy, 6 dew",
+                Action::Feed(Snack::Star),
+            ),
             ("play", "玩耍", "Play", Action::Play),
             ("sleep", "睡觉", "Sleep", Action::Sleep),
             ("wake", "叫醒", "Wake", Action::Wake),
@@ -848,17 +879,46 @@ impl A11yBridge {
                 adopted && visible,
             );
         }
-        for (id, zh, en, acc) in [
-            ("none", "不戴", "None", Outfit::None),
-            ("goggles", "护目镜", "Goggles", Outfit::Goggles),
-            ("cap", "学位帽", "Graduation cap", Outfit::Cap),
-            ("halo", "星光环", "Star halo", Outfit::Halo),
-        ] {
-            if let Some(btn) = button(id, pick(lang, zh, en), PetControl::Wear(acc), adopted)
-                && let Some((_, level, _, current)) = &garden.pet
-            {
-                set_disabled(&btn, *level < acc.unlock_at());
-                let _ = btn.set_attribute("aria-pressed", bool_str(*current == acc));
+        // Shop, wardrobe and wishes share one section that hides without a pet.
+        if let Some(items) = self.ensure_el(&panel, "div", "yejian_pet_items", None) {
+            set_hidden(&items, !adopted);
+        }
+        if let Some(pet) = &garden.pet
+            && let Some(items) = self.el("yejian_pet_items")
+        {
+            let button = |id: &str, label: &str, command: PetControl| {
+                let btn =
+                    self.ensure_button(&items, &format!("yejian_pet_{id}"), A11yAction::Pet(command))?;
+                btn.set_text_content(Some(label));
+                Some(btn)
+            };
+            for (i, (label, ready)) in pet.wishes.iter().enumerate() {
+                if let Some(btn) = button(
+                    &format!("wish_{i}"),
+                    label,
+                    PetControl::Collect(i),
+                ) {
+                    set_disabled(&btn, !ready);
+                }
+            }
+            for (i, (outfit, label, open)) in pet.outfits.iter().enumerate() {
+                if let Some(btn) = button(
+                    &format!("wear_{i}"),
+                    label,
+                    PetControl::Wear(*outfit),
+                ) {
+                    set_disabled(&btn, !open);
+                    let _ = btn.set_attribute("aria-pressed", bool_str(pet.outfit == *outfit));
+                }
+            }
+            for (i, (decor, label, shown)) in pet.decor.iter().enumerate() {
+                if let Some(btn) = button(
+                    &format!("decor_{i}"),
+                    label,
+                    PetControl::Decorate(*decor),
+                ) {
+                    let _ = btn.set_attribute("aria-pressed", bool_str(*shown));
+                }
             }
         }
         if let Some(el) = self.ensure_switch(&panel, "yejian_pet_buddy", |v| {

@@ -2,6 +2,9 @@
 //! the local calendar day so the same actions can be replayed on desktop and web.
 use serde::{Deserialize, Serialize};
 
+mod life;
+pub use life::{Badge, Decor, Game, Life, Wish};
+
 const HOUR: f64 = 3_600_000.0;
 pub const DAILY_LIMIT: u32 = 60;
 
@@ -36,7 +39,9 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Outfit {
     #[default]
@@ -45,12 +50,38 @@ pub enum Outfit {
     Goggles,
     Cap,
     Halo,
+    Bow,
+    Scarf,
+    Headphones,
+    Santa,
 }
 
 impl Outfit {
+    pub const ALL: [Self; 8] = [
+        Self::None,
+        Self::Goggles,
+        Self::Cap,
+        Self::Halo,
+        Self::Bow,
+        Self::Scarf,
+        Self::Headphones,
+        Self::Santa,
+    ];
+
+    /// Dew in the shop. The first four come with the bond instead.
+    pub const fn price(self) -> u32 {
+        match self {
+            Self::None | Self::Goggles | Self::Cap | Self::Halo => 0,
+            Self::Bow => 30,
+            Self::Scarf => 45,
+            Self::Headphones => 70,
+            Self::Santa => 90,
+        }
+    }
+
     pub fn unlock_at(self) -> u32 {
         match self {
-            Self::None => 1,
+            Self::None | Self::Bow | Self::Scarf | Self::Headphones | Self::Santa => 1,
             Self::Goggles => 2,
             Self::Cap => 3,
             Self::Halo => 5,
@@ -73,14 +104,30 @@ pub enum Snack {
     Cookie,
     Jelly,
     Candy,
+    Cake,
+    Cocoa,
+    Star,
 }
 
 impl Snack {
+    /// Dew for one serving. The three MolAstria snacks are free.
+    pub const fn price(self) -> u32 {
+        match self {
+            Self::Cookie | Self::Jelly | Self::Candy => 0,
+            Self::Cake => 3,
+            Self::Cocoa => 4,
+            Self::Star => 6,
+        }
+    }
+
     pub fn benefits(self) -> (f64, f64, f64) {
         match self {
             Self::Cookie => (24., 4., 0.),
             Self::Jelly => (14., 6., 6.),
             Self::Candy => (10., 14., 0.),
+            Self::Cake => (34., 10., 0.),
+            Self::Cocoa => (8., 8., 26.),
+            Self::Star => (6., 28., 6.),
         }
     }
 }
@@ -101,6 +148,8 @@ pub enum Refusal {
     Tired,
     Hungry,
     Awake,
+    /// Not enough dew.
+    Poor,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +177,8 @@ pub struct Pet {
     pub acc: Outfit,
     last_pet: i64,
     pub count: Counts,
+    #[serde(default)]
+    pub life: Life,
 }
 
 /// Relative position in the available travel range, independent of DPI and window size.
@@ -188,7 +239,8 @@ impl Home {
             s.joy = s.joy.clamp(0., 100.);
             s.energy = s.energy.clamp(0., 100.);
             s.day_xp = s.day_xp.min(DAILY_LIMIT);
-            if s.level() < s.acc.unlock_at() {
+            s.life.checked();
+            if !s.can_wear(s.acc) {
                 s.acc = Outfit::None;
             }
         }
@@ -208,12 +260,32 @@ impl Home {
     }
 }
 
-pub fn local_day(now: i64) -> String {
+fn local(now: i64) -> jiff::ZonedDateTime {
     jiff::Timestamp::from_millisecond(now)
         .unwrap_or_default()
         .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .date()
-        .to_string()
+}
+
+pub fn local_day(now: i64) -> String {
+    local(now).date().to_string()
+}
+
+/// Local month (1 to 12) and hour of the day (0.0 to 24.0) for the garden's sky.
+pub fn local_season(now: i64) -> (i8, f32) {
+    let z = local(now);
+    (
+        z.month(),
+        f32::from(z.hour()) + f32::from(z.minute()) / 60.,
+    )
+}
+
+/// A stable, opaque name for a document. FNV-1a, so saves agree between releases.
+pub fn book_key(name: &str, pages: u32) -> u64 {
+    name.bytes()
+        .chain(pages.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        })
 }
 
 impl Pet {
@@ -233,6 +305,7 @@ impl Pet {
             acc: Outfit::None,
             last_pet: 0,
             count: Counts::default(),
+            life: Life::default(),
         };
         pet.rename(name, en);
         pet
@@ -273,8 +346,13 @@ impl Pet {
         (10 * n * (n - 1), 10 * n * (n + 1))
     }
 
+    pub fn can_wear(&self, outfit: Outfit) -> bool {
+        self.level() >= outfit.unlock_at()
+            && (outfit.price() == 0 || self.life.wardrobe.contains(&outfit))
+    }
+
     pub fn wear(&mut self, outfit: Outfit) {
-        if self.level() >= outfit.unlock_at() {
+        if self.can_wear(outfit) {
             self.acc = outfit;
         }
     }
@@ -343,6 +421,7 @@ impl Pet {
             }
             Action::Feed(_) if s.full >= 92. => return Err(Refusal::Full),
             Action::Feed(snack) => {
+                s.life.pay(snack.price())?;
                 let (food, fun, rest) = snack.benefits();
                 s.full += food;
                 s.joy += fun;
@@ -363,14 +442,21 @@ impl Pet {
         s.full = s.full.min(100.);
         s.joy = s.joy.min(100.);
         s.energy = s.energy.min(100.);
-        let credit = points.min(DAILY_LIMIT.saturating_sub(s.today(day)));
-        if points > 0 {
-            s.day_xp = s.today(day) + credit;
-            s.day = day.to_owned();
-            s.xp = s.xp.saturating_add(credit);
-        }
+        s.life.cared(action, day);
+        let credit = s.credit(points, day);
         *self = s;
         Ok(credit)
+    }
+
+    /// Add bond points up to the daily limit and return what was added.
+    fn credit(&mut self, points: u32, day: &str) -> u32 {
+        let credit = points.min(DAILY_LIMIT.saturating_sub(self.today(day)));
+        if points > 0 {
+            self.day_xp = self.today(day) + credit;
+            self.day = day.to_owned();
+            self.xp = self.xp.saturating_add(credit);
+        }
+        credit
     }
 }
 

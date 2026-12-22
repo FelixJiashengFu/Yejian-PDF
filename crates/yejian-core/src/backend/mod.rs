@@ -11,6 +11,7 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YejianError};
+use crate::import::SourceFormat;
 use crate::security::validate_pdf_magic_header;
 use crate::storage::make_doc_key;
 use crate::theme::{PixelRect, ThemeRenderOptions, apply_theme_to_image};
@@ -522,26 +523,50 @@ impl PdfEngine {
         self.pdfium_library_path.as_deref()
     }
 
-    /// Open a local PDF file from disk.
+    /// Open a local file from disk. Formats other than PDF are set as a PDF first.
     pub fn open_file(&self, path: &Path, password: Option<&str>) -> Result<YejianDocument> {
         let bytes = fs::read(path)?;
         let file_name = path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".to_string());
-        self.open_bytes(bytes, file_name, password)
+        self.open_in(bytes, file_name, password, path.parent())
     }
 
-    /// Open a PDF document from in-memory bytes (verifies `%PDF-` magic header first).
+    /// Open a document from in-memory bytes. Pictures beside a Markdown file are not read.
     pub fn open_bytes(
         &self,
         bytes: Vec<u8>,
         file_name: impl Into<String>,
         password: Option<&str>,
     ) -> Result<YejianDocument> {
-        validate_pdf_magic_header(&bytes)?;
-        let file_name = file_name.into();
+        self.open_in(bytes, file_name.into(), password, None)
+    }
+
+    fn open_in(
+        &self,
+        bytes: Vec<u8>,
+        file_name: String,
+        password: Option<&str>,
+        folder: Option<&Path>,
+    ) -> Result<YejianDocument> {
         let file_size_bytes = bytes.len() as u64;
+        let format = match SourceFormat::detect(&file_name, &bytes) {
+            Some(format) => format,
+            None if Path::new(&file_name).extension().is_some() => {
+                return Err(YejianError::Import("this format is not supported".into()));
+            }
+            None => SourceFormat::Pdf,
+        };
+        let mut missing_glyphs = 0;
+        let bytes = if format == SourceFormat::Pdf {
+            validate_pdf_magic_header(&bytes)?;
+            bytes
+        } else {
+            let made = crate::import::to_pdf(&bytes, &file_name, format, folder)?;
+            missing_glyphs = made.missing_glyphs;
+            made.pdf
+        };
         let doc_key = make_doc_key(&file_name, file_size_bytes);
 
         let inner: Arc<dyn PdfBackendImpl> = match self.kind {
@@ -553,6 +578,8 @@ impl PdfEngine {
             file_name,
             file_size_bytes,
             doc_key,
+            format,
+            missing_glyphs,
             inner,
         })
     }
@@ -565,6 +592,8 @@ pub struct YejianDocument {
     file_name: String,
     file_size_bytes: u64,
     doc_key: String,
+    format: SourceFormat,
+    missing_glyphs: usize,
     inner: Arc<dyn PdfBackendImpl>,
 }
 
@@ -593,12 +622,29 @@ impl YejianDocument {
         &self.file_name
     }
 
+    /// File name without the extension, for places that show the format separately.
+    pub fn title(&self) -> String {
+        Path::new(&self.file_name)
+            .file_stem()
+            .map_or_else(|| self.file_name.clone(), |s| s.to_string_lossy().into_owned())
+    }
+
     pub fn file_size_bytes(&self) -> u64 {
         self.file_size_bytes
     }
 
     pub fn doc_key(&self) -> &str {
         &self.doc_key
+    }
+
+    /// Format of the file on disk. Everything after opening works on a PDF.
+    pub fn source_format(&self) -> SourceFormat {
+        self.format
+    }
+
+    /// Distinct characters that no available font could draw while importing.
+    pub fn missing_glyphs(&self) -> usize {
+        self.missing_glyphs
     }
 
     pub fn page_count(&self) -> u32 {
@@ -700,6 +746,8 @@ impl YejianDocument {
             file_name,
             file_size_bytes,
             doc_key,
+            format: SourceFormat::Pdf,
+            missing_glyphs: 0,
             inner,
         }
     }

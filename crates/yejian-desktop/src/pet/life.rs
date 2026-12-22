@@ -1,0 +1,604 @@
+//! What reading brings to the garden, and the panels that spend and show it.
+use super::*;
+use stage::{color, decor_or_outfit_plate, drop_icon, outfit_icon};
+use std::collections::HashSet;
+use yejian_core::pet::{Badge, Decor, Wish};
+
+/// Seconds on one page before it counts as read.
+const DWELL: f64 = 5.;
+/// Shorter documents, such as one picture, are not a finished book.
+const BOOK: u32 = 5;
+
+/// The pages on screen: a stable document key, the first and last visible page, and the total.
+#[derive(Clone, Copy, PartialEq)]
+pub struct OpenPages {
+    pub key: u64,
+    pub first: u32,
+    pub last: u32,
+    pub total: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Track {
+    at: Option<(OpenPages, f64)>,
+    day: String,
+    read: HashSet<(u64, u32)>,
+}
+
+impl Garden {
+    /// Call once a frame with what is on screen. Quick page turns do not count.
+    pub fn reading(&mut self, ctx: &egui::Context, pages: Option<OpenPages>) {
+        if self.home.pet.is_none() {
+            return;
+        }
+        let (time, focused) = ctx.input(|i| (i.time, i.focused));
+        let Some(pages) = pages.filter(|_| focused && !self.open) else {
+            self.track.at = None;
+            return;
+        };
+        let since = match self.track.at {
+            Some((seen, since)) if seen == pages => since,
+            _ => {
+                self.track.at = Some((pages, time));
+                time
+            }
+        };
+        let new = |track: &Track| {
+            (pages.first..=pages.last)
+                .filter(|n| !track.read.contains(&(pages.key, *n)))
+                .collect::<Vec<_>>()
+        };
+        if new(&self.track).is_empty() {
+            return;
+        }
+        let left = DWELL - (time - since);
+        if left > 0. {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+            return;
+        }
+        let day = local_day(now_ms());
+        if self.track.day != day {
+            self.track.read.clear();
+            self.track.day = day.clone();
+        }
+        let fresh = new(&self.track);
+        let Some(pet) = &mut self.home.pet else {
+            return;
+        };
+        let mut dew = 0;
+        for n in fresh {
+            self.track.read.insert((pages.key, n));
+            dew += pet.read_page(&day);
+        }
+        self.dirty = true;
+        let count = self.track.read.iter().filter(|r| r.0 == pages.key).count();
+        let finished = pages.last == pages.total && pages.total >= BOOK && count >= 3;
+        let book = if finished {
+            pet.finish_book(pages.key, &day)
+        } else {
+            0
+        };
+        if book > 0 {
+            let text = crate::trf!(
+                "读完啦！恭喜你。露珠 +{book}",
+                "You finished it! Dew +{book}"
+            );
+            self.celebrate(text, Motion::Cheer, time);
+        } else {
+            if dew > 0 && self.react.is_none() {
+                self.react = Some((Motion::Page, time));
+            }
+            self.badges_due(time);
+        }
+    }
+
+    /// A Pomodoro or a flight has ended.
+    pub fn focused(&mut self, ctx: &egui::Context, seconds: u64) {
+        let minutes = (seconds / 60) as u32;
+        let Some(pet) = self.home.pet.as_mut().filter(|_| minutes > 0) else {
+            return;
+        };
+        let dew = pet.focused(minutes, &local_day(now_ms()));
+        self.dirty = true;
+        let text = crate::trf!(
+            "专注了 {minutes} 分钟，真棒！露珠 +{dew}",
+            "{minutes} focused minutes. Well done! Dew +{dew}"
+        );
+        self.celebrate(text, Motion::Cheer, ctx.input(|i| i.time));
+    }
+
+    /// The first look at the pet each day.
+    pub(super) fn greet(&mut self, now: i64, time: f64) {
+        if self.greeted.is_some_and(|at| time - at < 30.) {
+            return;
+        }
+        self.greeted = Some(time);
+        let Some(pet) = &mut self.home.pet else {
+            return;
+        };
+        if let Some((streak, dew)) = pet.check_in(&local_day(now)) {
+            self.dirty = true;
+            let text = if streak > 1 {
+                crate::trf!(
+                    "你来啦！连续第 {streak} 天，露珠 +{dew}",
+                    "You’re back! Day {streak} in a row, dew +{dew}"
+                )
+            } else {
+                crate::trf!("今天也见面啦！露珠 +{dew}", "Good to see you! Dew +{dew}")
+            };
+            self.celebrate(text, Motion::Hello, time);
+        }
+    }
+
+    /// Show a line and a motion, and add any badges that are now due.
+    pub(super) fn celebrate(&mut self, text: String, motion: Motion, time: f64) {
+        self.stage.play(motion, time);
+        self.react = Some((motion, time));
+        if !text.is_empty() {
+            self.say(text, time);
+        }
+        self.badges_due(time);
+    }
+
+    pub(super) fn badges_due(&mut self, time: f64) {
+        let new = self.home.pet.as_mut().map(Pet::award).unwrap_or_default();
+        if new.is_empty() {
+            return;
+        }
+        self.dirty = true;
+        let names: Vec<_> = new.iter().map(|b| b.text(is_en()).0).collect();
+        let names = names.join(tr("、", ", "));
+        let badge = crate::trf!("获得徽章「{names}」", "New badge: {names}");
+        let text = match self.message.take().filter(|m| m.1 > time) {
+            Some((text, _)) => format!("{text}\n{badge}"),
+            None => badge,
+        };
+        self.stage.play(Motion::Cheer, time);
+        self.react = Some((Motion::Cheer, time));
+        self.message = Some((text, time + 6.));
+    }
+
+    pub(super) fn wishes(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet, now: i64) {
+        let day = local_day(now);
+        ui.add_space(2.);
+        ui.label(
+            RichText::new(tr("今天的小愿望", "Today’s wishes"))
+                .size(13.)
+                .strong()
+                .color(p.text_primary),
+        );
+        for (i, wish) in s.wishes(&day).into_iter().enumerate() {
+            let (done, goal) = (s.wish_progress(wish, &day), wish.goal());
+            let text = wish_text(wish);
+            ui.horizontal(|ui| {
+                ui.set_min_height(26.);
+                let granted = s.wish_granted(i, &day);
+                ui.label(RichText::new(text).size(13.).color(if granted {
+                    p.text_muted
+                } else {
+                    p.text_primary
+                }));
+                ui.label(
+                    RichText::new(format!("{done} / {goal}"))
+                        .size(12.)
+                        .color(p.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let reward = wish.reward();
+                    if granted {
+                        ui.label(
+                            RichText::new(tr("已领取", "Collected"))
+                                .size(12.)
+                                .color(p.text_muted),
+                        );
+                    } else if done >= goal {
+                        if glass_ui::chip(ui, None, tr("领取", "Collect"), true, p, 26.).clicked()
+                        {
+                            self.collect(i, now, ui.input(|i| i.time));
+                        }
+                    } else {
+                        dew_tag(ui, p, &format!("+{reward}"));
+                    }
+                });
+            });
+        }
+    }
+
+    /// Collect a wish that has come true.
+    pub(crate) fn collect(&mut self, wish: usize, now: i64, time: f64) {
+        let Some(pet) = &mut self.home.pet else {
+            return;
+        };
+        let dew = pet.grant(wish, &local_day(now));
+        if dew > 0 {
+            let text = crate::trf!("愿望成真！露珠 +{dew}", "Wish granted! Dew +{dew}");
+            self.celebrate(text, Motion::Dance, time);
+        }
+    }
+
+    /// Put something on, buying it first if needed.
+    pub(crate) fn wear(&mut self, outfit: Outfit, time: f64) {
+        let name = outfit_name(outfit);
+        let Some(pet) = &mut self.home.pet else {
+            return;
+        };
+        if pet.level() < outfit.unlock_at() {
+            let level = outfit.unlock_at();
+            self.say(
+                crate::trf!(
+                    "亲密度到 Lv. {level} 就能戴上{name}。",
+                    "{name} unlocks at level {level}."
+                ),
+                time,
+            );
+            return;
+        }
+        let new = !pet.can_wear(outfit);
+        match pet.buy_outfit(outfit) {
+            Ok(()) => {
+                pet.wear(outfit);
+                let motion = if new { Motion::Cheer } else { Motion::Hello };
+                let text = if new {
+                    crate::trf!("买到{name}啦，好看吗？", "{name}! How do I look?")
+                } else {
+                    String::new()
+                };
+                self.celebrate(text, motion, time);
+            }
+            Err(reason) => self.refuse(reason, time),
+        }
+    }
+
+    /// Buy a decoration, or put an owned one out or away.
+    pub(crate) fn decorate(&mut self, decor: Decor, time: f64) {
+        let Some(pet) = &mut self.home.pet else {
+            return;
+        };
+        if pet.life.decor.contains(&decor) {
+            if !pet.life.stored.remove(&decor) {
+                pet.life.stored.insert(decor);
+            }
+            return;
+        }
+        match pet.buy_decor(decor) {
+            Ok(()) => {
+                let name = decor.name(is_en());
+                let text = crate::trf!("{name}摆好啦！", "{name} is in the garden!");
+                self.celebrate(text, Motion::Cheer, time);
+            }
+            Err(reason) => self.refuse(reason, time),
+        }
+    }
+
+    pub(super) fn wardrobe(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet) {
+        let t = self.clock(ui);
+        let picked = cells(ui, Outfit::ALL.len(), |ui, i, size| {
+            let outfit = Outfit::ALL[i];
+            let name = outfit_name(outfit);
+            let level = outfit.unlock_at();
+            let tag = if s.acc == outfit {
+                Tag::Now(tr("戴着", "On"))
+            } else if s.can_wear(outfit) {
+                Tag::Free(tr("换上", "Wear"))
+            } else if outfit.price() > 0 {
+                Tag::Price(outfit.price(), s.life.dew >= outfit.price())
+            } else {
+                Tag::Locked(format!("Lv. {level}"))
+            };
+            cell(ui, p, size, name, tag, |painter, rect| {
+                decor_or_outfit_plate(painter, rect, p.is_dark);
+                if outfit == Outfit::None {
+                    painter.line_segment(
+                        [rect.center() - vec2(7., 0.), rect.center() + vec2(7., 0.)],
+                        egui::Stroke::new(2., p.text_muted),
+                    );
+                }
+                outfit_icon(painter, rect.shrink(5.), outfit, t);
+            })
+        });
+        if let Some(i) = picked {
+            self.wear(Outfit::ALL[i], ui.input(|i| i.time));
+        }
+    }
+
+    pub(super) fn shop(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet, now: i64) {
+        let t = self.clock(ui);
+        ui.label(
+            RichText::new(tr(
+                "读书、专注和玩游戏都能攒露珠，用来布置花园。",
+                "Reading, focusing and games bring dew for the garden.",
+            ))
+            .size(12.5)
+            .color(p.text_secondary),
+        );
+        let picked = cells(ui, Decor::ALL.len(), |ui, i, size| {
+            let decor = Decor::ALL[i];
+            let tag = if s.life.shows(decor) {
+                Tag::Now(tr("已摆放", "Placed"))
+            } else if s.life.decor.contains(&decor) {
+                Tag::Free(tr("摆上", "Place"))
+            } else {
+                Tag::Price(decor.price(), s.life.dew >= decor.price())
+            };
+            cell(ui, p, size, decor.name(is_en()), tag, |painter, rect| {
+                decor_or_outfit_plate(painter, rect, p.is_dark);
+                scene::decor_icon(painter, rect.shrink(5.), decor, now, t);
+            })
+        });
+        if let Some(i) = picked {
+            self.decorate(Decor::ALL[i], ui.input(|i| i.time));
+        }
+    }
+
+    fn refuse(&mut self, reason: Refusal, time: f64) {
+        self.stage.play(Motion::Refuse, time);
+        self.say(lines::why(reason).to_owned(), time);
+    }
+
+    fn clock(&self, ui: &Ui) -> f32 {
+        if self.home.reduce_motion {
+            0.
+        } else {
+            (ui.input(|i| i.time) % 3600.) as f32
+        }
+    }
+
+    pub(super) fn badges(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet) {
+        let l = &s.life;
+        let (pages, books) = (l.pages, l.books);
+        let (hours, streak) = (f64::from(l.focus_minutes) / 60., l.streak);
+        ui.label(
+            RichText::new(crate::trf!(
+                "读了 {pages} 页 · 读完 {books} 份 · 专注 {hours:.1} 小时 · 连续 {streak} 天",
+                "{pages} pages · {books} finished · {hours:.1} h focused · {streak}-day streak"
+            ))
+            .size(12.5)
+            .color(p.text_secondary),
+        );
+        cells(ui, Badge::ALL.len(), |ui, i, size| {
+            let badge = Badge::ALL[i];
+            let (name, need) = badge.text(is_en());
+            let (now, goal) = s.badge_progress(badge);
+            let own = l.badges.contains(&badge);
+            let tag = if own {
+                Tag::Now(tr("已获得", "Earned"))
+            } else {
+                Tag::Locked(format!("{now} / {goal}"))
+            };
+            let r = cell(ui, p, size, name, tag, |painter, rect| {
+                medal(painter, rect, badge, own, p);
+            });
+            r.on_hover_text(need)
+        });
+    }
+}
+
+pub(crate) fn outfit_name(outfit: Outfit) -> &'static str {
+    match outfit {
+        Outfit::None => tr("不戴", "None"),
+        Outfit::Goggles => tr("护目镜", "Goggles"),
+        Outfit::Cap => tr("学位帽", "Graduation cap"),
+        Outfit::Halo => tr("星光环", "Star halo"),
+        Outfit::Bow => tr("领结", "Bow tie"),
+        Outfit::Scarf => tr("围巾", "Scarf"),
+        Outfit::Headphones => tr("耳机", "Headphones"),
+        Outfit::Santa => tr("圣诞帽", "Santa hat"),
+    }
+}
+
+pub(crate) fn wish_text(wish: Wish) -> String {
+    match wish {
+        Wish::Read(n) => crate::trf!("读 {n} 页", "Read {n} pages"),
+        Wish::Focus(n) => crate::trf!("专注 {n} 分钟", "Focus for {n} minutes"),
+        Wish::Pat(n) => crate::trf!("摸摸 {n} 次", "Pat {n} times"),
+        Wish::Feed(n) => crate::trf!("喂食 {n} 次", "Feed {n} times"),
+        Wish::Games(n) => crate::trf!("一起玩 {n} 次", "Play {n} times"),
+    }
+}
+
+fn medal(p: &egui::Painter, rect: Rect, badge: Badge, own: bool, palette: &YejianPalette) {
+    let mark = match badge {
+        Badge::FirstPage => tr("翻", "1p"),
+        Badge::HundredPages => tr("百", "100"),
+        Badge::ThousandPages => tr("千", "1k"),
+        Badge::FirstBook => tr("卷", "End"),
+        Badge::TenBooks => tr("架", "×10"),
+        Badge::FocusHour => tr("静", "1h"),
+        Badge::FocusDay => tr("定", "24h"),
+        Badge::Week => tr("七", "7d"),
+        Badge::Month => tr("月", "30d"),
+        Badge::Friend => tr("知", "Lv5"),
+        Badge::Gardener => tr("园", "×5"),
+        Badge::DewCatcher => tr("露", "30"),
+        Badge::SharpMemory => tr("记", "14"),
+        Badge::Playmate => tr("伴", "×20"),
+        Badge::Stylist => tr("衣", "×4"),
+        Badge::Gourmet => tr("食", "×50"),
+    };
+    let r = rect.width().min(rect.height()) * 0.46;
+    let hex = |k: f32| {
+        (0..6)
+            .map(|i| {
+                let a = std::f32::consts::PI * (i as f32 / 3. + 1. / 6.);
+                rect.center() + Vec2::angled(a) * r * k
+            })
+            .collect::<Vec<_>>()
+    };
+    let (fill, line, ink) = if own {
+        (color(0xd9a53c), color(0xf6dc97), Color32::WHITE)
+    } else {
+        (palette.divider, palette.divider, palette.text_muted)
+    };
+    p.add(egui::Shape::convex_polygon(
+        hex(1.),
+        fill,
+        egui::Stroke::NONE,
+    ));
+    p.add(egui::Shape::closed_line(
+        hex(0.82),
+        egui::Stroke::new(1.3, line),
+    ));
+    let size = if mark.is_ascii() || mark.starts_with('×') {
+        r * 0.62
+    } else {
+        r * 1.02
+    };
+    p.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        mark,
+        kai(size),
+        ink,
+    );
+}
+
+/// The line under an item's name.
+enum Tag<'a> {
+    Now(&'a str),
+    Free(&'a str),
+    Locked(String),
+    Price(u32, bool),
+}
+
+/// A grid that fits three to five square-ish cells in a row. Returns the one clicked.
+fn cells(
+    ui: &mut Ui,
+    count: usize,
+    mut draw: impl FnMut(&mut Ui, usize, Vec2) -> egui::Response,
+) -> Option<usize> {
+    const GAP: f32 = 7.;
+    let room = ui.available_width();
+    let columns = ((room / 84.) as usize).clamp(2, 5);
+    let size = vec2(
+        ((room - GAP * (columns - 1) as f32) / columns as f32).floor(),
+        92.,
+    );
+    let mut picked = None;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        for row in 0..count.div_ceil(columns) {
+            ui.horizontal(|ui| {
+                for i in row * columns..count.min((row + 1) * columns) {
+                    if draw(ui, i, size).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        }
+    });
+    picked
+}
+
+fn cell(
+    ui: &mut Ui,
+    p: &YejianPalette,
+    size: Vec2,
+    name: &str,
+    tag: Tag,
+    draw: impl FnOnce(&egui::Painter, Rect),
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let current = matches!(tag, Tag::Now(_));
+    let note = match &tag {
+        Tag::Now(s) | Tag::Free(s) => (*s).to_owned(),
+        Tag::Locked(s) => s.clone(),
+        Tag::Price(n, _) => n.to_string(),
+    };
+    r.widget_info(|| {
+        let price = if matches!(tag, Tag::Price(..)) {
+            tr(" 露珠", " dew")
+        } else {
+            ""
+        };
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            current,
+            format!("{name}, {note}{price}"),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(
+            rect,
+            12.,
+            if current {
+                p.accent.gamma_multiply(0.13)
+            } else if r.hovered() {
+                p.card_hover
+            } else {
+                p.badge_bg
+            },
+        );
+        let picture = Rect::from_center_size(
+            pos2(rect.center().x, rect.top() + 29.),
+            vec2((size.x - 14.).min(74.), 46.),
+        );
+        draw(&painter, picture);
+        let small = egui::FontId::proportional(12.);
+        let label = painter.layout(
+            name.to_owned(),
+            small.clone(),
+            p.text_primary,
+            f32::INFINITY,
+        );
+        // Long English names shrink to the cell instead of running out of it.
+        let label = if label.size().x > size.x - 6. {
+            let fit = 12. * (size.x - 6.) / label.size().x;
+            painter.layout(
+                name.to_owned(),
+                egui::FontId::proportional(fit.max(8.5)),
+                p.text_primary,
+                f32::INFINITY,
+            )
+        } else {
+            label
+        };
+        painter.galley(
+            pos2(rect.center().x - label.size().x * 0.5, rect.top() + 55.),
+            label,
+            p.text_primary,
+        );
+        let tint = match tag {
+            Tag::Now(_) => p.accent,
+            Tag::Free(_) => p.text_secondary,
+            Tag::Locked(_) | Tag::Price(_, false) => p.text_muted,
+            Tag::Price(_, true) => p.accent_warm,
+        };
+        let galley = painter.layout_no_wrap(note, small, tint);
+        let drop = if matches!(tag, Tag::Price(..)) {
+            12.
+        } else {
+            0.
+        };
+        let left = rect.center().x - (galley.size().x + drop) * 0.5;
+        if drop > 0. {
+            drop_icon(&painter, pos2(left + 4., rect.top() + 79.5), 5.);
+        }
+        painter.galley(pos2(left + drop, rect.top() + 72.), galley, tint);
+        glass_ui::focus_ring(ui, &r, rect, 12., p);
+    }
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A drop and a number.
+pub(super) fn dew_tag(ui: &mut Ui, p: &YejianPalette, text: &str) {
+    let font = egui::FontId::proportional(13.);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, p.text_primary);
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 15., 20.), Sense::hover());
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Label,
+            true,
+            crate::trf!("{text} 露珠", "{text} dew"),
+        )
+    });
+    drop_icon(ui.painter(), rect.left_center() + vec2(5., 0.), 6.);
+    ui.painter().galley(
+        pos2(rect.left() + 15., rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.text_primary,
+    );
+}

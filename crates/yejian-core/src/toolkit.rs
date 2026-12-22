@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::backend::PdfMetadata;
 use crate::error::{Result, YejianError};
+use crate::import::SourceFormat;
 
 /// Summary returned after creating or modifying a PDF via toolkit operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,9 +526,33 @@ fn extract_pages_from_doc(
     })
 }
 
+/// Load a PDF, or set any other supported file as one first. This is also how a book or a
+/// folder of pictures is saved as a PDF.
+fn load_document(path: &Path) -> Result<Document> {
+    let failed = |e: lopdf::Error| YejianError::Toolkit(e.to_string());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if matches!(
+        SourceFormat::from_name(&name),
+        None | Some(SourceFormat::Pdf)
+    ) {
+        return Document::load(path).map_err(failed);
+    }
+    let bytes = std::fs::read(path)?;
+    match SourceFormat::detect(&name, &bytes) {
+        None | Some(SourceFormat::Pdf) => Document::load_mem(&bytes).map_err(failed),
+        Some(format) => {
+            let made = crate::import::to_pdf(&bytes, &name, format, path.parent())?;
+            Document::load_mem(&made.pdf).map_err(failed)
+        }
+    }
+}
+
 /// Extract the selected 1-based page list (e.g. `"1-3,5,8-10"`) from `input` into `output`.
 pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<ToolkitOutputSummary> {
-    let doc = Document::load(input).map_err(|e| {
+    let doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
     let all_pages = doc.get_pages();
@@ -540,7 +565,7 @@ pub fn split_pdf(
     output_dir: &Path,
     mode: SplitMode,
 ) -> Result<Vec<ToolkitOutputSummary>> {
-    let doc = Document::load(input).map_err(|e| {
+    let doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
     let all_pages = doc.get_pages();
@@ -623,7 +648,7 @@ pub fn merge_pdfs(
     let mut file_start_pages: Vec<(String, u32)> = Vec::new();
 
     for path in inputs {
-        let mut doc = Document::load(path).map_err(|e| {
+        let mut doc = load_document(path).map_err(|e| {
             YejianError::Toolkit(format!("Failed to load input PDF {}: {e}", path.display()))
         })?;
         doc.renumber_objects_with(max_id);
@@ -764,7 +789,7 @@ pub fn rotate_pages_and_save(
     page_spec: Option<&str>,
     delta_degrees: i32,
 ) -> Result<ToolkitOutputSummary> {
-    let mut doc = Document::load(input).map_err(|e| {
+    let mut doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
     let page_map = doc.get_pages();
@@ -873,7 +898,7 @@ fn font_descriptor_is_embedded(doc: &Document, font_dict: &Dictionary) -> bool {
 /// Inspect detailed structural metadata, encryption state, SHA-256 checksum, and embedded fonts.
 pub fn inspect_pdf_details(input: &Path) -> Result<DetailedPdfInfo> {
     let checksum = compute_file_sha256(input)?;
-    let doc = Document::load(input).map_err(|e| {
+    let doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
 

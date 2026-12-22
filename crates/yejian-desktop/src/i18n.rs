@@ -93,6 +93,29 @@ macro_rules! trf {
     };
 }
 
+/// Core errors carry both languages as `English / 中文`. Show one of them.
+pub fn one_language(message: &str) -> &str {
+    match message.split_once(" / ") {
+        Some((en, zh)) if zh.chars().any(|c| c >= '\u{4e00}') => {
+            if is_en() {
+                en
+            } else {
+                zh
+            }
+        }
+        _ => message,
+    }
+}
+
+/// Characters that no font could draw, after a book was opened.
+pub fn missing_glyphs(count: usize) -> String {
+    trf!(
+        "{} 个字没有可用的字体，页面上会留空",
+        "No font for {} characters; they are blank on the page",
+        count
+    )
+}
+
 /// Localized name of a background preset, by id.
 pub fn background_name(id: &str, zh: &str) -> String {
     if is_en()
@@ -140,5 +163,7 @@ mod tests {
         set_lang(Lang::Zh);
         assert_eq!(tr("页", "Page"), "页");
         assert_eq!(background_name("sea_salt", "海盐"), "海盐");
+        assert_eq!(one_language("Wrong / 错误"), "错误");
+        assert_eq!(one_language("/a / b"), "/a / b");
     }
 }

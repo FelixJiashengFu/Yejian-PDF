@@ -8,9 +8,9 @@
 
 **我做页间 PDF，就是为了让自己拥有纯粹、安静、专注的阅读体验。**
 
-Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
+Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-mac-arm64.zip)
 
 [**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -20,21 +20,52 @@ Rust 原生桌面阅读器 · 液态玻璃界面 · Windows / macOS / iPad 网�
 
 <br>
 
-**[2.6.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.6.0)** · 新增离线 3D 宠物花园。五款伙伴可以自由拖动，滚轮或双指缩放，重新打开时记住位置和大小。
+**[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · 除 PDF 外，还能打开 EPUB、Word、Markdown、图片、漫画和代码，文字以矢量排版。重做左上角的印章与品牌条。宠物花园新增四季与昼夜、装饰、两款小游戏、每日愿望和 16 枚徽章。
+
+**2.6.0** · 新增离线 3D 宠物花园。五款伙伴可以自由拖动，滚轮或双指缩放，重新打开时记住位置和大小。
 
 **2.5.0** · 桌面端顶栏整合为三组液态玻璃胶囊并新增「界面」标签页，支持单标签页独立外观与防抖持久化；Web 与桌面端补齐按页手写撤销/重做、清空确认、渲染重试与密码弹窗（Web 笔迹改存 IndexedDB 并支持 JSON 备份）；MCP 内嵌阅读器支持 `/reader` 直开、即时预览滤镜、中英双语切换与结构化错误码，同时加固本地路径/URI 安全与无障碍体验。
 
 **macOS 2.4.1+** · 在访达中右键点选一份或多份 PDF，选择「打开方式 → 页间 PDF」。已打开的文件会切回原标签页。[设为默认阅读器](docs/INSTALL.zh-CN.md#在访达中打开-pdf)
 
-## 2.6 · 宠物花园
+## 2.7 · 不止 PDF
 
-从书架或顶栏「…」打开「宠物花园」，在四种苞苞和星环里选一只陪你读书。网页版阅读时从「外观 → 界面」进入。在书架和阅读页上，按住伙伴就能拖动，滚轮或双指捏合可以调整大小。位置和大小会自动保存。在花园里拖动可转身，轻点可摸摸它。喂食、玩耍可以增进亲密度，逐步解锁护目镜、学位帽和星光环。手写时伙伴会自动收起。
+把文件拖进窗口，或按 `⌘O` / `Ctrl+O` 选取，页间会在本机把它排成页面，再用同一套引擎显示。目录、搜索、双页、纸墨、手写和书签照常使用，原文件不会改动。
+
+| 类型 | 格式 |
+| --- | --- |
+| 电子书 | EPUB、FB2、TXT |
+| 文稿 | Word（`.docx`）、Markdown、HTML、CSV、TSV |
+| 图片与漫画 | PNG、JPEG、WebP、GIF、BMP、TIFF、SVG、CBZ |
+| 代码与配置 | Rust、Python、JavaScript、C/C++、Java、Go、JSON、YAML 等，用等宽字体排版 |
+
+文字、公式、表格和 SVG 都是矢量，放大到 500% 依旧清楚。JPEG 原样嵌入，其他图片无损保存。
+
+![页间打开 EPUB 版《呐喊》，双页对开，左上角是新的印章与品牌条](media/v2.7/epub.webp)
+
+![Markdown 笔记以 230% 显示，文字与公式边缘清晰](media/v2.7/sharp.webp)
+
+[各格式的显示方式与限制](docs/FEATURES.zh-CN.md#支持的文件格式)
+
+## 2.7 · 宠物花园
+
+从书架或顶栏「…」打开「宠物花园」，在四种苞苞和星环里选一只陪你读书。网页版阅读时从「外观 → 界面」进入。
+
+- **会动的伙伴**　伙伴会呼吸、张望、打盹、抱着书看，也会跟着指针转头。阅读时它就在页边，按住可以拖动，滚轮或双指调整大小。
+- **读书攒露珠**　每读一页、读完一份文档、完成一次番茄钟或专注飞行，都会得到露珠。露珠可以换围巾、耳机等配饰，也可以换石灯笼、池塘、风车和彩虹来布置花园。
+- **四季与昼夜**　花园跟随日期和时间变化。冬天飘雪，池塘结冰，入夜后石灯笼和篝火会亮起来。
+- **两款小游戏**　「接露珠」限时三十秒，「元素翻牌」要给八种元素的符号和名称配对。
+- **愿望与徽章**　每天三个小愿望，另有 16 枚徽章记录阅读、专注和陪伴。
 
 [养成规则与存档位置](docs/FEATURES.zh-CN.md#宠物花园) · [MolAstria 原项目](https://github.com/FelixJiashengFu/chem-research-molastria/tree/48ffd60fc936205a5b9149eb16a9a0036085fb49/public/pet) · [素材使用说明](crates/yejian-desktop/assets/pet/TRADEMARKS.md)
 
 <p>
-  <img src="media/pets/mac-adopt.webp" width="49%" alt="在浅色书架选择并命名宠物">
-  <img src="media/pets/mac-night.webp" width="49%" alt="夜读时照料戴着学位帽的胭脂苞苞">
+  <img src="media/v2.7/garden.webp" width="49%" alt="冬日花园里系着围巾的苞苞，旁边是照料页与今天的小愿望">
+  <img src="media/v2.7/night.webp" width="49%" alt="夜晚的花园，星环戴着耳机，旁边是装饰商店">
+</p>
+<p>
+  <img src="media/v2.7/catch.webp" width="49%" alt="接露珠小游戏">
+  <img src="media/v2.7/memory.webp" width="49%" alt="元素翻牌小游戏">
 </p>
 
 ## 2.4 · 从书页到云端
@@ -133,7 +164,7 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 
 在 iPad 的 Safari 里打开 [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/)，点「分享 → 添加到主屏幕」，页间就像 App 一样从主屏幕启动，离线也能用。网页版和桌面端是同一套 Rust 代码：同样的液态玻璃界面、楷体品牌条、24 种背景与 15 种纸墨，编译成 WebAssembly 在本机运行。
 
-- **打开文件**：从「文件」App、iCloud 云盘或其他 App 的存储里选 PDF，也可以在分屏时直接拖进来。文件只在设备上打开，不会上传。
+- **打开文件**：从「文件」App、iCloud 云盘或其他 App 的存储里选 PDF、EPUB、Word、Markdown、图片等文件，也可以在分屏时直接拖进来。文件只在设备上打开，不会上传。
 - **缩放**：双指捏合，以手指中心为锚点平滑缩放；外接键盘和触控板同样支持 ⌘ + 滚轮与捏合。
 - **Apple Pencil 手写**：笔尖一碰页面就能写，手指照常滚动；笔迹保存在浏览器本地。
 - **记住进度**：每本书读到哪一页与专注飞行护照记录均保存在浏览器本地，下次打开自动续读。
@@ -162,7 +193,7 @@ cargo build --workspace --release --locked
 
 | 路径 | 内容 |
 | --- | --- |
-| [`crates/yejian-core`](crates/yejian-core) | PDF 引擎、纸墨与渲染、搜索、工具箱、存储 |
+| [`crates/yejian-core`](crates/yejian-core) | PDF 引擎、多格式导入、纸墨与渲染、搜索、工具箱、存储 |
 | [`crates/yejian-desktop`](crates/yejian-desktop) | 原生桌面应用 `yejian-pdf`；液态玻璃在 `glass.rs`（光学与弹簧）和 `glass_ui.rs`（控件） |
 | [`crates/yejian-web`](crates/yejian-web) | iPad / 浏览器网页版（WebAssembly），与桌面端共用界面代码 |
 | [`crates/yejian-mcp`](crates/yejian-mcp) | MCP 服务与命令行 `yejian-pdf-mcp` |

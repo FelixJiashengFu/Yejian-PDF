@@ -26,7 +26,7 @@ use yejian_core::{
 /// Maximum number of expanded pages accepted in a single `record_session` MCP call.
 const MAX_SESSION_VISITED_PAGES: usize = 1_000;
 
-use crate::pdf_loader::{format_bytes, load_pdf_source};
+use crate::pdf_loader::{format_bytes, load_pdf_source, require_document_path};
 use crate::protocol::McpServer;
 use crate::tools::{
     count_outline_nodes, extract_pdf_source_args, get_opt_bool, get_opt_f32, get_opt_f64,
@@ -1073,6 +1073,7 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
                 .ok_or_else(|| anyhow!("Parameter \"file_path\" is required for action=inspect"))?;
             let details = tokio::task::spawn_blocking(move || -> Result<_> {
                 let safe = resolve_safe_local_path(&raw, &allowed)?;
+                require_document_path(&safe)?;
                 Ok(inspect_pdf_details(&safe)?)
             })
             .await??;
@@ -1088,6 +1089,7 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
                 .ok_or_else(|| anyhow!("Parameter \"pages\" is required for action=extract"))?;
             let summary = tokio::task::spawn_blocking(move || -> Result<_> {
                 let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
+                require_document_path(&safe_in)?;
                 let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
                 Ok(extract_pages(&safe_in, &safe_out, &pages)?)
             })
@@ -1134,6 +1136,7 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
             };
             let (out_dir_display, outputs) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
+                require_document_path(&safe_in)?;
                 let safe_dir = resolve_safe_local_path(&raw_dir, &allowed)?;
                 let out_dir_display = safe_dir.display().to_string();
                 let outputs = split_pdf(&safe_in, &safe_dir, split_mode)?;
@@ -1170,7 +1173,9 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
             let summary = tokio::task::spawn_blocking(move || -> Result<_> {
                 let mut safe_inputs: Vec<PathBuf> = Vec::with_capacity(raw_items.len());
                 for item in &raw_items {
-                    safe_inputs.push(resolve_safe_local_path(item, &allowed)?);
+                    let safe = resolve_safe_local_path(item, &allowed)?;
+                    require_document_path(&safe)?;
+                    safe_inputs.push(safe);
                 }
                 let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
                 let refs: Vec<&std::path::Path> =
@@ -1191,6 +1196,7 @@ pub async fn tool_pdf_toolkit(server: &McpServer, args: &Map<String, Value>) -> 
             let pages = get_opt_str(args, "pages");
             let summary = tokio::task::spawn_blocking(move || -> Result<_> {
                 let safe_in = resolve_safe_local_path(&raw_in, &allowed)?;
+                require_document_path(&safe_in)?;
                 let safe_out = resolve_safe_local_path(&raw_out, &allowed)?;
                 Ok(rotate_pages_and_save(
                     &safe_in,

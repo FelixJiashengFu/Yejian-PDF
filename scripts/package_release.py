@@ -153,12 +153,30 @@ def package_mac(build, pdfium, package, version):
         plistlib.dump({
             "CFBundleDevelopmentRegion": "zh_CN",
             "CFBundleDisplayName": "页间 PDF",
+            # "Alternate" offers the reader under Open With and never takes over a type.
             "CFBundleDocumentTypes": [{
-                "CFBundleTypeName": "PDF Document",
+                "CFBundleTypeName": name,
                 "CFBundleTypeRole": "Viewer",
-                "LSItemContentTypes": ["com.adobe.pdf"],
                 "LSHandlerRank": "Alternate",
-            }],
+                **types,
+            } for name, types in (
+                ("PDF Document", {"LSItemContentTypes": ["com.adobe.pdf"]}),
+                ("Book or Document", {"LSItemContentTypes": [
+                    "org.idpf.epub-container",
+                    "org.openxmlformats.wordprocessingml.document",
+                    "public.html",
+                    "public.plain-text",
+                    "public.comma-separated-values-text",
+                ]}),
+                ("Picture", {"LSItemContentTypes": [
+                    "public.png", "public.jpeg", "org.webmproject.webp", "com.compuserve.gif",
+                    "com.microsoft.bmp", "public.tiff", "public.svg-image",
+                ]}),
+                # These have no system type.
+                ("Markdown, FictionBook or Comic", {
+                    "CFBundleTypeExtensions": ["md", "markdown", "fb2", "cbz"],
+                }),
+            )],
             "CFBundleExecutable": desktop.name,
             "CFBundleIconFile": "Yejian.icns",
             "CFBundleIdentifier": "io.github.felixjiashengfu.yejian-pdf.rust",

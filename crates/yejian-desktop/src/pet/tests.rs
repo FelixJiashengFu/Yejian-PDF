@@ -187,7 +187,7 @@ fn choosing_an_outfit_obeys_bond_thresholds() {
     let mut test = TestGarden::new(1024., 760.);
     test.click("领养", "Adopt");
     test.click("装扮", "Dress up");
-    test.click("护目镜  Lv.2", "Goggles  Lv.2");
+    test.click("护目镜", "Goggles");
     assert_eq!(test.garden.home.pet.as_ref().unwrap().acc, Outfit::None);
     test.garden.home.pet.as_mut().unwrap().xp = 20;
     test.click("护目镜", "Goggles");
@@ -280,4 +280,123 @@ fn wheel_and_zoom_only_resize_the_hovered_pet() {
     t.frame(vec![Event::PointerMoved(pos2(140., 100.)), Event::Zoom(3.)]);
     assert_eq!(after, t.garden.home.buddy);
     assert!(!t.garden.bubble);
+}
+
+fn with_dew(dew: u32) -> TestGarden {
+    let mut t = TestGarden::new(1024., 760.);
+    t.click("领养", "Adopt");
+    t.garden.home.pet.as_mut().unwrap().life.dew = dew;
+    t
+}
+
+#[test]
+fn reading_counts_pages_that_stay_on_screen() {
+    let mut t = TestGarden::with_buddy();
+    let ctx = t.ctx.clone();
+    let start = t.garden.home.pet.as_ref().unwrap().life.clone();
+    let look = |t: &mut TestGarden, page: u32, seconds: f64| {
+        for _ in 0..(seconds / 0.04) as usize {
+            let pages = OpenPages {
+                key: 42,
+                first: page,
+                last: page,
+                total: 6,
+            };
+            t.garden.reading(&ctx, Some(pages));
+            t.frame(vec![]);
+        }
+    };
+    let saves = t.saves;
+    look(&mut t, 1, 6.);
+    look(&mut t, 1, 6.);
+    look(&mut t, 2, 2.);
+    let pages = |t: &TestGarden| t.garden.home.pet.as_ref().unwrap().life.pages;
+    assert_eq!(pages(&t), 1, "one page, counted once; a glance is not reading");
+    assert_eq!(t.saves, saves + 1);
+    look(&mut t, 3, 6.);
+    look(&mut t, 6, 6.);
+    let life = t.garden.home.pet.as_ref().unwrap().life.clone();
+    assert_eq!((life.pages, life.books), (3, 1));
+    // Three pages, one book and two badges.
+    assert_eq!(life.dew, start.dew + 3 + 12 + 30);
+    assert!(t.garden.message.as_ref().unwrap().0.lines().count() == 2);
+    t.garden.open = true;
+    look(&mut t, 5, 8.);
+    assert_eq!(pages(&t), 3, "the garden covers the page");
+    t.garden.open = false;
+    t.garden.focused(&ctx, 25 * 60);
+    t.frame(vec![]);
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().life.focus_minutes, 25);
+}
+
+#[test]
+fn the_shop_sells_places_and_puts_away() {
+    let mut t = with_dew(40);
+    t.click("布置", "Garden");
+    t.click("风车", "Windmill");
+    let life = |t: &TestGarden| t.garden.home.pet.as_ref().unwrap().life.clone();
+    assert!(life(&t).decor.is_empty(), "too expensive");
+    t.click("书堆", "Book pile");
+    assert_eq!(life(&t).dew, 20);
+    assert!(life(&t).shows(yejian_core::pet::Decor::Books));
+    t.click("书堆", "Book pile");
+    assert!(!life(&t).shows(yejian_core::pet::Decor::Books));
+    assert_eq!(life(&t).dew, 20);
+    t.garden.home.pet.as_mut().unwrap().life.dew = 45;
+    t.click("装扮", "Dress up");
+    t.click("围巾", "Scarf");
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().acc, Outfit::Scarf);
+    assert_eq!(life(&t).dew, 0);
+}
+
+#[test]
+fn games_start_end_with_a_prize_and_escape_returns_to_the_garden() {
+    let escape = |t: &mut TestGarden| {
+        t.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    };
+    let mut t = with_dew(0);
+    t.click("游戏", "Games");
+    t.click("开始", "Start");
+    assert!(t.garden.play.is_some());
+    escape(&mut t);
+    assert!(t.garden.play.is_none() && t.garden.open);
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().life.games, 0);
+    t.click("开始", "Start");
+    // Thirty seconds of frames, leaf in the middle.
+    for _ in 0..900 {
+        t.frame(vec![]);
+    }
+    let pet = t.garden.home.pet.as_ref().unwrap();
+    assert_eq!(pet.life.games, 1);
+    assert!(t.garden.prize.is_some());
+    t.click("再玩一次", "Play again");
+    assert!(t.garden.prize.is_none() && t.garden.play.is_some());
+    escape(&mut t);
+    escape(&mut t);
+    assert!(!t.garden.open);
+}
+
+#[test]
+fn every_tab_fits_a_phone_and_a_laptop() {
+    for (w, h) in [(320., 640.), (1024., 700.)] {
+        let mut t = TestGarden::new(w, h);
+        t.click("领养", "Adopt");
+        for tab in 0..6 {
+            t.garden.tab = tab;
+            for _ in 0..4 {
+                t.frame(vec![]);
+            }
+            let rect = t
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("yejian-garden")))
+                .unwrap();
+            assert!(t.screen.contains_rect(rect), "tab {tab} at {w}: {rect:?}");
+        }
+    }
 }

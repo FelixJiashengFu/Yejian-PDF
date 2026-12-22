@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, Stroke, TextStyle, Visuals};
-use yejian_core::{Polarity, UiTone};
+use yejian_core::{Polarity, UiTone, import::KAI_FONT};
 
 use crate::glass::{Glass, Surface};
 
@@ -14,7 +14,6 @@ pub mod art;
 
 /// Iconic Yejian vermilion seal color (`页` stamp).
 pub const YEJIAN_SEAL_BG: Color32 = Color32::from_rgb(194, 70, 56);
-pub const YEJIAN_SEAL_BORDER: Color32 = Color32::from_rgb(218, 96, 80);
 pub const YEJIAN_SEAL_INK: Color32 = Color32::from_rgb(252, 246, 240);
 
 /// Complete adaptive palette derived from active background polarity & user `UiTone`.
@@ -144,8 +143,6 @@ pub fn resolve_ui_is_dark(tone: UiTone, bg_polarity: Polarity) -> bool {
     }
 }
 
-/// Bundled Kaishu face for Chinese (subset of AR PL UKai, Arphic Public License).
-static KAI_FONT: &[u8] = include_bytes!("../assets/fonts/YejianKai.ttf");
 /// Latin companion of the Kaishu face (subset of LXGW WenKai Medium, SIL OFL).
 static KAI_LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/YejianKaiLatin.ttf");
 /// Bundled script face (subset of Great Vibes, SIL OFL) for the optional English subtitle.

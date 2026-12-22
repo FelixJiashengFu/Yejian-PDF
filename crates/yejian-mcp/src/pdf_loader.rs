@@ -19,7 +19,7 @@ use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
 use yejian_core::{
-    MAX_REMOTE_REDIRECTS, PdfEngine, ValidatedRemoteUrl, YejianDocument, YejianError,
+    MAX_REMOTE_REDIRECTS, PdfEngine, SourceFormat, ValidatedRemoteUrl, YejianDocument, YejianError,
     resolve_safe_local_path, validate_pdf_magic_header, validate_redirect_hop,
     validate_remote_pdf_url,
 };
@@ -255,6 +255,34 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Allow books, documents and pictures.
+///
+/// Source code, configuration and data files stay closed: this server is for reading
+/// documents and must not become a general way to read a user's files.
+pub fn require_document(name: &str, bytes: &[u8]) -> std::result::Result<(), YejianError> {
+    match SourceFormat::detect(name, bytes) {
+        None | Some(SourceFormat::Pdf) => validate_pdf_magic_header(bytes),
+        Some(format) if format.is_document() => Ok(()),
+        Some(_) => Err(YejianError::InvalidPath(format!(
+            "\"{name}\" is not a document. Use PDF, EPUB, DOCX, FB2, Markdown, HTML, SVG, CBZ or a picture"
+        ))),
+    }
+}
+
+/// The same rule for toolbox inputs, which are read by path.
+pub fn require_document_path(path: &Path) -> std::result::Result<(), YejianError> {
+    use std::io::Read as _;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match SourceFormat::from_name(&name) {
+        Some(format) if !format.is_document() => {
+            let mut head = Vec::new();
+            fs::File::open(path)?.take(1024).read_to_end(&mut head)?;
+            require_document(&name, &head)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Load a PDF from cache (`doc_id` or source key) or from exactly one of `file_path`, `pdf_url`, `pdf_base64`, `use_sample`.
 pub async fn load_pdf_source(
     args: &PdfSourceArgs,
@@ -348,11 +376,11 @@ pub async fn load_pdf_source(
         let engine = Arc::clone(engine);
         let loaded = tokio::task::spawn_blocking(move || -> std::result::Result<_, YejianError> {
             let bytes = fs::read(&safe_path)?;
-            validate_pdf_magic_header(&bytes)?;
             let file_name = safe_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "document.pdf".to_string());
+            require_document(&file_name, &bytes)?;
             let doc = engine.open_bytes(bytes, file_name, password.as_deref())?;
             let resolved_str = safe_path.display().to_string();
             Ok(LoadedPdf {
@@ -433,13 +461,13 @@ pub async fn load_pdf_source(
                     max_bytes: max_pdf_bytes as u64,
                 });
             }
-            validate_pdf_magic_header(&bytes)?;
             let safe_name = file_name_arg
                 .as_deref()
                 .and_then(|s| Path::new(s.trim()).file_name())
                 .map(|s| s.to_string_lossy().into_owned())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "uploaded.pdf".to_string());
+            require_document(&safe_name, &bytes)?;
             let doc = engine.open_bytes(bytes, safe_name, password.as_deref())?;
             let resolved_location = format!("base64://{}", doc.doc_key());
             Ok(LoadedPdf {
@@ -801,6 +829,23 @@ mod tests {
         assert_ne!(d_empty, d_secret);
         assert_ne!(d_secret, d_other);
         assert_eq!(d_secret, hash_password(Some("secret")));
+    }
+
+    #[test]
+    fn only_documents_pass_the_gate() {
+        assert!(require_document("a.pdf", b"%PDF-1.7\n").is_ok());
+        assert!(require_document("notes.md", b"# Title").is_ok());
+        assert!(require_document("data.json", b"%PDF-1.7\n").is_ok());
+        for name in ["config.json", "id.toml", "run.sh", "log.txt", "rows.csv", ".env", "key"] {
+            assert!(require_document(name, b"SECRET=1").is_err(), "{name}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, b"{}").unwrap();
+        assert!(require_document_path(&path).is_err());
+        let path = dir.path().join("notes.md");
+        fs::write(&path, b"# Title").unwrap();
+        assert!(require_document_path(&path).is_ok());
     }
 
     #[tokio::test]

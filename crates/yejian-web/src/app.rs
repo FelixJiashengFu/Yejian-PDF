@@ -18,7 +18,7 @@ use yejian_core::{
 
 use crate::a11y::{
     A11yAction, A11yBridge, A11yDrawerTab, A11ySnapshot, GardenSnapshot, PageTextSection,
-    PetControl, normalize_page_text,
+    PetControl, PetSnapshot, normalize_page_text,
 };
 use crate::flight::{
     FlightDocContext, FlightUiAction, FocusFlightController, show_flight_mini_hud,
@@ -377,6 +377,26 @@ pub struct WebReaderApp {
     pan: Vec2,
 }
 
+fn wardrobe_label(pet: &yejian_core::pet::Pet, outfit: yejian_core::pet::Outfit) -> String {
+    let name = crate::pet::outfit_name(outfit);
+    let price = outfit.price();
+    if price > 0 && !pet.can_wear(outfit) {
+        crate::trf!("购买{name}，{price} 露珠", "Buy {name} for {price} dew")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn decor_label(pet: &yejian_core::pet::Pet, decor: yejian_core::pet::Decor) -> String {
+    let name = decor.name(crate::i18n::is_en());
+    let price = decor.price();
+    if pet.life.decor.contains(&decor) {
+        name.to_owned()
+    } else {
+        crate::trf!("购买{name}，{price} 露珠", "Buy {name} for {price} dew")
+    }
+}
+
 impl WebReaderApp {
     pub fn new(cc: &eframe::CreationContext<'_>, dev: DevArgs, a11y: A11yBridge) -> Self {
         configure_fonts_and_base_style(&cc.egui_ctx);
@@ -564,8 +584,11 @@ impl WebReaderApp {
                 self.page_jump_editing = false;
                 self.page_jump_buf.clear();
                 self.page_jump_focus_requested = false;
+                let missing = doc.missing_glyphs();
                 self.doc = Some(OpenDoc { doc, sizes });
-                if start > 1 && self.dev.page.is_none() {
+                if missing > 0 {
+                    self.toast(ctx, crate::i18n::missing_glyphs(missing));
+                } else if start > 1 && self.dev.page.is_none() {
                     let msg = crate::trf!("从第 {} 页继续阅读", "Resuming at page {}", start);
                     self.toast(ctx, msg);
                 }
@@ -596,7 +619,11 @@ impl WebReaderApp {
             }
             Err(e) => {
                 self.password_modal = None;
-                let msg = crate::trf!("无法打开 PDF：{}", "Could not open PDF: {}", e);
+                let msg = crate::trf!(
+                    "无法打开：{}",
+                    "Could not open: {}",
+                    crate::i18n::one_language(&e.to_string())
+                );
                 self.toast_error(ctx, msg);
             }
         }
@@ -1172,11 +1199,9 @@ impl WebReaderApp {
                         _ if !self.garden.open => continue,
                         PetControl::Adopt(kind) => self.garden.adopt(kind, now, time),
                         PetControl::Care(action) => self.garden.act(action, now, time),
-                        PetControl::Wear(acc) => {
-                            if let Some(s) = &mut self.garden.home.pet {
-                                s.wear(acc);
-                            }
-                        }
+                        PetControl::Wear(acc) => self.garden.wear(acc, time),
+                        PetControl::Decorate(decor) => self.garden.decorate(decor, time),
+                        PetControl::Collect(wish) => self.garden.collect(wish, now, time),
                         PetControl::Buddy(on) => {
                             self.garden.home.hide_buddy = !on;
                             self.garden.home.hidden_on = None;
@@ -1191,11 +1216,11 @@ impl WebReaderApp {
                     self.settings.brand_collapsed = !self.settings.brand_collapsed;
                 }
                 A11yAction::OpenPdf => {
-                    self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
-                    platform::pick_pdf(&self.inbox, ctx);
+                    self.start_loading(tr("正在打开…", "Opening…"));
+                    platform::pick_file(&self.inbox, ctx);
                 }
                 A11yAction::OpenSample => {
-                    self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
+                    self.start_loading(tr("正在载入示例…", "Loading the sample…"));
                     platform::fetch_sample(&self.inbox, ctx);
                 }
                 A11yAction::ToggleFlight => {
@@ -1293,28 +1318,49 @@ impl WebReaderApp {
         } else if self.loading {
             self.loading_status
                 .clone()
-                .unwrap_or_else(|| tr("正在载入 PDF…", "Loading PDF…").to_string())
+                .unwrap_or_else(|| tr("正在载入…", "Loading…").to_string())
         } else {
             String::new()
         };
         let garden = (self.garden.open && self.password_modal.is_none() && !self.focus_flight.open)
             .then(|| {
+                use yejian_core::pet::{Decor, Outfit};
                 let now = (current_unix_secs_f64() * 1000.) as i64;
                 let home = &self.garden.home;
                 GardenSnapshot {
                     pet: home.pet.as_ref().map(|pet| {
                         let s = pet.at(now);
                         let stats = crate::trf!(
-                            "{} · {} 级 · 饱腹 {:.0} · 心情 {:.0} · 精力 {:.0} · 亲密度 {}",
-                            "{} · Level {} · Fullness {:.0} · Joy {:.0} · Energy {:.0} · Bond {}",
+                            "{} · {} 级 · 饱腹 {:.0} · 心情 {:.0} · 精力 {:.0} · 亲密度 {} · 露珠 {}",
+                            "{} · Level {} · Fullness {:.0} · Joy {:.0} · Energy {:.0} · Bond {} · Dew {}",
                             s.name,
                             s.level(),
                             s.full,
                             s.joy,
                             s.energy,
-                            s.xp
+                            s.xp,
+                            s.life.dew
                         );
-                        (stats, s.level(), s.asleep, s.acc)
+                        let day = yejian_core::pet::local_day(now);
+                        let wishes = s.wishes(&day);
+                        PetSnapshot {
+                            stats,
+                            asleep: s.asleep,
+                            outfit: s.acc,
+                            outfits: Outfit::ALL.map(|o| {
+                                (o, wardrobe_label(&s, o), s.level() >= o.unlock_at())
+                            }),
+                            decor: Decor::ALL.map(|d| (d, decor_label(&s, d), s.life.shows(d))),
+                            wishes: std::array::from_fn(|i| {
+                                let wish = wishes[i];
+                                let done = s.wish_progress(wish, &day);
+                                let goal = wish.goal();
+                                (
+                                    format!("{} {done}/{goal}", crate::pet::wish_text(wish)),
+                                    done >= goal && !s.wish_granted(i, &day),
+                                )
+                            }),
+                        }
                     }),
                     buddy: !home.hide_buddy
                         && !home
@@ -1365,7 +1411,7 @@ impl WebReaderApp {
                     ui,
                     &seal_resp,
                     seal,
-                    (seal.width() * 0.3).clamp(3.0, 10.0),
+                    seal.width() * 0.21,
                     palette,
                 );
                 let tip = if self.settings.brand_collapsed {
@@ -1409,20 +1455,14 @@ impl WebReaderApp {
                     ui.add_space(6.0);
                     glass_ui::vdivider(ui, palette, 18.0);
                     ui.add_space(6.0);
-                    let name = doc.doc.file_name().to_string();
-                    ui.label(
-                        RichText::new(truncate(&name, if narrow { 14 } else { 36 }))
-                            .font(kai(14.5))
-                            .color(palette.text_primary),
+                    let name = doc.doc.title();
+                    crate::icons::document_label(
+                        ui,
+                        palette,
+                        &truncate(&name, 36),
+                        doc.doc.source_format(),
+                        doc.doc.page_count(),
                     );
-                    if !narrow {
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(crate::trf!("{} 页", "{} pages", doc.doc.page_count()))
-                                .font(kai(12.0))
-                                .color(palette.text_muted),
-                        );
-                    }
                 }
                 ui.add_space(8.0);
             });
@@ -1465,15 +1505,15 @@ impl WebReaderApp {
                     if glass_ui::icon_button(
                         ui,
                         IconKind::OpenFolder,
-                        tr("打开 PDF", "Open PDF"),
+                        tr("打开文件", "Open file"),
                         false,
                         palette,
                         30.0,
                     )
                     .clicked()
                     {
-                        self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
-                        platform::pick_pdf(&self.inbox, ui.ctx());
+                        self.start_loading(tr("正在打开…", "Opening…"));
+                        platform::pick_file(&self.inbox, ui.ctx());
                     }
                     if self.doc.is_some()
                         && glass_ui::icon_button(
@@ -1633,11 +1673,11 @@ impl WebReaderApp {
                     use crate::style::art::{StartAction, frontispiece};
                     match frontispiece(ui, width, palette) {
                         Some(StartAction::Open) => {
-                            self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
-                            platform::pick_pdf(&self.inbox, ui.ctx());
+                            self.start_loading(tr("正在打开…", "Opening…"));
+                            platform::pick_file(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Sample) => {
-                            self.start_loading(tr("正在载入示例 PDF…", "Loading sample PDF…"));
+                            self.start_loading(tr("正在载入示例…", "Loading the sample…"));
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Pet) => self.garden.visit(),
@@ -2297,6 +2337,7 @@ impl eframe::App for WebReaderApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.focus_flight.is_flying() {
             if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
+                self.garden.focused(ctx, rec.actual_secs);
                 self.settings.flight_log = self.focus_flight.log.clone();
                 let city = find_airport(&rec.to_iata)
                     .map(|a| {
@@ -2432,6 +2473,16 @@ impl eframe::App for WebReaderApp {
         };
         self.show_toast(&ctx, &hud_chrome, &palette);
 
+        let pages = self.doc.as_ref().map(|d| {
+            let total = d.doc.page_count();
+            crate::pet::OpenPages {
+                key: yejian_core::pet::book_key(d.doc.file_name(), total),
+                first: self.current_page,
+                last: self.current_page,
+                total,
+            }
+        });
+        self.garden.reading(&ctx, pages);
         let mut garden_input = false;
         if self.password_modal.is_none() && !self.focus_flight.open {
             garden_input = self.garden.handles_keyboard(&ctx);
@@ -2502,8 +2553,8 @@ impl eframe::App for WebReaderApp {
             }
         } else if !typing && !self.focus_flight.open && self.password_modal.is_none() {
             if k_open {
-                self.start_loading(tr("正在打开 PDF…", "Opening PDF…"));
-                platform::pick_pdf(&self.inbox, &ctx);
+                self.start_loading(tr("正在打开…", "Opening…"));
+                platform::pick_file(&self.inbox, &ctx);
             }
             if k_g {
                 self.focus_flight.open = true;

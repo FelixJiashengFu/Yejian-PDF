@@ -1,4 +1,4 @@
-//! Getting PDF bytes into the reader: the system file picker and the bundled sample.
+//! Getting file bytes into the reader: the system file picker and the bundled sample.
 //!
 //! In the browser both are asynchronous (a file `<input>` and `fetch`); the results land in an
 //! [`Inbox`] that the app drains every frame.
@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-/// Outcome of an asynchronous PDF load or file picker request.
+/// Outcome of an asynchronous file load or file picker request.
 pub enum Incoming {
-    /// A PDF finished loading with its file name and raw bytes.
+    /// A file finished loading with its file name and raw bytes.
     Loaded { name: String, bytes: Vec<u8> },
     /// The user dismissed the file picker without choosing a file.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -41,14 +41,12 @@ pub const SAMPLE_FILE: &str = "nahan-luxun.pdf";
 
 /// Show the system file picker (on iPad: the Files app, iCloud Drive, other apps' storage).
 #[cfg(target_arch = "wasm32")]
-pub fn pick_pdf(inbox: &Inbox, ctx: &egui::Context) {
+pub fn pick_file(inbox: &Inbox, ctx: &egui::Context) {
     let inbox = inbox.clone();
     let ctx = ctx.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let picked = rfd::AsyncFileDialog::new()
-            .add_filter("PDF", &["pdf", "PDF"])
-            .pick_file()
-            .await;
+        // No filter: iPadOS greys out extensions that no installed app has registered.
+        let picked = rfd::AsyncFileDialog::new().pick_file().await;
         match picked {
             Some(file) => {
                 let name = file.file_name();
@@ -64,7 +62,7 @@ pub fn pick_pdf(inbox: &Inbox, ctx: &egui::Context) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn pick_pdf(inbox: &Inbox, _ctx: &egui::Context) {
+pub fn pick_file(inbox: &Inbox, _ctx: &egui::Context) {
     inbox.push(Incoming::Error(
         "The native development build opens files from the command line.".into(),
     ));
@@ -127,7 +125,7 @@ pub fn read_dropped(file: egui::DroppedFileHandle, inbox: &Inbox, ctx: &egui::Co
         .path()
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "document.pdf".into());
+        .unwrap_or_else(|| "document".into());
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = ctx;

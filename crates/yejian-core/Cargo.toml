@@ -26,6 +26,18 @@ url.workspace = true
 directories.workspace = true
 jiff.workspace = true
 uuid.workspace = true
+krilla.workspace = true
+krilla-svg.workspace = true
+usvg.workspace = true
+rustybuzz.workspace = true
+unicode-linebreak.workspace = true
+epaint_default_fonts.workspace = true
+html5gum.workspace = true
+pulldown-cmark.workspace = true
+roxmltree.workspace = true
+zip.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

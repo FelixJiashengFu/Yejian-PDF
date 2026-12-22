@@ -1,13 +1,17 @@
 //! Crisp custom vector icons rendered via `egui::Painter` — zero broken OS emoji glyphs.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2,
+    vec2,
 };
 
 use eframe::emath::GuiRounding as _;
 
-use crate::glass::{Glass, Surface};
-use crate::style::{YEJIAN_SEAL_BG, YEJIAN_SEAL_BORDER, YEJIAN_SEAL_INK, YejianPalette};
+use crate::style::{YEJIAN_SEAL_INK, YejianPalette};
+
+/// Ends of the seal gradient, as in `assets/icon.svg`.
+const SEAL_TOP: Color32 = Color32::from_rgb(210, 80, 63);
+const SEAL_LOW: Color32 = Color32::from_rgb(178, 58, 45);
 
 /// All vector icons used across Yejian PDF's toolbars, drawers, and modals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,29 +62,67 @@ pub enum IconKind {
     Alert,
 }
 
-/// Paint the iconic Yejian vermilion seal (`页`) as a drop of tinted glass.
+/// Paint the vermilion seal of the app icon: the same red, corners, inner line and 页.
 pub fn draw_yejian_seal(painter: &egui::Painter, rect: Rect) {
-    let radius = (rect.width() * 0.3).clamp(3.0, 10.0);
-    let glass = Glass::new(Surface::Lens, false)
-        .radius(radius)
-        .tint(YEJIAN_SEAL_BG)
-        .elevation(0.8);
-    painter.add(glass.shape(painter.ctx(), rect));
+    let side = rect.width().min(rect.height());
+    let rect = Rect::from_center_size(rect.center(), Vec2::splat(side))
+        .round_to_pixels(painter.pixels_per_point());
+    let radius = side * 0.21;
+    let lerp = |a: Color32, b: Color32, t: f32| {
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+        Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+    };
+    painter.add(
+        egui::epaint::Shadow {
+            offset: [0, (side * 0.05).round().max(1.0) as i8],
+            blur: (side * 0.16).round().clamp(2.0, 24.0) as u8,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(98, 24, 16, 80),
+        }
+        .as_shape(rect, radius),
+    );
+    painter.rect_filled(rect, radius, lerp(SEAL_TOP, SEAL_LOW, 0.5));
+    // The gradient is a fan inside the antialiased edge drawn above.
+    let inner = rect.shrink(0.5);
+    let r = (radius - 0.5).max(0.0);
+    let mut mesh = egui::Mesh::default();
+    let mut point = |p: Pos2| {
+        let t = ((p.y - rect.top()) / side).clamp(0.0, 1.0);
+        mesh.colored_vertex(p, lerp(SEAL_TOP, SEAL_LOW, t));
+    };
+    point(inner.center());
+    for (corner, from) in [
+        (inner.right_bottom() - Vec2::splat(r), 0.0_f32),
+        (pos2(inner.left() + r, inner.bottom() - r), 90.0),
+        (inner.left_top() + Vec2::splat(r), 180.0),
+        (pos2(inner.right() - r, inner.top() + r), 270.0),
+    ] {
+        for step in 0..=8 {
+            let angle = (from + step as f32 * 11.25).to_radians();
+            point(corner + r * Vec2::angled(angle));
+        }
+    }
+    for k in 1..=36 {
+        mesh.add_triangle(0, k, k % 36 + 1);
+    }
+    painter.add(mesh);
+    let inset = (side * 0.075).max(1.5);
     painter.rect_stroke(
-        rect.shrink(1.6),
-        CornerRadius::same((radius - 1.6).max(1.0).round() as u8),
-        Stroke::new(0.8, YEJIAN_SEAL_BORDER.gamma_multiply(0.55)),
+        rect.shrink(inset),
+        (radius - inset).max(1.0),
+        Stroke::new((side * 0.026).max(0.6), YEJIAN_SEAL_INK.gamma_multiply(0.5)),
         StrokeKind::Inside,
     );
-    // A smaller glyph than before leaves the seal room to breathe; it is centred on its inked
-    // bounds rather than on the font's line box, which sits Kaishu glyphs too high.
-    paint_glyph_centered(
-        painter,
-        rect.center(),
-        "页",
-        crate::style::kai(rect.height() * 0.56),
-        YEJIAN_SEAL_INK,
-    );
+    // Two passes a hair apart give the strokes the weight they have in the icon.
+    for dx in [-0.009, 0.009] {
+        paint_glyph_centered(
+            painter,
+            rect.center() + vec2(dx * side, 0.0),
+            "页",
+            crate::style::kai(side * 0.68),
+            YEJIAN_SEAL_INK,
+        );
+    }
 }
 
 /// Paint a single glyph so that its inked bounds, not its line box, are centred on `center`.
@@ -105,25 +147,30 @@ pub fn paint_glyph_centered(
     } else {
         Rect::from_min_size(Pos2::ZERO, galley.size())
     };
-    let origin = center - ink.center().to_vec2();
-    painter.galley(
-        origin.round_to_pixels(painter.pixels_per_point()),
-        galley,
-        color,
-    );
+    painter.galley(center - ink.center().to_vec2(), galley, color);
 }
 
-/// 页间 in Kaishu, optionally followed by a script "PDF Reader" on the same baseline.
+/// 页间 in Kaishu, optionally followed by its name in script on the same baseline.
 /// Returns the clickable response for the whole lockup.
 pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: f32) -> Response {
-    let title =
-        ui.painter()
-            .layout_no_wrap("页间".into(), crate::style::kai(size), palette.text_primary);
+    let mut word = egui::text::LayoutJob::default();
+    // The two characters read as one name when they stand closer than running text.
+    word.append(
+        "页间",
+        0.0,
+        egui::TextFormat {
+            font_id: crate::style::kai(size),
+            color: palette.text_primary,
+            extra_letter_spacing: -0.09 * size,
+            ..Default::default()
+        },
+    );
+    let title = ui.painter().layout_job(word);
     let sub = subtitle.then(|| {
         ui.painter().layout_no_wrap(
-            "PDF Reader".into(),
-            crate::style::script(size * 0.9),
-            palette.text_muted,
+            "Yejian".into(),
+            crate::style::script(size * 1.08),
+            palette.text_secondary,
         )
     });
     let gap = (size * 0.28).round();
@@ -152,7 +199,7 @@ pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: 
         );
     }
     let label = if subtitle {
-        crate::i18n::tr("页间 PDF Reader", "Yejian PDF Reader")
+        crate::i18n::tr("页间 Yejian", "Yejian")
     } else {
         crate::i18n::tr("页间", "Yejian")
     };
@@ -162,6 +209,37 @@ pub fn brand_lockup(ui: &mut Ui, palette: &YejianPalette, subtitle: bool, size: 
     }
     crate::glass_ui::focus_ring(ui, &resp, rect, 8.0, palette);
     resp
+}
+
+/// File name, format and page count, shared by the desktop and browser brand capsules.
+pub fn document_label(
+    ui: &mut Ui,
+    palette: &YejianPalette,
+    title: &str,
+    format: yejian_core::SourceFormat,
+    pages: u32,
+) {
+    ui.spacing_mut().item_spacing.x = 7.0;
+    ui.label(
+        egui::RichText::new(title)
+            .font(crate::style::kai(14.5))
+            .color(palette.text_primary),
+    );
+    let badge = ui.painter().layout_no_wrap(
+        format.label().into(),
+        egui::FontId::proportional(9.0),
+        palette.accent,
+    );
+    let (rect, _) = ui.allocate_exact_size(vec2(badge.size().x + 10.0, 15.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 4.5, palette.accent.gamma_multiply(0.13));
+    ui.painter()
+        .galley(rect.center() - badge.size() * 0.5, badge, palette.accent);
+    ui.label(
+        egui::RichText::new(crate::trf!("{} 页", "{} pages", pages))
+            .size(11.5)
+            .color(palette.text_muted),
+    );
 }
 
 /// Paint a crisp 1:1 vector icon centered inside `rect`.

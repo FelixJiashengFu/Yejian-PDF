@@ -23,7 +23,7 @@ fn pdf_source_props() -> Vec<(&'static str, Value)> {
             "file_path",
             json!({
                 "type": "string",
-                "description": "Local PDF file path / 本地 PDF 文件路径"
+                "description": "Local file path: PDF, EPUB, DOCX, FB2, Markdown, HTML, SVG, CBZ or a picture / 本地文件路径：PDF、EPUB、DOCX、FB2、Markdown、HTML、SVG、CBZ 或图片"
             }),
         ),
         (
@@ -70,7 +70,7 @@ fn app_doc_source_props() -> Vec<(&'static str, Value)> {
             "file_path",
             json!({
                 "type": "string",
-                "description": "Fallback local PDF file path"
+                "description": "Fallback local file path (PDF, EPUB, DOCX, FB2, Markdown, HTML, SVG, CBZ or a picture)"
             }),
         ),
         (
@@ -769,11 +769,11 @@ pub fn build_tools_list() -> Value {
             })),
             ("file_path", json!({
                 "type": "string",
-                "description": "Source local PDF file path (for inspect, extract, split, rotate) / 源 PDF 文件路径"
+                "description": "Source local file (for inspect, extract, split, rotate): PDF, or a book, document or picture that is set as a PDF first / 源文件路径，电子书、文稿和图片会先排成 PDF"
             })),
             ("file_paths", json!({
                 "type": "string",
-                "description": "Comma-separated list of 2+ local PDF paths in merge order (for action=merge) / 合并用的逗号分隔 PDF 路径列表"
+                "description": "Comma-separated list of 2+ local files in merge order (for action=merge); books, documents and pictures are set as PDF first / 合并用的逗号分隔文件路径列表，非 PDF 会先排成 PDF"
             })),
             ("output_path", json!({
                 "type": "string",

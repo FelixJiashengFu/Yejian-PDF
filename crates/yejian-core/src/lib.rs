@@ -6,6 +6,7 @@ pub mod backend;
 pub mod error;
 pub mod focus_flight;
 pub mod html_export;
+pub mod import;
 pub mod ink_history;
 pub mod pet;
 pub mod presets;
@@ -34,6 +35,7 @@ pub use focus_flight::{
     recommended_focus_minutes, sample_great_circle_segments, suggest_destination_for_duration,
 };
 pub use html_export::{HtmlExportOptions, HtmlExportResult, export_interactive_reader_html};
+pub use import::{OPEN_GROUPS, SourceFormat, is_supported_path};
 pub use ink_history::{
     DEFAULT_MAX_INK_HISTORY, InkBackupBundle, InkCommand, InkHistory, InkHistoryDelta,
     clear_strokes_on_page, deserialize_ink_strokes, remove_strokes_by_ids, serialize_ink_strokes,

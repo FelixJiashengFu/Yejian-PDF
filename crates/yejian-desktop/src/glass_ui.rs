@@ -327,7 +327,8 @@ impl<'a> Seg<'a> {
 }
 
 /// Segmented control (GlassTabs: travel). A glass lens slides between options on a spring,
-/// stretching as it travels. Returns the option clicked this frame.
+/// stretching as it travels. An index past the end selects nothing. Returns the option clicked
+/// this frame.
 pub fn segmented(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -417,7 +418,7 @@ pub fn segmented(
         }
         responses.push(resp);
     }
-    let shown_sel = clicked.unwrap_or(selected).min(items.len() - 1);
+    let shown_sel = clicked.unwrap_or(selected);
 
     // Hover hint under a non-selected option.
     for (i, resp) in responses.iter().enumerate() {
@@ -446,28 +447,29 @@ pub fn segmented(
     }
 
     // The lens: travels on SPRINGS.slide, stretches with its speed, squeezes when pressed.
-    let target = rects[shown_sel];
-    let lx = spring(&ctx, id.with("lens_x"), target.left(), springs::SLIDE);
-    let lw = spring(&ctx, id.with("lens_w"), target.width(), springs::SLIDE);
-    let travel = ((lx - target.left()).abs() / target.width().max(1.0)).min(1.0);
-    let pressed = responses[shown_sel].is_pointer_button_down_on();
-    let squeeze = spring(
-        &ctx,
-        id.with("lens_press"),
-        if pressed { 1.0 } else { 0.0 },
-        springs::PRESS,
-    );
-    let lens = Rect::from_min_size(pos2(lx, target.top()), vec2(lw, target.height()))
-        .expand2(vec2(4.0 * travel, -1.5 * travel - 1.0 * squeeze));
-    let (light, at) = press_light(&ctx, &responses[shown_sel]);
-    ui.painter().add(
-        palette
-            .glass(Surface::Lens)
-            .radius(lens.height() * 0.5)
-            .elevation(0.7)
-            .lit(light, at)
-            .shape(&ctx, lens),
-    );
+    if let Some(&target) = rects.get(shown_sel) {
+        let lx = spring(&ctx, id.with("lens_x"), target.left(), springs::SLIDE);
+        let lw = spring(&ctx, id.with("lens_w"), target.width(), springs::SLIDE);
+        let travel = ((lx - target.left()).abs() / target.width().max(1.0)).min(1.0);
+        let pressed = responses[shown_sel].is_pointer_button_down_on();
+        let squeeze = spring(
+            &ctx,
+            id.with("lens_press"),
+            if pressed { 1.0 } else { 0.0 },
+            springs::PRESS,
+        );
+        let lens = Rect::from_min_size(pos2(lx, target.top()), vec2(lw, target.height()))
+            .expand2(vec2(4.0 * travel, -1.5 * travel - 1.0 * squeeze));
+        let (light, at) = press_light(&ctx, &responses[shown_sel]);
+        ui.painter().add(
+            palette
+                .glass(Surface::Lens)
+                .radius(lens.height() * 0.5)
+                .elevation(0.7)
+                .lit(light, at)
+                .shape(&ctx, lens),
+        );
+    }
 
     // Labels.
     for (i, it) in items.iter().enumerate() {

@@ -124,6 +124,8 @@ pub fn yejian_error_to_code_and_params(err: &YejianError) -> (&'static str, Valu
             )
         }
         YejianError::InvalidPdf(_) => ("INVALID_PDF", json!({})),
+        YejianError::Import(_) => ("IMPORT_FAILED", json!({})),
+        YejianError::ProtectedBook => ("PROTECTED_BOOK", json!({})),
         YejianError::PageOutOfRange { page, total_pages } => (
             "PAGE_OUT_OF_RANGE",
             json!({

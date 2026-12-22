@@ -68,6 +68,21 @@ use crate::worker::{
 use crate::{glass, glass_ui};
 
 /// Embedded Yejian PDF built-in sample document (always works offline).
+/// File picker for everything the reader opens.
+pub fn document_dialog() -> rfd::FileDialog {
+    let every: Vec<&str> = yejian_core::OPEN_GROUPS
+        .iter()
+        .flat_map(|(.., extensions)| extensions.iter().copied())
+        .collect();
+    yejian_core::OPEN_GROUPS.iter().fold(
+        rfd::FileDialog::new().add_filter(
+            crate::i18n::tr("所有可读的文件", "All readable files"),
+            &every,
+        ),
+        |dialog, (zh, en, extensions)| dialog.add_filter(crate::i18n::tr(zh, en), extensions),
+    )
+}
+
 pub const SAMPLE_PDF_BYTES: &[u8] = include_bytes!("../../../mcp/assets/sample-yejian.pdf");
 
 /// Automated Retina QA screenshot state machine.
@@ -465,7 +480,12 @@ impl YejianDesktopApp {
                     tab.search.focus_requested = !qa_mode;
                 }
             }
-            InitialPanel::Pet => app.garden.visit(),
+            InitialPanel::Pet => {
+                app.garden.visit();
+                if qa_mode && let Ok(view) = std::env::var("YEJIAN_QA_PET") {
+                    app.garden.preview(&view);
+                }
+            }
             InitialPanel::Toolkit => {
                 app.toolkit_modal.open = true;
             }
@@ -600,9 +620,8 @@ impl YejianDesktopApp {
     }
 
     fn open_file_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title(crate::i18n::tr("打开 PDF 文档", "Open PDF document"))
-            .add_filter(crate::i18n::tr("PDF 文档", "PDF document"), &["pdf"])
+        if let Some(path) = document_dialog()
+            .set_title(crate::i18n::tr("打开文件", "Open a file"))
             .pick_file()
         {
             self.open_pdf_path(&path, None, false);
@@ -756,6 +775,12 @@ impl YejianDesktopApp {
         }
 
         self.password_modal = None;
+        if bundle.doc.missing_glyphs() > 0 {
+            self.push_toast(
+                crate::i18n::missing_glyphs(bundle.doc.missing_glyphs()),
+                false,
+            );
+        }
         let id = self.next_doc_id;
         self.next_doc_id += 1;
         let mut tab = DocumentTab::new(
@@ -861,7 +886,12 @@ impl YejianDesktopApp {
             }
             OpenDocumentError::Other(e) => {
                 self.push_toast(
-                    crate::trf!("无法打开 PDF：{e}", "Could not open PDF: {e}"),
+                    crate::trf!(
+                        "无法打开“{}”：{}",
+                        "Could not open “{}”: {}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        crate::i18n::one_language(&e)
+                    ),
                     true,
                 );
             }
@@ -2758,6 +2788,8 @@ impl eframe::App for YejianDesktopApp {
             self.focus_timer.tick();
             if self.focus_timer.completed_cycles > cycles {
                 self.sound.play(crate::sound::Cue::Timer);
+                let seconds = self.focus_timer.pomodoro_target_secs;
+                self.garden.focused(ctx, seconds);
                 self.push_toast(
                     crate::i18n::tr(
                         "专注结束，休息片刻吧",
@@ -2772,6 +2804,7 @@ impl eframe::App for YejianDesktopApp {
         }
         if self.focus_flight.is_flying() {
             if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
+                self.garden.focused(ctx, rec.actual_secs);
                 if !self.qa_mode {
                     let _ = self.flight_store.save_state(&self.focus_flight.log);
                 }
@@ -2827,13 +2860,7 @@ impl eframe::App for YejianDesktopApp {
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
-            let p = f.path();
-            if p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-            {
-                self.open_pdf_path(p, None, false);
-            }
+            self.open_pdf_path(f.path(), None, false);
         }
 
         if self.password_modal.is_some()
@@ -3252,6 +3279,21 @@ impl eframe::App for YejianDesktopApp {
             }
         }
 
+        let pages = self.tabs.get(self.active_tab).map(|tab| {
+            let total = tab.page_count();
+            let (first, right) = if tab.layout == LayoutMode::DualSpread {
+                crate::viewport::spread_for_page(tab.current_page, total, tab.cover_page)
+            } else {
+                (tab.current_page, None)
+            };
+            crate::pet::OpenPages {
+                key: yejian_core::pet::book_key(tab.doc.file_name(), total),
+                first,
+                last: right.unwrap_or(first),
+                total,
+            }
+        });
+        self.garden.reading(&ctx, pages);
         if self.password_modal.is_none() && !self.toolkit_modal.open && !self.focus_flight.open {
             let allow_buddy = !self.fullscreen
                 && !self.appearance_open
@@ -3288,7 +3330,7 @@ impl eframe::App for YejianDesktopApp {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                crate::i18n::tr("松开鼠标以打开 PDF 文档", "Release to open the PDF"),
+                crate::i18n::tr("松开鼠标即可打开", "Release to open"),
                 egui::FontId::proportional(20.0),
                 Color32::WHITE,
             );
@@ -3314,7 +3356,7 @@ impl eframe::App for YejianDesktopApp {
 
         if self.worker.has_pending_opens() {
             let notice = ToastNotice {
-                message: crate::i18n::tr("正在打开 PDF 文档…", "Opening PDF document…").to_string(),
+                message: crate::i18n::tr("正在打开…", "Opening…").to_string(),
                 is_error: false,
                 created_at: Instant::now(),
             };

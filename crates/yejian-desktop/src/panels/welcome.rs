@@ -48,7 +48,7 @@ pub fn show_welcome_shelf(
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new(crate::trf!("拖入 PDF 即可阅读   ·   本地渲染  {backend_name}", "Drop a PDF here   ·   Rendered locally with {backend_name}"))
+                ui.label(RichText::new(crate::trf!("拖入文件即可阅读：PDF、EPUB、Word、Markdown、图片、漫画、代码   ·   本地渲染  {backend_name}", "Drop a file: PDF, EPUB, Word, Markdown, pictures, comics, code   ·   Rendered locally with {backend_name}"))
                    .size(12.0).color(palette.text_secondary));
                 ui.add_space(24.0);
 

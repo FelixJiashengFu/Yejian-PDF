@@ -541,8 +541,8 @@ fn show_interface_tab(
             palette,
         )
         .on_hover_text(crate::i18n::tr(
-            "左上角「页间」下方的花体 PDF Reader",
-            "The script “PDF Reader” under 页间 in the top-left capsule",
+            "左上角「页间」旁的花体 Yejian",
+            "The script “Yejian” beside 页间 in the top-left capsule",
         ))
         .changed()
         {

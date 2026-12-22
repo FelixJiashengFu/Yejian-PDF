@@ -103,14 +103,14 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
             p.text(
                 pos2(left, mid - 55.0 * k),
                 Align2::LEFT_CENTER,
-                "Y E J I A N    /    P D F",
+                "Y E J I A N    P D F",
                 FontId::proportional((11.0 * k).max(8.0)),
                 ink,
             );
             let title = p.text(
                 pos2(left - 3.0 * k, mid),
                 Align2::LEFT_CENTER,
-                "页 间",
+                "页间",
                 kai(62.0 * k),
                 ink,
             );
@@ -144,7 +144,7 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
                 if glass_ui::chip(
                     ui,
                     Some(IconKind::OpenFolder),
-                    tr("打开 PDF", "Open PDF"),
+                    tr("打开文件", "Open file"),
                     true,
                     palette,
                     h,

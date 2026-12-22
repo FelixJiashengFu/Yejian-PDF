@@ -990,11 +990,14 @@ fn draw_single_page_with_overlays(
         }
     }
 
-    // Subtle hairline border separating dark paper cleanly from dark backdrop
+    // A hairline keeps dark paper apart from a dark backdrop. Light paper has its shadow.
     painter.rect_stroke(
         page_rect,
         CornerRadius::ZERO,
-        Stroke::new(1.0, res.palette.border_subtle),
+        Stroke::new(
+            1.0 / painter.pixels_per_point(),
+            res.palette.border_subtle.gamma_multiply(0.45),
+        ),
         StrokeKind::Inside,
     );
 

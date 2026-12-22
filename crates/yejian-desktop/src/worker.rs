@@ -1353,8 +1353,8 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             match merge_pdfs(&refs, &output, add_bookmarks) {
                 Ok(summary) => ToolkitOutcome::SingleOutput {
                     title: crate::trf!(
-                        "已合并 {} 个 PDF 文档",
-                        "Merged {} PDF documents",
+                        "已将 {} 份文件合并为一个 PDF",
+                        "Merged {} files into one PDF",
                         inputs.len()
                     ),
                     summary,

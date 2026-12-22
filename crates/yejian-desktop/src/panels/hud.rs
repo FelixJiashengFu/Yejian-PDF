@@ -12,7 +12,7 @@ use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
 use crate::panels::flight::FocusFlightController;
 use crate::state::{DocumentTab, FocusModeChoice, FocusTimerState, PointerTool, ZoomMode};
-use crate::style::{YejianPalette, floating_glass, kai};
+use crate::style::{YejianPalette, floating_glass};
 
 /// Screen rectangles of top-bar buttons that anchor floating popovers.
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,7 +102,7 @@ pub fn show_top_bar(
                 ui,
                 &seal_resp,
                 seal_rect,
-                (seal_rect.width() * 0.3).clamp(3.0, 10.0),
+                seal_rect.width() * 0.21,
                 palette,
             );
             let fold_tip = if brand_collapsed {
@@ -134,20 +134,13 @@ pub fn show_top_bar(
                 ui.add_space(6.0);
                 glass_ui::vdivider(ui, palette, 18.0);
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(truncate_label(
-                        &t.title(),
-                        ((display_width - if script_subtitle { 826.0 } else { 740.0 }) / 14.5)
-                            .clamp(5.0, 42.0) as usize,
-                    ))
-                    .font(kai(14.5))
-                    .color(palette.text_primary),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(crate::trf!("{} 页", "{} pages", t.page_count()))
-                        .font(kai(12.0))
-                        .color(palette.text_muted),
+                let room = display_width - if script_subtitle { 846.0 } else { 780.0 };
+                crate::icons::document_label(
+                    ui,
+                    palette,
+                    &truncate_label(&t.doc.title(), (room / 14.5).clamp(5.0, 42.0) as usize),
+                    t.doc.source_format(),
+                    t.page_count(),
                 );
                 if t.tiled_mode_active && display_width >= 940.0 {
                     egui::Frame::new()
@@ -349,7 +342,7 @@ pub fn show_top_bar(
                 if icon_button(
                     ui,
                     IconKind::OpenFolder,
-                    crate::i18n::tr("打开 PDF 文件 (⌘O)", "Open PDF file (⌘O)"),
+                    crate::i18n::tr("打开文件 (⌘O)", "Open file (⌘O)"),
                     false,
                     palette,
                 )
@@ -442,8 +435,8 @@ pub fn show_focus_popover(
                         if !has_doc {
                             ui.label(
                                 RichText::new(crate::i18n::tr(
-                                    "打开 PDF 文档后即可启用番茄钟计时。",
-                                    "Open a PDF document to start a Pomodoro timer.",
+                                    "打开文档后即可启用番茄钟计时。",
+                                    "Open a document to start a Pomodoro timer.",
                                 ))
                                 .size(11.5)
                                 .color(palette.text_secondary),
@@ -881,13 +874,13 @@ pub fn show_bottom_floating_pill(
                             *page_jump_editing = false;
                         }
                     } else {
-                        let page_label = format!("{:02}", tab.current_page);
+                        let page_label = tab.current_page.to_string();
+                        ui.spacing_mut().button_padding.x = 0.0;
                         if ui
                             .add(
                                 egui::Button::new(
                                     RichText::new(page_label)
-                                        .size(12.5)
-                                        .monospace()
+                                        .size(13.5)
                                         .strong()
                                         .color(palette.text_primary),
                                 )
@@ -901,9 +894,8 @@ pub fn show_bottom_floating_pill(
                         }
                     }
                     ui.label(
-                        RichText::new(format!("/ {:02}", total))
-                            .size(12.0)
-                            .monospace()
+                        RichText::new(format!("/ {total}"))
+                            .size(13.5)
                             .color(palette.text_muted),
                     );
 
@@ -924,6 +916,11 @@ pub fn show_bottom_floating_pill(
 
                     // Zoom menu dropdown
                     let zoom_text = format!("{:.0}%", tab.effective_zoom_pct);
+                    // The label sits on the glass like the icons around it.
+                    let idle = &mut ui.visuals_mut().widgets.inactive;
+                    idle.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    idle.bg_stroke = egui::Stroke::NONE;
+                    ui.spacing_mut().button_padding.x = 4.0;
                     ui.menu_button(
                         RichText::new(zoom_text)
                             .size(12.0)
