@@ -17,7 +17,7 @@
 //! Additive light uses premultiplied colours with zero alpha, so it brightens what is beneath
 //! without veiling it, as the kit's GLOW does.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::collections::HashMap;
 
 use eframe::egui::{
     self, Color32, Context, CornerRadius, Id, Mesh, Pos2, Rect, Response, Shape, TextureId, Vec2,
@@ -55,7 +55,7 @@ pub fn backdrop(ctx: &Context) -> Option<Backdrop> {
 }
 
 /// Which kind of glass a surface is. Each has its own tint cover, light and shadow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Surface {
     /// Large resting surfaces (sidebars, drawers, dialogs): frosted and strongly tinted.
     Panel,
@@ -161,9 +161,92 @@ impl Glass {
         }
         let o = self.opacity.clamp(0.0, 1.0);
         let ppp = ctx.pixels_per_point().max(0.5);
-        let aa = 1.0 / ppp;
         let min_half = 0.5 * rect.width().min(rect.height());
         let radius = self.radius.clamp(0.0, min_half);
+        let bd = if self.frost && self.surface != Surface::Well && self.tint.is_none() {
+            backdrop(ctx)
+        } else {
+            None
+        };
+        let key = self.cache_key(rect, ppp, radius, o, bd);
+        let pass = ctx.cumulative_pass_nr();
+
+        if let Some(cached) = ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<GlassMeshCache>(mesh_cache_id())
+                .get(&key, pass)
+        }) {
+            return cached;
+        }
+
+        let built = self.build_shape(rect, ppp, min_half, radius, o, bd);
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<GlassMeshCache>(mesh_cache_id())
+                .insert(key, built.clone(), pass);
+        });
+        built
+    }
+
+    fn cache_key(
+        &self,
+        rect: Rect,
+        ppp: f32,
+        radius: f32,
+        o: f32,
+        bd: Option<Backdrop>,
+    ) -> GlassCacheKey {
+        let elevation_q = if self.elevation <= 0.0 {
+            0
+        } else {
+            quantize(self.elevation.clamp(0.0, 2.0), 1024.0).max(1)
+        };
+        let (hover_q, light_q, light_at_q) = if self.surface == Surface::Well {
+            (0, 0, None)
+        } else {
+            let hover_q = quantize(self.hover.clamp(0.0, 1.0), 1024.0);
+            let light_q = if self.light <= 0.0 {
+                0
+            } else {
+                quantize(self.light.clamp(0.0, 1.2), 1024.0).max(1)
+            };
+            let light_at_q = if light_q > 0 {
+                self.light_at
+                    .map(|p| [quantize(p.x, 16.0), quantize(p.y, 16.0)])
+            } else {
+                None
+            };
+            (hover_q, light_q, light_at_q)
+        };
+        GlassCacheKey {
+            rect: quantize_rect(rect),
+            ppp: quantize(ppp, 256.0),
+            surface: self.surface,
+            dark: self.dark,
+            radius: quantize(radius, 16.0),
+            tint: self.tint,
+            elevation: elevation_q,
+            frost: self.frost,
+            backdrop: bd.map(|b| BackdropKey {
+                frost: b.frost,
+                screen: quantize_rect(b.screen),
+            }),
+            opacity: quantize(o, 1024.0),
+            hover: hover_q,
+            light: light_q,
+            light_at: light_at_q,
+            cover: self.cover.map(|c| quantize(c, 1024.0)),
+        }
+    }
+
+    fn build_shape(
+        &self,
+        rect: Rect,
+        ppp: f32,
+        min_half: f32,
+        radius: f32,
+        o: f32,
+        bd: Option<Backdrop>,
+    ) -> Shape {
+        let aa = 1.0 / ppp;
         let band = (min_half * 0.5).clamp(3.0, 16.0);
         let mut out: Vec<Shape> = Vec::with_capacity(8);
 
@@ -193,16 +276,12 @@ impl Glass {
                 insets.push(d);
             }
         }
-        let rings: Vec<Vec<(Pos2, Vec2)>> = insets.iter().map(|&d| ring(rect, radius, d)).collect();
+        let rings: Vec<[(Pos2, Vec2); RING_POINTS]> =
+            insets.iter().map(|&d| ring(rect, radius, d)).collect();
         let edge = |i: usize| if i == 0 { 0.0 } else { 1.0 };
         let center = rect.center();
 
         // 1. Frost: the blurred backdrop, bent towards the centre at the rim.
-        let bd = if self.frost && self.surface != Surface::Well && self.tint.is_none() {
-            backdrop(ctx)
-        } else {
-            None
-        };
         if let Some(b) = bd {
             let strength = (min_half * 0.22).clamp(2.0, 12.0);
             let sz = b.screen.size().max(vec2(1.0, 1.0));
@@ -302,8 +381,7 @@ impl Glass {
         // 4. Outline: a soft dark hairline just outside the glass, heavier underneath.
         let outline_k = self.outline_alpha();
         if outline_k > 0.0 {
-            let ds = [-1.1 - 0.5 * aa, -0.3, 0.45];
-            let rs: Vec<_> = ds.iter().map(|&d| ring(rect, radius, d)).collect();
+            let rs = [-1.1 - 0.5 * aa, -0.3, 0.45].map(|d| ring(rect, radius, d));
             let mut mesh = Mesh::default();
             build_mesh(
                 &mut mesh,
@@ -323,8 +401,8 @@ impl Glass {
         let rim_k = self.rim_alpha();
         if rim_k > 0.0 {
             let rim_w = 1.15;
-            let ds = [-0.5 * aa, 0.5 * aa, rim_w, rim_w + 1.2 * aa + 0.4];
-            let rs: Vec<_> = ds.iter().map(|&d| ring(rect, radius, d)).collect();
+            let rs =
+                [-0.5 * aa, 0.5 * aa, rim_w, rim_w + 1.2 * aa + 0.4].map(|d| ring(rect, radius, d));
             let well = self.surface == Surface::Well;
             let mut mesh = Mesh::default();
             build_mesh(
@@ -469,6 +547,124 @@ impl Glass {
     }
 }
 
+/// Maximum number of cached Liquid Glass shapes retained per `egui::Context`.
+const MAX_CACHE_ENTRIES: usize = 128;
+/// Evict unused cached shapes after this many egui passes without a hit.
+const MAX_IDLE_PASSES: u64 = 120;
+
+fn mesh_cache_id() -> Id {
+    Id::unique("yejian_glass_mesh_cache")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct BackdropKey {
+    frost: TextureId,
+    screen: [i32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct GlassCacheKey {
+    rect: [i32; 4],
+    ppp: i32,
+    surface: Surface,
+    dark: bool,
+    radius: i32,
+    tint: Option<Color32>,
+    elevation: i32,
+    frost: bool,
+    backdrop: Option<BackdropKey>,
+    opacity: i32,
+    hover: i32,
+    light: i32,
+    light_at: Option<[i32; 2]>,
+    cover: Option<i32>,
+}
+
+#[derive(Clone)]
+struct CachedGlassShape {
+    shape: Shape,
+    last_used_seq: u64,
+    last_used_pass: u64,
+}
+
+#[derive(Clone, Default)]
+struct GlassMeshCache {
+    entries: HashMap<GlassCacheKey, CachedGlassShape>,
+    access_seq: u64,
+    last_prune_pass: u64,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl GlassMeshCache {
+    fn get(&mut self, key: &GlassCacheKey, pass: u64) -> Option<Shape> {
+        if let Some(entry) = self.entries.get_mut(key) {
+            self.access_seq = self.access_seq.wrapping_add(1);
+            entry.last_used_seq = self.access_seq;
+            entry.last_used_pass = pass;
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            Some(entry.shape.clone())
+        } else {
+            #[cfg(test)]
+            {
+                self.misses += 1;
+            }
+            None
+        }
+    }
+
+    fn insert(&mut self, key: GlassCacheKey, shape: Shape, pass: u64) {
+        if pass > self.last_prune_pass {
+            self.last_prune_pass = pass;
+            self.entries
+                .retain(|_, entry| pass.saturating_sub(entry.last_used_pass) <= MAX_IDLE_PASSES);
+        }
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= MAX_CACHE_ENTRIES {
+                let Some(evict_key) = self
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used_seq)
+                    .map(|(k, _)| *k)
+                else {
+                    break;
+                };
+                self.entries.remove(&evict_key);
+            }
+        }
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.entries.insert(
+            key,
+            CachedGlassShape {
+                shape,
+                last_used_seq: self.access_seq,
+                last_used_pass: pass,
+            },
+        );
+    }
+}
+
+fn quantize(v: f32, scale: f32) -> i32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    (v * scale).round() as i32
+}
+
+fn quantize_rect(rect: Rect) -> [i32; 4] {
+    [
+        quantize(rect.min.x, 16.0),
+        quantize(rect.min.y, 16.0),
+        quantize(rect.max.x, 16.0),
+        quantize(rect.max.y, 16.0),
+    ]
+}
+
 /// Light falls from the top-left (outward normals facing it are lit).
 const LIGHT_DIR: Vec2 = Vec2 {
     x: -0.420_084,
@@ -477,9 +673,55 @@ const LIGHT_DIR: Vec2 = Vec2 {
 
 /// Points per rounded corner; every ring has `4 * CORNER_POINTS` points so rings line up.
 const CORNER_POINTS: usize = 10;
+const RING_POINTS: usize = 4 * CORNER_POINTS;
+
+/// Compile-time `sin` and `cos` on `[0, FRAC_PI_2]` using a Taylor series in `f64`.
+const fn const_sin_cos_q1(x: f64) -> (f64, f64) {
+    let x2 = x * x;
+    let mut sin = x;
+    let mut cos = 1.0;
+    let mut sin_term = x;
+    let mut cos_term = 1.0;
+    let mut k = 1u32;
+    while k <= 12 {
+        let k2 = (2 * k) as f64;
+        cos_term = -cos_term * x2 / ((k2 - 1.0) * k2);
+        cos += cos_term;
+        sin_term = -sin_term * x2 / (k2 * (k2 + 1.0));
+        sin += sin_term;
+        k += 1;
+    }
+    (sin, cos)
+}
+
+/// Precomputed unit-circle outward normals for the four rounded corners:
+/// top-left (`PI..1.5*PI`), top-right (`1.5*PI..2*PI`),
+/// bottom-right (`0..0.5*PI`), bottom-left (`0.5*PI..PI`).
+const CORNER_NORMALS: [[Vec2; CORNER_POINTS]; 4] = {
+    let mut table = [[Vec2 { x: 0.0, y: 0.0 }; CORNER_POINTS]; 4];
+    let mut i = 0;
+    while i < CORNER_POINTS {
+        let (s, c) = if i == 0 {
+            (0.0, 1.0)
+        } else if i + 1 == CORNER_POINTS {
+            (1.0, 0.0)
+        } else {
+            let theta = std::f64::consts::FRAC_PI_2 * (i as f64) / ((CORNER_POINTS - 1) as f64);
+            const_sin_cos_q1(theta)
+        };
+        let s = s as f32;
+        let c = c as f32;
+        table[0][i] = Vec2 { x: -c, y: -s };
+        table[1][i] = Vec2 { x: s, y: -c };
+        table[2][i] = Vec2 { x: c, y: s };
+        table[3][i] = Vec2 { x: -s, y: c };
+        i += 1;
+    }
+    table
+};
 
 /// The outline of `rect` with corner `radius`, inset by `d` (negative = outset), with outward normals.
-fn ring(rect: Rect, radius: f32, d: f32) -> Vec<(Pos2, Vec2)> {
+fn ring(rect: Rect, radius: f32, d: f32) -> [(Pos2, Vec2); RING_POINTS] {
     let max_inset = 0.5 * rect.width().min(rect.height());
     let d = d.min(max_inset);
     let rr = rect.shrink(d);
@@ -488,17 +730,16 @@ fn ring(rect: Rect, radius: f32, d: f32) -> Vec<(Pos2, Vec2)> {
         .min(0.5 * rr.width().max(0.0))
         .min(0.5 * rr.height().max(0.0));
     let corners = [
-        (pos2(rr.left() + r, rr.top() + r), PI),
-        (pos2(rr.right() - r, rr.top() + r), 1.5 * PI),
-        (pos2(rr.right() - r, rr.bottom() - r), 0.0),
-        (pos2(rr.left() + r, rr.bottom() - r), FRAC_PI_2),
+        pos2(rr.left() + r, rr.top() + r),
+        pos2(rr.right() - r, rr.top() + r),
+        pos2(rr.right() - r, rr.bottom() - r),
+        pos2(rr.left() + r, rr.bottom() - r),
     ];
-    let mut out = Vec::with_capacity(4 * CORNER_POINTS);
-    for (c, a0) in corners {
-        for i in 0..CORNER_POINTS {
-            let a = a0 + FRAC_PI_2 * i as f32 / (CORNER_POINTS - 1) as f32;
-            let n = vec2(a.cos(), a.sin());
-            out.push((c + n * r, n));
+    let mut out = [(Pos2::ZERO, Vec2::ZERO); RING_POINTS];
+    for (corner_idx, c) in corners.into_iter().enumerate() {
+        let base = corner_idx * CORNER_POINTS;
+        for (i, n) in CORNER_NORMALS[corner_idx].into_iter().enumerate() {
+            out[base + i] = (c + n * r, n);
         }
     }
     out
@@ -507,14 +748,14 @@ fn ring(rect: Rect, radius: f32, d: f32) -> Vec<(Pos2, Vec2)> {
 /// Triangulate consecutive rings into `mesh`, colouring and mapping each vertex.
 fn build_mesh(
     mesh: &mut Mesh,
-    rings: &[Vec<(Pos2, Vec2)>],
+    rings: &[[(Pos2, Vec2); RING_POINTS]],
     color: impl Fn(usize, Pos2, Vec2) -> Color32,
     uv: impl Fn(usize, Pos2, Vec2) -> Pos2,
 ) {
-    let Some(first) = rings.first() else {
+    if rings.is_empty() {
         return;
-    };
-    let n = first.len();
+    }
+    let n = RING_POINTS;
     let base = mesh.vertices.len() as u32;
     mesh.reserve_vertices(n * rings.len());
     mesh.reserve_triangles(2 * n * rings.len().saturating_sub(1));
@@ -754,5 +995,317 @@ mod tests {
         let g = Glass::new(Surface::Float, false);
         let shape = g.shape(&ctx, Rect::from_min_size(pos2(0.0, 0.0), vec2(0.5, 10.0)));
         assert!(matches!(shape, Shape::Noop));
+    }
+
+    fn sample_25_widget_scene() -> Vec<(Glass, Rect)> {
+        let mut widgets = Vec::with_capacity(25);
+        // 2 large frosted panels (sidebar + appearance drawer)
+        widgets.push((
+            Glass::new(Surface::Panel, false),
+            Rect::from_min_size(pos2(16.0, 64.0), vec2(280.0, 680.0)),
+        ));
+        widgets.push((
+            Glass::new(Surface::Panel, false),
+            Rect::from_min_size(pos2(860.0, 64.0), vec2(300.0, 520.0)),
+        ));
+        // 5 floating capsules / pills (top bar + bottom pill)
+        for i in 0..5 {
+            widgets.push((
+                Glass::new(Surface::Float, false),
+                Rect::from_min_size(pos2(24.0 + i as f32 * 180.0, 12.0), vec2(160.0, 40.0)),
+            ));
+        }
+        // 10 small lens controls (chips, buttons, segmented thumbs)
+        for i in 0..10 {
+            widgets.push((
+                Glass::new(Surface::Lens, false),
+                Rect::from_min_size(pos2(880.0, 88.0 + i as f32 * 40.0), vec2(110.0, 30.0)),
+            ));
+        }
+        // 4 recessed wells (segmented tracks, switches)
+        for i in 0..4 {
+            widgets.push((
+                Glass::new(Surface::Well, false),
+                Rect::from_min_size(pos2(880.0, 100.0 + i as f32 * 44.0), vec2(260.0, 34.0)),
+            ));
+        }
+        // 4 dark-mode / tinted controls
+        for i in 0..4 {
+            let mut g = Glass::new(Surface::Float, i % 2 == 0).radius(14.0);
+            if i == 3 {
+                g = g.tint(Color32::from_rgb(46, 125, 110));
+            }
+            widgets.push((
+                g,
+                Rect::from_min_size(pos2(32.0, 80.0 + i as f32 * 48.0), vec2(248.0, 36.0)),
+            ));
+        }
+        assert_eq!(widgets.len(), 25);
+        widgets
+    }
+
+    #[test]
+    #[ignore = "repeatable performance benchmark; run with --release -- --ignored --nocapture"]
+    fn bench_glass_25_widget_scene() {
+        let ctx = Context::default();
+        set_backdrop(
+            &ctx,
+            Some(Backdrop {
+                frost: TextureId::Managed(1),
+                screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)),
+            }),
+        );
+        let widgets = sample_25_widget_scene();
+        let frames = 200u32;
+
+        // Warm-up 1 frame
+        for (g, r) in &widgets {
+            let _ = std::hint::black_box(g.shape(&ctx, *r));
+        }
+
+        // Scenario A: 25 resting widgets across 200 frames
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            for (g, r) in &widgets {
+                let _ = std::hint::black_box(g.shape(&ctx, *r));
+            }
+        }
+        let resting_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
+
+        // Scenario B: 24 resting widgets + 1 animating widget (hover + press light)
+        let start = std::time::Instant::now();
+        for frame in 0..frames {
+            let t = frame as f32 / frames as f32;
+            for (idx, (g, r)) in widgets.iter().enumerate() {
+                if idx == 7 {
+                    let animating = g
+                        .hover(t)
+                        .lit(t * 0.8, Some(r.center() + vec2(t * 8.0, 0.0)));
+                    let _ = std::hint::black_box(animating.shape(&ctx, *r));
+                } else {
+                    let _ = std::hint::black_box(g.shape(&ctx, *r));
+                }
+            }
+        }
+        let one_animating_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
+
+        // Scenario C: all 25 widgets shifting slightly every frame (100% cache misses)
+        let start = std::time::Instant::now();
+        for frame in 0..frames {
+            let shift = vec2(frame as f32 * 0.5, 0.0);
+            for (g, r) in &widgets {
+                let _ = std::hint::black_box(g.shape(&ctx, r.translate(shift)));
+            }
+        }
+        let all_miss_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(frames);
+
+        eprintln!(
+            "25-widget glass benchmark ({frames} frames): resting={resting_us:.1} us/frame, 1-animating={one_animating_us:.1} us/frame, all-miss={all_miss_us:.1} us/frame"
+        );
+    }
+
+    fn cache_stats(ctx: &Context) -> (usize, usize, usize) {
+        ctx.data_mut(|d| {
+            let c = d.get_temp_mut_or_default::<GlassMeshCache>(mesh_cache_id());
+            (c.entries.len(), c.hits, c.misses)
+        })
+    }
+
+    fn mesh_ptrs(shape: &Shape) -> Vec<*const Mesh> {
+        match shape {
+            Shape::Vec(shapes) => shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Mesh(m) => Some(std::sync::Arc::as_ptr(m)),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn corner_normals_match_runtime_trig() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let starts = [PI, 1.5 * PI, 0.0, FRAC_PI_2];
+        for (corner, &a0) in starts.iter().enumerate() {
+            for (i, &actual) in CORNER_NORMALS[corner].iter().enumerate() {
+                let a = a0 + FRAC_PI_2 * i as f32 / (CORNER_POINTS - 1) as f32;
+                let expected = vec2(a.cos(), a.sin());
+                assert!(
+                    (actual.x - expected.x).abs() < 1e-6 && (actual.y - expected.y).abs() < 1e-6,
+                    "corner {corner} idx {i}: expected {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_cache_reuses_arc_meshes_on_hit() {
+        let ctx = Context::default();
+        set_backdrop(
+            &ctx,
+            Some(Backdrop {
+                frost: TextureId::Managed(7),
+                screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)),
+            }),
+        );
+        let g = Glass::new(Surface::Panel, false);
+        let r = Rect::from_min_size(pos2(20.0, 40.0), vec2(260.0, 400.0));
+
+        let s1 = g.shape(&ctx, r);
+        let (len1, hits1, misses1) = cache_stats(&ctx);
+        assert_eq!((len1, hits1, misses1), (1, 0, 1));
+
+        let s2 = g.shape(&ctx, r);
+        let (len2, hits2, misses2) = cache_stats(&ctx);
+        assert_eq!((len2, hits2, misses2), (1, 1, 1));
+
+        let ptrs1 = mesh_ptrs(&s1);
+        let ptrs2 = mesh_ptrs(&s2);
+        assert!(!ptrs1.is_empty());
+        assert_eq!(
+            ptrs1, ptrs2,
+            "cache hit must reuse the same Arc<Mesh> handles"
+        );
+    }
+
+    #[test]
+    fn mesh_cache_invalidates_on_state_changes() {
+        let ctx = Context::default();
+        set_backdrop(
+            &ctx,
+            Some(Backdrop {
+                frost: TextureId::Managed(1),
+                screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)),
+            }),
+        );
+        let base_rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(200.0, 120.0));
+        let base = Glass::new(Surface::Panel, false);
+
+        let s_base = base.shape(&ctx, base_rect);
+        let base_ptrs = mesh_ptrs(&s_base);
+        let (_, _, mut prev_misses) = cache_stats(&ctx);
+        assert_eq!(prev_misses, 1);
+
+        let mut assert_rebuilt = |label: &str, shape: Shape| {
+            let (_, _, misses) = cache_stats(&ctx);
+            assert_eq!(
+                misses,
+                prev_misses + 1,
+                "{label} should trigger a cache miss and rebuild"
+            );
+            assert_ne!(
+                mesh_ptrs(&shape),
+                base_ptrs,
+                "{label} should produce distinct Arc<Mesh> handles"
+            );
+            prev_misses = misses;
+        };
+
+        assert_rebuilt(
+            "rect change",
+            base.shape(&ctx, base_rect.translate(vec2(10.0, 0.0))),
+        );
+        assert_rebuilt(
+            "dark theme change",
+            Glass::new(Surface::Panel, true).shape(&ctx, base_rect),
+        );
+        assert_rebuilt("hover change", base.hover(0.5).shape(&ctx, base_rect));
+        assert_rebuilt(
+            "light change",
+            base.lit(0.6, Some(pos2(40.0, 50.0))).shape(&ctx, base_rect),
+        );
+        assert_rebuilt(
+            "light_at change",
+            base.lit(0.6, Some(pos2(90.0, 50.0))).shape(&ctx, base_rect),
+        );
+        assert_rebuilt("opacity change", base.opacity(0.65).shape(&ctx, base_rect));
+        assert_rebuilt("radius change", base.radius(8.0).shape(&ctx, base_rect));
+        assert_rebuilt(
+            "tint change",
+            base.tint(Color32::from_rgb(20, 120, 100))
+                .shape(&ctx, base_rect),
+        );
+        assert_rebuilt(
+            "elevation change",
+            base.elevation(0.25).shape(&ctx, base_rect),
+        );
+        assert_rebuilt("cover change", base.cover(0.95).shape(&ctx, base_rect));
+        assert_rebuilt("frost toggle", base.frost(false).shape(&ctx, base_rect));
+
+        // Backdrop texture ID change
+        set_backdrop(
+            &ctx,
+            Some(Backdrop {
+                frost: TextureId::Managed(2),
+                screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0)),
+            }),
+        );
+        assert_rebuilt("backdrop texture change", base.shape(&ctx, base_rect));
+
+        // Backdrop screen rect change
+        set_backdrop(
+            &ctx,
+            Some(Backdrop {
+                frost: TextureId::Managed(2),
+                screen: Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0)),
+            }),
+        );
+        assert_rebuilt("backdrop screen change", base.shape(&ctx, base_rect));
+
+        // pixels_per_point change (applied on the next egui pass)
+        ctx.set_pixels_per_point(2.0);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        assert!((ctx.pixels_per_point() - 2.0).abs() < 1e-6);
+        assert_rebuilt("pixels_per_point change", base.shape(&ctx, base_rect));
+    }
+
+    #[test]
+    fn mesh_cache_stays_bounded_and_skips_degenerate_rects() {
+        let ctx = Context::default();
+        let g = Glass::new(Surface::Float, false);
+
+        // Degenerate rects must not be cached.
+        let noop = g.shape(&ctx, Rect::from_min_size(pos2(0.0, 0.0), vec2(0.5, 10.0)));
+        assert!(matches!(noop, Shape::Noop));
+        assert_eq!(cache_stats(&ctx).0, 0);
+
+        // Continuous resizing and animation must never exceed MAX_CACHE_ENTRIES.
+        for i in 0..(MAX_CACHE_ENTRIES * 3) {
+            let r = Rect::from_min_size(pos2(i as f32, 0.0), vec2(120.0 + (i % 40) as f32, 36.0));
+            let _ = g.hover((i % 100) as f32 / 100.0).shape(&ctx, r);
+            assert!(
+                cache_stats(&ctx).0 <= MAX_CACHE_ENTRIES,
+                "cache size exceeded MAX_CACHE_ENTRIES at iteration {i}"
+            );
+        }
+        assert_eq!(cache_stats(&ctx).0, MAX_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn mesh_cache_evicts_idle_entries_across_passes() {
+        let mut cache = GlassMeshCache::default();
+        let g = Glass::new(Surface::Float, false);
+        let r1 = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        let r2 = Rect::from_min_size(pos2(0.0, 50.0), vec2(100.0, 40.0));
+        let k1 = g.cache_key(r1, 1.0, 20.0, 1.0, None);
+        let k2 = g.cache_key(r2, 1.0, 20.0, 1.0, None);
+
+        cache.insert(k1, Shape::Noop, 0);
+        assert_eq!(cache.entries.len(), 1);
+
+        // Touch k1 before it expires; it stays alive.
+        assert!(cache.get(&k1, MAX_IDLE_PASSES).is_some());
+        cache.insert(k2, Shape::Noop, MAX_IDLE_PASSES);
+        assert_eq!(cache.entries.len(), 2);
+
+        // Advance well past MAX_IDLE_PASSES without touching k1 or k2; inserting a new entry prunes them.
+        let r3 = Rect::from_min_size(pos2(0.0, 100.0), vec2(100.0, 40.0));
+        let k3 = g.cache_key(r3, 1.0, 20.0, 1.0, None);
+        cache.insert(k3, Shape::Noop, MAX_IDLE_PASSES * 3);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key(&k3));
     }
 }
