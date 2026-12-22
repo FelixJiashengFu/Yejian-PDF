@@ -702,29 +702,40 @@ async fn handle_mcp_post(
     }
 }
 
+fn require_stateful_session_id<'a>(
+    state: &HttpAppState,
+    headers: &'a HeaderMap,
+    api_key: Option<&str>,
+) -> std::result::Result<&'a str, Response> {
+    if let Some(unauth) = check_auth(state, headers, api_key) {
+        return Err(unauth);
+    }
+    if state.mcp.config.http_mode == HttpSessionMode::Stateless {
+        return Err(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+
+    headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            json_response(
+                StatusCode::BAD_REQUEST,
+                jsonrpc_error(Value::Null, -32000, "Mcp-Session-Id header is required"),
+                None,
+            )
+        })
+}
+
 async fn handle_mcp_get(
     State(state): State<Arc<HttpAppState>>,
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
-        return unauth;
-    }
-    if state.mcp.config.http_mode == HttpSessionMode::Stateless {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-
-    let Some(sid) = headers
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            jsonrpc_error(Value::Null, -32000, "Mcp-Session-Id header is required"),
-            None,
-        );
+    let sid = match require_stateful_session_id(&state, &headers, query.api_key.as_deref()) {
+        Ok(sid) => sid,
+        Err(resp) => return resp,
     };
 
     let (rx, push_gen) = {
@@ -774,24 +785,9 @@ async fn handle_mcp_delete(
     headers: HeaderMap,
     Query(query): Query<AuthQuery>,
 ) -> Response {
-    if let Some(unauth) = check_auth(&state, &headers, query.api_key.as_deref()) {
-        return unauth;
-    }
-    if state.mcp.config.http_mode == HttpSessionMode::Stateless {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-
-    let Some(sid) = headers
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            jsonrpc_error(Value::Null, -32000, "Mcp-Session-Id header is required"),
-            None,
-        );
+    let sid = match require_stateful_session_id(&state, &headers, query.api_key.as_deref()) {
+        Ok(sid) => sid,
+        Err(resp) => return resp,
     };
 
     let removed = state
