@@ -2,13 +2,11 @@
 //! compatibility), keyboard shortcuts table, documentation loader, and platform info.
 
 use std::fs;
-use std::io::Read as _;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::error::{Result, YejianError};
+use crate::error::Result;
 
 /// Current Rust edition version.
 pub const YEJIAN_RUST_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -340,42 +338,55 @@ pub struct ReleaseVerificationResult {
 
 /// Compute SHA-256 for `file_path` and check if it matches any official v1.1.0 release asset.
 pub fn verify_release_asset(file_path: &Path) -> Result<ReleaseVerificationResult> {
-    let meta = fs::metadata(file_path)?;
-    if !meta.is_file() {
-        return Err(YejianError::InvalidPath(format!(
-            "Not a regular file: {}",
-            file_path.display()
-        )));
-    }
-
-    let mut file = fs::File::open(file_path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let digest = hex::encode(hasher.finalize());
+    let info = crate::toolkit::compute_file_sha256(file_path)?;
 
     let matched = RELEASE_ASSETS
         .iter()
-        .find(|a| a.sha256.eq_ignore_ascii_case(&digest))
+        .find(|a| a.sha256.eq_ignore_ascii_case(&info.sha256))
         .map(ReleaseAssetMatch::from);
 
-    let file_name = file_path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-
     Ok(ReleaseVerificationResult {
-        file_path: file_path.display().to_string(),
-        file_name,
-        size_bytes: meta.len(),
-        actual_sha256: digest,
+        file_path: info.file_path,
+        file_name: info.file_name,
+        size_bytes: info.size_bytes,
+        actual_sha256: info.sha256,
         verified: matched.is_some(),
         matched_asset: matched,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::YejianError;
+    use tempfile::TempDir;
+
+    #[test]
+    fn verify_release_asset_rejects_directory_with_invalid_path() {
+        let tmp = TempDir::new().unwrap();
+        let err = verify_release_asset(tmp.path()).unwrap_err();
+        match err {
+            YejianError::InvalidPath(msg) => {
+                assert_eq!(msg, format!("Not a regular file: {}", tmp.path().display()));
+            }
+            other => panic!("expected YejianError::InvalidPath, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verify_release_asset_maps_checksum_fields_for_regular_file() {
+        let tmp = TempDir::new().unwrap();
+        let file_path = tmp.path().join("sample-asset.bin");
+        fs::write(&file_path, b"yejian release asset test payload").unwrap();
+
+        let expected = crate::toolkit::compute_file_sha256(&file_path).unwrap();
+        let res = verify_release_asset(&file_path).unwrap();
+
+        assert_eq!(res.file_path, expected.file_path);
+        assert_eq!(res.file_name, expected.file_name);
+        assert_eq!(res.size_bytes, expected.size_bytes);
+        assert_eq!(res.actual_sha256, expected.sha256);
+        assert!(!res.verified);
+        assert!(res.matched_asset.is_none());
+    }
 }

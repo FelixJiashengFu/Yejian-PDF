@@ -830,24 +830,26 @@ pub fn rotate_pages_and_save(
     })
 }
 
+pub(crate) fn decode_pdf_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes)
+            .collect();
+        let s = String::from_utf16_lossy(&u16s).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    } else {
+        let s = String::from_utf8_lossy(bytes).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+}
+
 fn read_info_str(dict: &Dictionary, key: &[u8]) -> Option<String> {
     match dict.get(key).ok()? {
-        Object::String(bytes, _) => {
-            if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-                let u16s: Vec<u16> = bytes[2..]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(u16::from_be_bytes)
-                    .collect();
-                let s = String::from_utf16_lossy(&u16s).trim().to_string();
-                (!s.is_empty()).then_some(s)
-            } else {
-                let s = String::from_utf8_lossy(bytes).trim().to_string();
-                (!s.is_empty()).then_some(s)
-            }
-        }
+        Object::String(bytes, _) => decode_pdf_bytes(bytes),
         _ => None,
     }
 }
@@ -1079,5 +1081,40 @@ mod tests {
             );
             assert!(!bad_out.exists());
         }
+    }
+
+    #[test]
+    fn decode_pdf_bytes_handles_utf16be_bom_odd_bytes_utf8_and_trimming() {
+        // UTF-16BE BOM with ASCII + CJK ("页间 PDF") and surrounding whitespace
+        let mut utf16_bytes = vec![0xFE, 0xFF];
+        for unit in "  页间 PDF \t\n".encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_pdf_bytes(&utf16_bytes).as_deref(), Some("页间 PDF"));
+
+        // Odd trailing byte after UTF-16BE BOM is truncated via as_chunks::<2>().0
+        let odd_utf16 = [0xFE, 0xFF, 0x00, b'H', 0x00, b'i', 0x7F];
+        assert_eq!(decode_pdf_bytes(&odd_utf16).as_deref(), Some("Hi"));
+
+        // BOM-only or whitespace-only UTF-16BE returns None
+        assert_eq!(decode_pdf_bytes(&[0xFE, 0xFF]), None);
+        assert_eq!(
+            decode_pdf_bytes(&[0xFE, 0xFF, 0x00, b' ', 0x00, b'\t']),
+            None
+        );
+
+        // UTF-8 fallback with trimming and lossy replacement
+        assert_eq!(
+            decode_pdf_bytes(b"  Yejian Reader \n").as_deref(),
+            Some("Yejian Reader")
+        );
+        assert_eq!(
+            decode_pdf_bytes(&[b'A', 0xFF, b'B']).as_deref(),
+            Some("A\u{FFFD}B")
+        );
+
+        // Empty or whitespace-only UTF-8 returns None
+        assert_eq!(decode_pdf_bytes(b""), None);
+        assert_eq!(decode_pdf_bytes(b"   \r\n\t "), None);
     }
 }
