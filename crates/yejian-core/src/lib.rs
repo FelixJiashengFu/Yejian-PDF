@@ -67,9 +67,10 @@ pub use storage::{
     AnnotationMutation, AnnotationStore, BookReadingStats, BookmarkEntry, DocumentAnnotations, DocumentMemory, DocumentMemoryPatch, DocumentNavState, GlobalPreferences, GlobalPreferencesPatch, HighlightColor, HighlightEntry, InkStroke, InkTool, MAX_TRACKED_VISITED_PAGES, NewReadingSession, PageNoteEntry, ReadingMemoryState, ReadingMemoryStore, ReadingSession, ReadingStatsStore, ReadingStatsSummary, default_data_dir, deserialize_doc_nav, export_annotations_to_markdown, make_doc_key, new_annotation_id, now_iso8601, serialize_doc_nav,
 };
 pub use theme::{
-    EncodedImage, ImageOutputFormat, PixelRect, ThemeRenderOptions, apply_dim_overlay,
-    apply_gaussian_blur, apply_theme_to_image, apply_unsharp_mask, compose_page_on_scene,
-    compose_thumbnail_grid, encode_image, render_background, render_custom_background,
+    EncodedImage, FROST_BACKDROP_WIDTH, ImageOutputFormat, PixelRect, ThemeRenderOptions,
+    apply_dim_overlay, apply_gaussian_blur, apply_theme_to_image, apply_unsharp_mask,
+    compose_page_on_scene, compose_thumbnail_grid, encode_image, make_frost_backdrop,
+    render_background, render_custom_background,
     suggest_ui_polarity_for_image,
 };
 pub use toolkit::{

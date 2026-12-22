@@ -11,6 +11,7 @@ use crate::glass::{self, Surface};
 use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
 use crate::panels::flight::FocusFlightController;
+use crate::shared_ui::truncate_label;
 use crate::state::{DocumentTab, FocusModeChoice, FocusTimerState, PointerTool, ZoomMode};
 use crate::style::{YejianPalette, floating_glass};
 
@@ -1440,16 +1441,6 @@ fn pill_divider(ui: &mut Ui, palette: &YejianPalette) {
     ui.add_space(3.0);
     glass_ui::vdivider(ui, palette, 16.0);
     ui.add_space(3.0);
-}
-
-fn truncate_label(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
 }
 
 /// Floating ink toolbar above the bottom pill while handwriting is on.

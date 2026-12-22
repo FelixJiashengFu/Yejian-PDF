@@ -2,8 +2,7 @@
 
 use eframe::egui::{self, Align2, Margin, RichText, Sense, Stroke, Vec2, vec2};
 
-use crate::glass::Surface;
-use crate::icons::{IconKind, paint_icon};
+use crate::shared_ui::{PasswordPromptAction, StorageErrorBannerAction};
 use crate::state::{PasswordModalState, PendingAnnotationUndo, StorageErrorNotice, ToastNotice};
 use crate::style::{YejianPalette, floating_glass};
 
@@ -20,125 +19,28 @@ pub fn show_password_modal(
     modal: &mut PasswordModalState,
     palette: &YejianPalette,
 ) -> Option<PasswordModalAction> {
-    let mut action = None;
+    let name = modal
+        .path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| modal.path.display().to_string());
 
-    egui::Modal::new(egui::Id::unique("yejian_password_modal"))
-        .frame(egui::Frame::NONE)
-        .backdrop_color(crate::glass_ui::scrim(palette))
-        .show(ctx, |ui| {
-            crate::glass_ui::card(
-                ui,
-                palette
-                    .glass(Surface::Panel)
-                    .radius(26.0)
-                    .frost(false)
-                    .cover(0.95),
-                Margin::same(20),
-                |ui| {
-                    ui.set_width((ctx.content_rect().width() - 72.0).clamp(212.0, 360.0));
-                    ui.horizontal(|ui| {
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                        ui.painter().add(
-                            palette
-                                .glass(Surface::Lens)
-                                .radius(12.0)
-                                .tint(palette.accent)
-                                .shape(ui.ctx(), ir),
-                        );
-                        paint_icon(
-                            ui.painter(),
-                            ir.shrink(10.0),
-                            IconKind::Lock,
-                            palette.accent_fg,
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(
-                                RichText::new(crate::i18n::tr(
-                                    "受密码保护的 PDF",
-                                    "Password-protected PDF",
-                                ))
-                                .size(15.0)
-                                .strong()
-                                .color(palette.text_primary),
-                            );
-                            let name = modal
-                                .path
-                                .file_name()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| modal.path.display().to_string());
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&name)
-                                        .size(12.0)
-                                        .color(palette.text_secondary),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(name);
-                        });
-                    });
-
-                    ui.add_space(10.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut modal.password_input)
-                            .password(true)
-                            .desired_width(f32::INFINITY)
-                            .margin(Margin::symmetric(12, 8))
-                            .hint_text(crate::i18n::tr("输入打开密码", "Enter the PDF password")),
-                    );
-                    if modal.focus_requested {
-                        resp.request_focus();
-                        modal.focus_requested = false;
-                    }
-
-                    if let Some(err) = &modal.error_message {
-                        ui.add_space(6.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(err).size(12.0).color(palette.danger))
-                                .wrap(),
-                        );
-                    }
-
-                    ui.add_space(10.0);
-                    let submit_enter =
-                        resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), 30.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            if crate::glass_ui::button(
-                                ui,
-                                crate::i18n::tr("解锁打开", "Unlock"),
-                                true,
-                                palette,
-                            )
-                            .clicked()
-                                || submit_enter
-                            {
-                                action = Some(PasswordModalAction::Submit {
-                                    path: modal.path.clone(),
-                                    password: modal.password_input.clone(),
-                                });
-                            }
-                            if crate::glass_ui::button(
-                                ui,
-                                crate::i18n::tr("取消", "Cancel"),
-                                false,
-                                palette,
-                            )
-                            .clicked()
-                            {
-                                action = Some(PasswordModalAction::Cancel);
-                            }
-                        },
-                    );
-                },
-            );
-        });
-
-    action
+    match crate::shared_ui::show_password_modal(
+        ctx,
+        egui::Id::unique("yejian_password_modal"),
+        &name,
+        &mut modal.password_input,
+        &mut modal.focus_requested,
+        modal.error_message.as_deref(),
+        palette,
+    ) {
+        Some(PasswordPromptAction::Submit) => Some(PasswordModalAction::Submit {
+            path: modal.path.clone(),
+            password: modal.password_input.clone(),
+        }),
+        Some(PasswordPromptAction::Cancel) => Some(PasswordModalAction::Cancel),
+        None => None,
+    }
 }
 
 pub fn show_toast_overlay(
@@ -308,68 +210,30 @@ pub fn show_storage_error_banner(
     top_bar_h: f32,
     palette: &YejianPalette,
 ) -> StorageBannerAction {
-    let screen = ctx.content_rect();
     let right_margin = (right_panel_width + 18.0).max(16.0);
-    let mut action = StorageBannerAction::None;
+    let retry_tip = crate::trf!(
+        "重试保存 {} 项待写入更改",
+        "Retry saving {} pending changes",
+        notice.pending_ops.len().max(1)
+    );
 
-    egui::Area::new(egui::Id::unique("yejian_storage_error_banner"))
-        .anchor(Align2::RIGHT_TOP, vec2(-right_margin, top_bar_h + 10.0))
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            let inner = floating_glass(ui, palette, 20.0, Margin::symmetric(14, 7), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
-                    paint_icon(ui.painter(), icon_rect, IconKind::Alert, palette.danger);
-                    ui.label(
-                        RichText::new(crate::i18n::tr(
-                            "无法保存最新更改",
-                            "Could not save latest changes",
-                        ))
-                        .size(12.5)
-                        .color(palette.text_primary),
-                    )
-                    .on_hover_text(&notice.last_error);
-
-                    if crate::glass_ui::chip(
-                        ui,
-                        None,
-                        crate::i18n::tr("重试", "Retry"),
-                        false,
-                        palette,
-                        24.0,
-                    )
-                    .on_hover_text(crate::trf!(
-                        "重试保存 {} 项待写入更改",
-                        "Retry saving {} pending changes",
-                        notice.pending_ops.len().max(1)
-                    ))
-                    .clicked()
-                    {
-                        action = StorageBannerAction::Retry;
-                    }
-                    if crate::glass_ui::icon_button(
-                        ui,
-                        IconKind::Close,
-                        crate::i18n::tr("忽略提示", "Dismiss"),
-                        false,
-                        palette,
-                        22.0,
-                    )
-                    .clicked()
-                    {
-                        action = StorageBannerAction::Dismiss;
-                    }
-                });
-            });
-            ui.painter().rect_stroke(
-                inner.response.rect,
-                egui::CornerRadius::same(20),
-                Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
-                egui::StrokeKind::Inside,
-            );
-        });
-
-    let _ = screen;
-    action
+    match crate::shared_ui::show_storage_error_banner(
+        ctx,
+        egui::Id::unique("yejian_storage_error_banner"),
+        vec2(-right_margin, top_bar_h + 10.0),
+        (ctx.content_rect().width() - right_margin - 16.0).max(200.0),
+        crate::i18n::tr("无法保存最新更改", "Could not save latest changes"),
+        &notice.last_error,
+        Some(&retry_tip),
+        None,
+        palette,
+    )
+    .0
+    {
+        StorageErrorBannerAction::Retry => StorageBannerAction::Retry,
+        StorageErrorBannerAction::Dismiss => StorageBannerAction::Dismiss,
+        StorageErrorBannerAction::None | StorageErrorBannerAction::Secondary => {
+            StorageBannerAction::None
+        }
+    }
 }
