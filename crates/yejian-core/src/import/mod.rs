@@ -272,7 +272,10 @@ pub fn to_pdf(
     let mut book = match format {
         SourceFormat::Pdf => return Ok(done(bytes.to_vec())),
         SourceFormat::Image | SourceFormat::Svg => {
-            let picture = picture::Picture::load(bytes)?;
+            let picture = match format {
+                SourceFormat::Svg => picture::Picture::svg(bytes)?,
+                _ => picture::Picture::load(bytes)?,
+            };
             return typeset::pictures_to_pdf(&[(None, picture)], false, stem.as_deref()).map(done);
         }
         SourceFormat::Comic => {

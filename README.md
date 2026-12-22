@@ -20,7 +20,7 @@ Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻
 
 <br>
 
-**[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · 除 PDF 外，还能打开 EPUB、Word、Markdown、图片、漫画和代码，文字以矢量排版。重做左上角的印章与品牌条。宠物花园新增四季与昼夜、装饰、两款小游戏、每日愿望和 16 枚徽章。
+**[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · 除 PDF 外，还能打开 EPUB、Word、Markdown、图片、漫画和代码，文字以矢量排版。重做左上角的印章与品牌条。宠物花园新增四季与昼夜、装饰、两款小游戏、每日愿望和 16 枚徽章。网页版新增目录、全文搜索、书签和旋转。
 
 **2.6.0** · 新增离线 3D 宠物花园。五款伙伴可以自由拖动，滚轮或双指缩放，重新打开时记住位置和大小。
 
@@ -165,9 +165,10 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 在 iPad 的 Safari 里打开 [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/)，点「分享 → 添加到主屏幕」，页间就像 App 一样从主屏幕启动，离线也能用。网页版和桌面端是同一套 Rust 代码：同样的液态玻璃界面、楷体品牌条、24 种背景与 15 种纸墨，编译成 WebAssembly 在本机运行。
 
 - **打开文件**：从「文件」App、iCloud 云盘或其他 App 的存储里选 PDF、EPUB、Word、Markdown、图片等文件，也可以在分屏时直接拖进来。文件只在设备上打开，不会上传。
+- **目录、搜索与书签**：2.7 起，顶栏可以打开目录和书签，`Ctrl` / `⌘` + `F` 搜索全文，`Ctrl` / `⌘` + `D` 收藏当前页，`Shift` + `R` 旋转页面。
 - **缩放**：双指捏合，以手指中心为锚点平滑缩放；外接键盘和触控板同样支持 ⌘ + 滚轮与捏合。
 - **Apple Pencil 手写**：笔尖一碰页面就能写，手指照常滚动；笔迹保存在浏览器本地。
-- **记住进度**：每本书读到哪一页与专注飞行护照记录均保存在浏览器本地，下次打开自动续读。
+- **记住进度**：每本书读到哪一页、书签、旋转方向与专注飞行护照记录均保存在浏览器本地，下次打开自动续读。
 - **引擎**：浏览器里没有 PDFium，网页版用纯 Rust 的 Hayro 渲染。
 
 源码在 [`crates/yejian-web`](crates/yejian-web)，本地构建用 `scripts/build_web.sh`，合并到 main 后由 GitHub Actions 自动发布。

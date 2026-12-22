@@ -39,7 +39,12 @@ impl Picture {
         if super::looks_like_svg(bytes) {
             return Self::svg(bytes);
         }
-        let format = image::guess_format(bytes).map_err(bad)?;
+        let format = match image::guess_format(bytes) {
+            Ok(format) => format,
+            // A long comment can push the root element past the part that was sniffed.
+            Err(_) if bytes.windows(4).any(|w| w == b"<svg") => return Self::svg(bytes),
+            Err(e) => return Err(bad(e)),
+        };
         let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_SIDE);
@@ -84,7 +89,7 @@ impl Picture {
         })
     }
 
-    fn svg(bytes: &[u8]) -> Result<Self> {
+    pub fn svg(bytes: &[u8]) -> Result<Self> {
         let mut options = usvg::Options {
             fontdb: super::fonts::svg_fonts(),
             font_family: "Yejian Serif".into(),

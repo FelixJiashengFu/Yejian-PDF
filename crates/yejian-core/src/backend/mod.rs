@@ -534,6 +534,18 @@ impl PdfEngine {
         self.open_in(bytes, file_name.into(), password, None)
     }
 
+    /// Open bytes that were read from `folder`. A Markdown or HTML file may show pictures from
+    /// that folder and below it, and from nowhere else.
+    pub fn open_bytes_in(
+        &self,
+        bytes: Vec<u8>,
+        file_name: impl Into<String>,
+        password: Option<&str>,
+        folder: &Path,
+    ) -> Result<YejianDocument> {
+        self.open_in(bytes, file_name.into(), password, Some(folder))
+    }
+
     fn open_in(
         &self,
         bytes: Vec<u8>,

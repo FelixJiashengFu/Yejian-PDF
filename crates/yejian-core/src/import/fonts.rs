@@ -95,8 +95,8 @@ pub(super) const fn is_shared(c: char) -> bool {
 
 pub(super) struct FontBook {
     faces: Vec<Face>,
-    /// Characters outside the bundled faces, resolved once.
-    others: HashMap<char, usize>,
+    /// Characters outside the bundled faces, resolved once: the face, and whether it has them.
+    others: HashMap<char, (usize, bool)>,
     #[cfg(not(target_arch = "wasm32"))]
     system: Option<System>,
     pub missing: std::collections::BTreeSet<char>,
@@ -153,42 +153,46 @@ impl FontBook {
                 return face;
             }
         }
-        if let Some(&face) = self.others.get(&c) {
-            return face;
+        let (face, found) = match self.others.get(&c) {
+            Some(known) => *known,
+            None => {
+                let known = self.fallback(c);
+                self.others.insert(c, known);
+                known
+            }
+        };
+        // Every document counts its own, also when an earlier one had the same character.
+        if !found && self.missing.len() < 4096 {
+            self.missing.insert(c);
         }
-        let face = self.fallback(c);
-        self.others.insert(c, face);
         face
     }
 
-    fn fallback(&mut self, c: char) -> usize {
+    fn fallback(&mut self, c: char) -> (usize, bool) {
         let invisible = c.is_control()
             || c.is_whitespace()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
                 | '\u{feff}' | '\u{fe00}'..='\u{fe0f}' | '\u{ad}');
         if invisible {
-            return 0;
+            return (0, true);
         }
         if self.faces[EMOJI_FACE].has(c) {
-            return EMOJI_FACE;
+            return (EMOJI_FACE, true);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             for (i, face) in self.faces.iter().enumerate().skip(BUNDLED.len()) {
                 if face.has(c) {
-                    return i;
+                    return (i, true);
                 }
             }
             let system = self.system.get_or_insert_with(System::load);
             if let Some(face) = system.find(c) {
                 self.faces.push(face);
-                return self.faces.len() - 1;
+                return (self.faces.len() - 1, true);
             }
         }
-        if self.missing.len() < 4096 {
-            self.missing.insert(c);
-        }
-        if is_cjk(c) { KAI_FACE } else { 0 }
+        (if is_cjk(c) { KAI_FACE } else { 0 }, false)
     }
 }
 

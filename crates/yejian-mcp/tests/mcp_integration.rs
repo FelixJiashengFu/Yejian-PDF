@@ -3529,3 +3529,21 @@ async fn files_that_share_name_and_size_never_share_cached_pages() {
     assert_ne!(images[0], images[2], "the page of the first file was shown again");
     assert_ne!(images[1], images[3], "the thumbnail of the first file was shown again");
 }
+
+#[tokio::test]
+async fn local_markdown_shows_the_pictures_beside_it() {
+    let tmp = TempDir::new().unwrap();
+    image::RgbImage::from_pixel(300, 200, image::Rgb([220, 20, 20]))
+        .save(tmp.path().join("chart.png"))
+        .unwrap();
+    let path = tmp.path().join("notes.md");
+    std::fs::write(&path, "# Notes\n\n![CHART](chart.png)\n\n![LOST](missing.png)\n").unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("state"));
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    let server = McpServer::new(cfg);
+    let args = json!({ "file_path": path, "start_page": 1, "end_page": 1 });
+    let read = call_tool_ok(&server, "yejian_app_read_pages", args).await;
+    let text = read.to_string();
+    assert!(text.contains("LOST"), "a missing picture shows its name: {text}");
+    assert!(!text.contains("CHART"), "a picture that was found shows itself: {text}");
+}

@@ -98,6 +98,9 @@ const NAMES: &[&str] = &[
 
 type Atoms = Vec<(String, i8, bool)>;
 
+/// Deeper formulas keep their source. This also bounds the recursion.
+const MAX_DEPTH: u8 = 32;
+
 struct Tex<'a> {
     rest: std::iter::Peekable<std::str::Chars<'a>>,
     depth: u8,
@@ -132,14 +135,18 @@ impl Tex<'_> {
         while self.rest.peek() == Some(&' ') {
             self.rest.next();
         }
-        match self.rest.next()? {
+        // `\sqrt\sqrt…` nests without braces, so arguments count as well as groups.
+        self.depth = self.depth.checked_add(1).filter(|d| *d < MAX_DEPTH)?;
+        let inner = match self.rest.next()? {
             '{' => self.list(true),
             c => self.atom(c),
-        }
+        }?;
+        self.depth -= 1;
+        Some(inner)
     }
 
     fn list(&mut self, braced: bool) -> Option<Atoms> {
-        self.depth = self.depth.checked_add(1).filter(|d| *d < 16)?;
+        self.depth = self.depth.checked_add(1).filter(|d| *d < MAX_DEPTH)?;
         let mut out = Atoms::new();
         loop {
             match self.rest.next() {
@@ -349,6 +356,10 @@ mod tests {
         ] {
             assert_eq!(show(hard), format!("`{hard}`"));
         }
-        assert_eq!(show(&"{".repeat(5000)), format!("`{}`", "{".repeat(5000)));
+        for nest in ["{", r"\sqrt", "^", r"\frac"] {
+            let deep = nest.repeat(100_000) + "x";
+            assert_eq!(show(&deep), format!("`{deep}`"));
+        }
+        assert_eq!(show(r"\sqrt\sqrt x"), "√(√x)");
     }
 }

@@ -381,7 +381,8 @@ pub async fn load_pdf_source(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "document.pdf".to_string());
             require_document(&file_name, &bytes)?;
-            let doc = engine.open_bytes(bytes, file_name, password.as_deref())?;
+            let folder = safe_path.parent().unwrap_or(Path::new("."));
+            let doc = engine.open_bytes_in(bytes, file_name, password.as_deref(), folder)?;
             let resolved_str = safe_path.display().to_string();
             Ok(LoadedPdf {
                 doc,

@@ -20,7 +20,7 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 
 <br>
 
-**[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · Open EPUB, Word, Markdown, pictures, comics and source code as well as PDF, with text set as vectors. A redrawn seal and brand capsule. The pet garden gains seasons, day and night, decorations, two games, daily wishes and 16 badges.
+**[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · Open EPUB, Word, Markdown, pictures, comics and source code as well as PDF, with text set as vectors. A redrawn seal and brand capsule. The pet garden gains seasons, day and night, decorations, two games, daily wishes and 16 badges. The web reader gains a table of contents, full-text search, bookmarks and rotation.
 
 **2.6.0** · Adopt one of five offline 3D companions. Drag your buddy anywhere in the reading area, scroll or pinch to resize it, and pick up where you left off when you reopen the reader.
 
@@ -165,9 +165,10 @@ Every image was produced by the desktop app's built-in screenshot mode at 2× pi
 Open [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/) in Safari on iPad and choose Share → Add to Home Screen: Yejian then starts from the Home Screen like an app and works offline. The web reader is the same Rust code as the desktop app — the same liquid-glass interface, Kaishu brand capsule, 24 backdrops and 15 inks — compiled to WebAssembly and running on your device.
 
 - **Opening files**: pick a PDF, EPUB, Word document, Markdown file or picture from the Files app, iCloud Drive or another app's storage, or drag one in from Split View. Files open on the device and are never uploaded.
+- **Contents, search and bookmarks**: new in 2.7. Open contents and bookmarks from the top bar, search with `Ctrl` / `⌘` + `F`, bookmark a page with `Ctrl` / `⌘` + `D` and rotate with `Shift` + `R`.
 - **Zoom**: pinch with two fingers; the page stays anchored under your fingers. With a keyboard or trackpad, ⌘ + wheel and trackpad pinch work too.
 - **Apple Pencil**: the pencil writes as soon as it touches the page while fingers keep scrolling; handwriting is kept in the browser.
-- **Reading position**: the last page of each book and your Focus Flight passport log are kept in the browser and restored next time.
+- **Reading position**: the last page of each book, bookmarks, rotation and your Focus Flight passport log are kept in the browser and restored next time.
 - **Engine**: browsers have no PDFium, so the web reader renders with the pure-Rust Hayro engine.
 
 The source lives in [`crates/yejian-web`](crates/yejian-web); build it locally with `scripts/build_web.sh`. GitHub Actions publishes it whenever main changes.

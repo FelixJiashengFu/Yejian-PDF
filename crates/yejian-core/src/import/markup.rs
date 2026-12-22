@@ -279,6 +279,7 @@ impl<'a> Reader<'a> {
         {
             self.pieces.push(Piece::Anchor((self.anchor)(id)));
         }
+        hidden |= css.hidden || attr("hidden").is_some();
         match tag {
             "script" | "style" | "template" | "noscript" | "iframe" | "button" | "select"
             | "object" | "audio" | "video" | "rp" | "binary" | "description" => hidden = true,
@@ -323,7 +324,7 @@ impl<'a> Reader<'a> {
                 let first = attr("start").and_then(|s| s.parse().ok()).unwrap_or(1);
                 self.lists.push((tag == "ol").then_some(first));
             }
-            "li" => {
+            "li" if !hidden => {
                 self.marker = Some(match self.lists.last_mut() {
                     Some(Some(n)) => {
                         *n += 1;
@@ -341,7 +342,7 @@ impl<'a> Reader<'a> {
                     });
                 }
             }
-            "empty-line" => self.blocks.push(Block::Para(Para::default())),
+            "empty-line" if !hidden => self.blocks.push(Block::Para(Para::default())),
             "hr" if !hidden => self.push(Block::Rule),
             "img" | "image" if !hidden => {
                 let src = attr("src")
@@ -354,7 +355,7 @@ impl<'a> Reader<'a> {
                 Some(t) => t.depth += 1,
                 None => self.table = Some(Table::default()),
             },
-            "tr" => {
+            "tr" if !hidden => {
                 if let Some(t) = &mut self.table
                     && t.depth == 0
                 {
@@ -364,7 +365,7 @@ impl<'a> Reader<'a> {
                     });
                 }
             }
-            "td" | "th" => {
+            "td" | "th" if !hidden => {
                 if let Some(t) = &mut self.table
                     && t.depth == 0
                 {
@@ -399,7 +400,6 @@ impl<'a> Reader<'a> {
             };
         }
         align = css.align.unwrap_or(align);
-        hidden |= css.hidden || attr("hidden").is_some();
         if VOID.contains(&tag) {
             return;
         }
@@ -432,7 +432,7 @@ impl<'a> Reader<'a> {
                     self.level = 0;
                     self.in_title = false;
                 }
-                "td" | "th" => {
+                "td" | "th" if !o.hidden => {
                     if let Some(t) = &mut self.table
                         && t.depth == 0
                         && t.cell
@@ -448,7 +448,7 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
-                "table" => match &mut self.table {
+                "table" if !o.hidden => match &mut self.table {
                     Some(t) if t.depth > 0 => t.depth -= 1,
                     _ => self.close_table(),
                 },
@@ -753,8 +753,11 @@ pub(super) fn markdown(source: &str, find: Finder<'_>) -> Book {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => r.start("p", &none),
-                Tag::Heading { level: l, .. } => {
+                Tag::Heading { level: l, id, .. } => {
                     r.start(&format!("h{}", level(l)), &none);
+                    if let Some(id) = id {
+                        r.pieces.push(Piece::Anchor((*id).into()));
+                    }
                     heading = Some((level(l), String::new()));
                     heading_at = r.pieces.len();
                 }
@@ -1053,16 +1056,32 @@ pub(super) fn code(source: &str) -> Book {
     }
 }
 
+/// The separator that the first record uses most, not counting quoted text.
+fn separator(source: &str) -> char {
+    let mut counts = [(',', 0), (';', 0), ('\t', 0)];
+    let mut quoted = false;
+    for c in source.chars() {
+        match c {
+            // A doubled quote inside quoted text switches twice, which changes nothing.
+            '"' => quoted = !quoted,
+            '\n' if !quoted => break,
+            c if !quoted => {
+                for (mark, n) in &mut counts {
+                    *n += u32::from(*mark == c);
+                }
+            }
+            _ => {}
+        }
+    }
+    let most = counts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    counts
+        .iter()
+        .find(|(_, n)| *n == most)
+        .map_or(',', |(mark, _)| *mark)
+}
+
 pub(super) fn csv(source: &str, tabs: bool) -> Book {
-    let first = source.lines().next().unwrap_or_default();
-    let comma = if tabs {
-        '\t'
-    } else {
-        [',', ';', '\t']
-            .into_iter()
-            .max_by_key(|c| first.matches(*c).count())
-            .unwrap_or(',')
-    };
+    let comma = if tabs { '\t' } else { separator(source) };
     let mut rows: Vec<Row> = Vec::new();
     let mut cells: Vec<Para> = Vec::new();
     let mut cell = String::new();

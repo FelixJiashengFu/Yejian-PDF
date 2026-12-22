@@ -430,3 +430,105 @@ fn toolbox_merges_books_and_pictures_into_one_pdf() {
         (4, SourceFormat::Pdf)
     );
 }
+
+#[test]
+fn missing_characters_are_counted_in_every_document() {
+    // Not assigned, so no font has it.
+    let source = "text \u{50005}";
+    let count = || {
+        to_pdf(source.as_bytes(), "a.txt", SourceFormat::Text, None)
+            .unwrap()
+            .missing_glyphs
+    };
+    let first = count();
+    assert_eq!(
+        count(),
+        first,
+        "an earlier document must not hide the warning"
+    );
+}
+
+#[test]
+fn hidden_html_leaves_no_pictures_items_or_table_cells() {
+    use base64::Engine as _;
+    let png = picture(300, 200, image::ImageFormat::Png);
+    let png = base64::engine::general_purpose::STANDARD.encode(png);
+    let shown = format!(r#"<img src="data:image/png;base64,{png}">"#);
+    let page = |extra: &str| {
+        format!(
+            "<style>.x{{display:none}}</style><p>before</p>{extra}<table><tr><td>a</td><td>b\
+             <table hidden><tr><td>no</td><td>NO</td></tr></table></td></tr>\
+             <tr class=x><td>gone</td><td>gone</td></tr><tr><td>c</td><td>d</td></tr></table>\
+             <ol><li>one</li><li class=x>gone</li><li>two</li></ol>"
+        )
+    };
+    let hidden = [
+        shown.replace("<img", "<img style=\"display:none\""),
+        shown.replace("<img", "<img class=x"),
+        shown.replace("<img", "<img hidden"),
+    ]
+    .concat();
+    for doc in open("a.html", page(&hidden).as_bytes()) {
+        let all = squeeze(&text(&doc));
+        assert!(all.contains("before") && all.contains("2.two"), "{all}");
+        assert!(
+            !all.to_lowercase().contains("gone") && !all.contains("NO"),
+            "{all}"
+        );
+        if doc.backend_kind() == crate::BackendKind::Pdfium {
+            let boxes = |d: &YejianDocument| {
+                d.image_object_boxes(1, 499, 709, crate::PageRotation::Deg0)
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(boxes(&doc), 0);
+            let with = open("b.html", page(&shown).as_bytes());
+            assert_eq!(boxes(with.last().unwrap()), 1);
+        }
+    }
+}
+
+#[test]
+fn csv_separators_inside_quotes_do_not_count() {
+    let book = markup::csv(
+        "\"alpha;beta;\"\"x\"\";gamma\",value\n\"one;two;three\",42\n",
+        false,
+    );
+    let typeset::Block::Table(rows) = &book.blocks[0] else {
+        panic!("a table")
+    };
+    assert_eq!(
+        rows.iter().map(|r| r.cells.len()).collect::<Vec<_>>(),
+        [2, 2]
+    );
+    let semicolons = markup::csv("a;b;c\n1,5;2;3\n", false);
+    let typeset::Block::Table(rows) = &semicolons.blocks[0] else {
+        panic!("a table")
+    };
+    assert_eq!(rows[1].cells.len(), 3);
+}
+
+#[test]
+fn explicit_heading_ids_are_link_targets() {
+    let source = "[jump](#intro) and [slug](#introduction)\n\n## Introduction {#intro}\n\nText\n";
+    for doc in open("a.md", source.as_bytes()) {
+        if doc.backend_kind() == crate::BackendKind::Pdfium {
+            assert_eq!(doc.page_links(1).unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn svg_opens_behind_a_long_comment() {
+    let svg = format!(
+        "<?xml version=\"1.0\"?><!--{}--><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"60\"><path d=\"M0 0h90v60z\"/></svg>",
+        "x".repeat(6000)
+    );
+    for doc in open("a.svg", svg.as_bytes()) {
+        assert_eq!(doc.page_count(), 1);
+    }
+    assert!(
+        picture::Picture::load(svg.as_bytes()).is_ok(),
+        "inside a book"
+    );
+}
