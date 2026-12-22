@@ -48,11 +48,11 @@ use crate::panels::{
     welcome::{WelcomeAction, show_welcome_shelf},
 };
 use crate::state::{
-    AppearanceState, AppearanceTab, BgGroupFilter, DeletedAnnotation, DocumentTab, FocusModeChoice,
-    FocusTimerState, InterfacePreferences, OutlineExpandedSet, PasswordModalState,
-    PendingAnnotationOp, PendingAnnotationUndo, PersistenceDebouncer, PointerTool, SidebarTab,
-    StorageErrorNotice, SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode,
-    collect_document_metadata,
+    AnnotationPersistenceDebouncer, AppearanceState, AppearanceTab, BgGroupFilter,
+    DeletedAnnotation, DocumentTab, FocusModeChoice, FocusTimerState, InterfacePreferences,
+    OutlineExpandedSet, PasswordModalState, PendingAnnotationOp, PendingAnnotationUndo,
+    PersistenceDebouncer, PointerTool, SidebarTab, StorageErrorNotice, SwatchTextureMap,
+    ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -161,6 +161,7 @@ pub struct YejianDesktopApp {
 
     worker: RenderWorkerPool,
     persistence: PersistenceDebouncer,
+    annotation_persistence: AnnotationPersistenceDebouncer,
     max_texture_dim: u32,
     last_palette_dark: Option<bool>,
     frame_count: u64,
@@ -410,6 +411,7 @@ impl YejianDesktopApp {
             swatches_queued: false,
             worker,
             persistence: PersistenceDebouncer::default(),
+            annotation_persistence: AnnotationPersistenceDebouncer::default(),
             max_texture_dim,
             last_palette_dark: None,
             frame_count: 0,
@@ -629,6 +631,7 @@ impl YejianDesktopApp {
             .open_bytes(SAMPLE_PDF_BYTES.to_vec(), "sample-yejian.pdf", None)
         {
             Ok(doc) => {
+                self.flush_pending_annotations_sync();
                 let (page_sizes_pt, outline) = collect_document_metadata(&doc);
                 let doc_key = doc.doc_key().to_string();
                 let ann = self.annotation_store.get_document_annotations(&doc_key);
@@ -688,6 +691,7 @@ impl YejianDesktopApp {
             return;
         }
 
+        self.flush_pending_annotations_sync();
         self.worker.submit_open_document(
             normalized,
             path.to_path_buf(),
@@ -715,6 +719,7 @@ impl YejianDesktopApp {
 
         match self.engine.open_file(path, password) {
             Ok(doc) => {
+                self.flush_pending_annotations_sync();
                 let (page_sizes_pt, outline) = collect_document_metadata(&doc);
                 let doc_key = doc.doc_key().to_string();
                 let annotations = self.annotation_store.get_document_annotations(&doc_key);
@@ -1046,12 +1051,12 @@ impl YejianDesktopApp {
     }
 
     fn flush_due_persistence(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let mut next_repaint: Option<Duration> = None;
+
         if self.qa_mode {
             let _ = self.persistence.take_all();
-            return;
-        }
-        let now = Instant::now();
-        if let Some((save_prefs, save_tab)) = self.persistence.take_if_due(now) {
+        } else if let Some((save_prefs, save_tab)) = self.persistence.take_if_due(now) {
             let preferences = save_prefs.then(|| self.build_global_preferences_patch());
             let document = save_tab
                 .then(|| self.build_tab_memory_patch(self.active_tab))
@@ -1059,11 +1064,54 @@ impl YejianDesktopApp {
             self.worker
                 .submit_persist_memory(self.memory_store.clone(), preferences, document);
         } else if let Some(remaining) = self.persistence.remaining(now) {
-            ctx.request_repaint_after(remaining);
+            next_repaint = Some(remaining);
+        }
+
+        if self.storage_error.is_none() && !self.worker.has_in_flight_annotation_persist() {
+            if let Some(ops) = self.annotation_persistence.take_if_due(now) {
+                self.worker
+                    .submit_persist_annotations(self.annotation_store.clone(), ops, false);
+            } else if let Some(remaining) = self.annotation_persistence.remaining(now) {
+                next_repaint = Some(match next_repaint {
+                    Some(cur) => cur.min(remaining),
+                    None => remaining,
+                });
+            }
+        }
+
+        if let Some(delay) = next_repaint {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    fn flush_pending_annotations_sync(&mut self) {
+        if self.storage_error.is_none()
+            && self.annotation_persistence.is_empty()
+            && !self.worker.has_in_flight_annotation_persist()
+        {
+            return;
+        }
+        let (worker_ops, _worker_err) = self.worker.take_pending_annotation_ops_and_wait();
+        let mut all_ops = self
+            .storage_error
+            .take()
+            .map(|n| n.pending_ops)
+            .unwrap_or_default();
+        all_ops.extend(worker_ops);
+        all_ops.extend(self.annotation_persistence.take_all());
+        if all_ops.is_empty() {
+            return;
+        }
+        if let Err(e) = self.annotation_store.apply_batch(&all_ops) {
+            self.storage_error = Some(StorageErrorNotice {
+                last_error: e.to_string(),
+                pending_ops: all_ops,
+            });
         }
     }
 
     fn flush_pending_persistence_sync(&mut self, skip_tab_idx: Option<usize>) {
+        self.flush_pending_annotations_sync();
         let Some((save_prefs, save_tab)) = self.persistence.take_all() else {
             return;
         };
@@ -1176,105 +1224,28 @@ impl YejianDesktopApp {
             .submit_search(tab.id, tab.doc.clone(), opts, req_id);
     }
 
-    fn run_annotation_op(&self, op: &PendingAnnotationOp) -> yejian_core::Result<()> {
-        match op {
-            PendingAnnotationOp::AddInk { doc_key, stroke } => {
-                self.annotation_store.add_ink(doc_key, stroke.clone())?;
-            }
-            PendingAnnotationOp::AddInkBatch { doc_key, strokes } => {
-                self.annotation_store.add_ink_batch(doc_key, strokes)?;
-            }
-            PendingAnnotationOp::RemoveInk { doc_key, ids } => {
-                self.annotation_store.remove_ink(doc_key, ids)?;
-            }
-            PendingAnnotationOp::SaveBookmark { doc_key, entry } => {
-                self.annotation_store
-                    .restore_bookmark(doc_key, entry.clone())?;
-            }
-            PendingAnnotationOp::RemoveBookmark {
-                doc_key,
-                bookmark_id,
-            } => {
-                self.annotation_store.remove_bookmark(doc_key, bookmark_id)?;
-            }
-            PendingAnnotationOp::SaveHighlight { doc_key, entry } => {
-                self.annotation_store
-                    .restore_highlight(doc_key, entry.clone())?;
-            }
-            PendingAnnotationOp::UpdateHighlightNote {
-                doc_key,
-                highlight_id,
-                note,
-            } => {
-                self.annotation_store.update_highlight_note(
-                    doc_key,
-                    highlight_id,
-                    note.clone(),
-                )?;
-            }
-            PendingAnnotationOp::RemoveHighlight {
-                doc_key,
-                highlight_id,
-            } => {
-                self.annotation_store
-                    .remove_highlight(doc_key, highlight_id)?;
-            }
-            PendingAnnotationOp::SaveNote { doc_key, entry } => {
-                self.annotation_store.restore_note(doc_key, entry.clone())?;
-            }
-            PendingAnnotationOp::UpdateNote {
-                doc_key,
-                note_id,
-                content,
-            } => {
-                self.annotation_store
-                    .update_note(doc_key, note_id, content.clone())?;
-            }
-            PendingAnnotationOp::RemoveNote { doc_key, note_id } => {
-                self.annotation_store.remove_note(doc_key, note_id)?;
-            }
-        }
-        Ok(())
-    }
-
     fn execute_annotation_op(&mut self, op: PendingAnnotationOp) -> bool {
-        match self.run_annotation_op(&op) {
-            Ok(()) => true,
-            Err(e) => {
-                let err_str = e.to_string();
-                let notice = self
-                    .storage_error
-                    .get_or_insert_with(StorageErrorNotice::default);
-                notice.last_error = err_str;
-                notice.pending_ops.push(op);
-                false
-            }
-        }
+        self.annotation_persistence.enqueue(op, Instant::now());
+        true
     }
 
     fn retry_failed_annotation_ops(&mut self) {
         let Some(notice) = self.storage_error.take() else {
             return;
         };
-        let mut remaining = Vec::new();
-        let mut last_error = String::new();
-        for op in notice.pending_ops {
-            if let Err(e) = self.run_annotation_op(&op) {
-                last_error = e.to_string();
-                remaining.push(op);
-            }
-        }
-        if remaining.is_empty() {
+        let (worker_ops, _) = self.worker.take_pending_annotation_ops_and_wait();
+        let mut all_ops = notice.pending_ops;
+        all_ops.extend(worker_ops);
+        all_ops.extend(self.annotation_persistence.take_all());
+        if all_ops.is_empty() {
             self.push_toast(
                 crate::i18n::tr("已保存全部挂起更改", "All pending changes saved"),
                 false,
             );
-        } else {
-            self.storage_error = Some(StorageErrorNotice {
-                last_error,
-                pending_ops: remaining,
-            });
+            return;
         }
+        self.worker
+            .submit_persist_annotations(self.annotation_store.clone(), all_ops, true);
     }
 
     fn push_annotation_undo(&mut self, doc_key: String, item: DeletedAnnotation) {
@@ -1668,6 +1639,21 @@ impl YejianDesktopApp {
                     self.handle_open_document_error(path, error);
                 }
                 WorkerEvent::PersistDone => {}
+                WorkerEvent::AnnotationsPersisted { is_retry } => {
+                    if is_retry {
+                        self.push_toast(
+                            crate::i18n::tr("已保存全部挂起更改", "All pending changes saved"),
+                            false,
+                        );
+                    }
+                }
+                WorkerEvent::AnnotationsPersistFailed { ops, error } => {
+                    let notice = self
+                        .storage_error
+                        .get_or_insert_with(StorageErrorNotice::default);
+                    notice.last_error = error;
+                    notice.pending_ops.extend(ops);
+                }
             }
         }
     }
@@ -3360,6 +3346,9 @@ impl eframe::App for YejianDesktopApp {
         if self.qa_mode {
             return;
         }
+        // Flush all pending, queued, and in-flight annotation mutations synchronously first
+        // so no edits are lost when the worker pool shuts down.
+        self.flush_pending_annotations_sync();
         // Clear pending debounced flags and cancel queued background persistence jobs since
         // we flush all tabs and global preferences synchronously below before shutdown.
         let _ = self.persistence.take_all();
@@ -3693,6 +3682,7 @@ mod tests {
             swatches_queued: false,
             worker: RenderWorkerPool::new(ctx),
             persistence: PersistenceDebouncer::default(),
+            annotation_persistence: AnnotationPersistenceDebouncer::default(),
             max_texture_dim: 4096,
             last_palette_dark: None,
             frame_count: 0,
@@ -4443,6 +4433,299 @@ mod tests {
         let restarted = make_test_app(&dir);
         assert!(!restarted.interface.single_key_shortcuts);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batched_annotation_writes_coalesce_on_background_worker_and_flush_on_exit_and_close() {
+        use crate::ink::InkEvent;
+        use eframe::App;
+        use yejian_core::{InkStroke, InkTool};
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-ann-batch-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("handwriting.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        let doc_key = app.tabs[0].doc.doc_key().to_string();
+
+        // Simulate a rapid burst of 20 ink strokes and 10 per-frame eraser drags.
+        let mut strokes = Vec::new();
+        for i in 0..20usize {
+            strokes.push(InkStroke::new(
+                1,
+                InkTool::Pen,
+                "#1F2328",
+                0.0026,
+                vec![[0.1 + i as f32 * 0.01, 0.2, 0.5]],
+            ));
+        }
+
+        let dispatch_start = Instant::now();
+        for s in &strokes {
+            app.apply_ink_events(vec![InkEvent::Finished(s.clone())]);
+        }
+        for s in strokes.iter().take(10) {
+            app.apply_ink_events(vec![InkEvent::Erase(vec![s.id.clone()])]);
+        }
+        let dispatch_elapsed = dispatch_start.elapsed();
+        assert!(
+            dispatch_elapsed < Duration::from_millis(50),
+            "UI thread annotation dispatch must stay in-memory and fast, took {dispatch_elapsed:?}"
+        );
+        // Nothing written to disk during the burst.
+        assert!(
+            !app.annotation_store.storage_path().exists(),
+            "annotations.json must not be written synchronously on the UI thread"
+        );
+        // In-memory state is updated immediately.
+        assert_eq!(app.tabs[0].annotations.ink.len(), 10);
+
+        // Wait past debounce window, then flush to background worker.
+        std::thread::sleep(crate::state::PERSIST_DEBOUNCE + Duration::from_millis(20));
+        app.flush_due_persistence(&ctx);
+        assert!(app.worker.has_in_flight_annotation_persist());
+
+        // Poll until background worker completes.
+        let wait_start = Instant::now();
+        while app.worker.has_in_flight_annotation_persist() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for background PersistAnnotations"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let persisted = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(persisted.ink.len(), 10);
+        assert_eq!(
+            persisted
+                .ink
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            strokes[10..]
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        // Queue a new stroke + bookmark and immediately close the tab (before debounce expires).
+        let before_close_stroke =
+            InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.5, 0.5, 0.5]]);
+        app.apply_ink_events(vec![InkEvent::Finished(before_close_stroke.clone())]);
+        app.toggle_bookmark_current_page();
+        assert!(!app.annotation_persistence.is_empty());
+
+        app.close_tab(0);
+        assert!(app.annotation_persistence.is_empty());
+        let after_close = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(after_close.ink.len(), 11);
+        assert!(after_close.ink.iter().any(|s| s.id == before_close_stroke.id));
+        assert_eq!(after_close.bookmarks.len(), 1);
+
+        // Reopen the document and verify all flushed annotations reload.
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 11);
+        assert_eq!(app.tabs[0].annotations.bookmarks.len(), 1);
+
+        // Queue one more stroke and immediately exit (before debounce expires).
+        let before_exit_stroke =
+            InkStroke::new(1, InkTool::Pen, "#2E7D32", 0.0026, vec![[0.8, 0.8, 0.5]]);
+        app.apply_ink_events(vec![InkEvent::Finished(before_exit_stroke.clone())]);
+        assert!(!app.annotation_persistence.is_empty());
+
+        app.on_exit();
+        assert!(app.annotation_persistence.is_empty());
+        let after_exit = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(after_exit.ink.len(), 12);
+        assert!(after_exit.ink.iter().any(|s| s.id == before_exit_stroke.id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn annotation_persistence_failure_preserves_order_and_recovers_on_retry() {
+        use crate::ink::InkEvent;
+        use std::os::unix::fs::PermissionsExt;
+        use yejian_core::{InkStroke, InkTool};
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-ann-err-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("recovery.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        let doc_key = app.tabs[0].doc.doc_key().to_string();
+
+        // Make data directory read-only so background PersistAnnotations fails.
+        let mut perms = std::fs::metadata(&dir).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&dir, perms).unwrap();
+
+        let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.1, 0.5]]);
+        app.apply_ink_events(vec![InkEvent::Finished(s1.clone())]);
+
+        std::thread::sleep(crate::state::PERSIST_DEBOUNCE + Duration::from_millis(20));
+        app.flush_due_persistence(&ctx);
+
+        // Wait for background failure event to populate storage_error.
+        let wait_start = Instant::now();
+        while app.storage_error.is_none() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for AnnotationsPersistFailed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.storage_error.as_ref().unwrap().pending_ops.len(), 1);
+
+        // While storage_error is active, erase s1 and add s2. These must NOT overtake s1.
+        let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.2, 0.2, 0.5]]);
+        app.apply_ink_events(vec![
+            InkEvent::Erase(vec![s1.id.clone()]),
+            InkEvent::Finished(s2.clone()),
+        ]);
+
+        // Restore write permissions and verify flush_due_persistence still waits for Retry
+        // so newer edits never execute before the failed batch.
+        let mut restore = std::fs::metadata(&dir).unwrap().permissions();
+        restore.set_mode(0o755);
+        std::fs::set_permissions(&dir, restore).unwrap();
+
+        std::thread::sleep(crate::state::PERSIST_DEBOUNCE + Duration::from_millis(20));
+        app.flush_due_persistence(&ctx);
+        assert!(
+            !app.worker.has_in_flight_annotation_persist(),
+            "newer edits must not overtake failed ops while storage_error is active"
+        );
+
+        // Trigger Retry and wait for background completion.
+        app.retry_failed_annotation_ops();
+        assert!(app.worker.has_in_flight_annotation_persist());
+        let retry_start = Instant::now();
+        while app.worker.has_in_flight_annotation_persist() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                retry_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for retry PersistAnnotations"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(app.storage_error.is_none());
+        assert!(app.toast.is_some(), "retry success must show confirmation toast");
+        let saved = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(saved.ink.len(), 1);
+        assert_eq!(saved.ink[0].id, s2.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "local microbenchmark; run with --release -- --ignored --nocapture"]
+    fn bench_annotation_dispatch_sync_vs_batched() {
+        use crate::ink::InkEvent;
+        use yejian_core::{InkStroke, InkTool};
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-ann-bench-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("bench.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        // Pre-seed a realistic heavily annotated document (100 strokes x 20 points each).
+        let seed_strokes: Vec<InkStroke> = (0..100usize)
+            .map(|i| {
+                let pts = (0..20usize)
+                    .map(|j| [0.05 + j as f32 * 0.04, 0.05 + (i % 50) as f32 * 0.018, 0.5])
+                    .collect();
+                InkStroke::new((i % 5 + 1) as u32, InkTool::Pen, "#1F2328", 0.0026, pts)
+            })
+            .collect();
+
+        // Measure BEFORE: synchronous per-event AnnotationStore writes (20 ink + 20 erase = 40 ops).
+        let sync_dir = dir.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let sync_store = AnnotationStore::new(&sync_dir);
+        let doc_key = yejian_core::make_doc_key("bench.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        sync_store.add_ink_batch(&doc_key, &seed_strokes).unwrap();
+
+        let burst: Vec<InkStroke> = (0..20usize)
+            .map(|i| {
+                let pts = (0..15usize)
+                    .map(|j| [0.1 + j as f32 * 0.03, 0.2 + i as f32 * 0.02, 0.5])
+                    .collect();
+                InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, pts)
+            })
+            .collect();
+
+        let t_sync = Instant::now();
+        for s in &burst {
+            sync_store.add_ink(&doc_key, s.clone()).unwrap();
+        }
+        for s in &burst {
+            sync_store.remove_ink(&doc_key, &[s.id.clone()]).unwrap();
+        }
+        let sync_total = t_sync.elapsed();
+
+        // Measure AFTER: UI-thread in-memory queueing via apply_ink_events + single background batch write.
+        let async_dir = dir.join("async");
+        std::fs::create_dir_all(&async_dir).unwrap();
+        let mut app = make_test_app(&async_dir);
+        app.annotation_store
+            .add_ink_batch(&doc_key, &seed_strokes)
+            .unwrap();
+        app.open_pdf_path_sync(&pdf_path, None, false);
+
+        let t_ui = Instant::now();
+        for s in &burst {
+            app.apply_ink_events(vec![InkEvent::Finished(s.clone())]);
+        }
+        for s in &burst {
+            app.apply_ink_events(vec![InkEvent::Erase(vec![s.id.clone()])]);
+        }
+        let ui_total = t_ui.elapsed();
+
+        let t_batch = Instant::now();
+        app.flush_pending_annotations_sync();
+        let batch_write = t_batch.elapsed();
+
+        println!(
+            "[BENCH] 40 annotation ops (20 ink + 20 erase) on 100-stroke annotations.json:\n  \
+             BEFORE (sync per-op on UI thread): total={sync_total:?}, avg={:?}/op\n  \
+             AFTER  (UI-thread queueing):       total={ui_total:?}, avg={:?}/op\n  \
+             AFTER  (single coalesced write):   {batch_write:?}",
+            sync_total / 40,
+            ui_total / 40,
+        );
+
+        assert!(ui_total < Duration::from_millis(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
