@@ -1,0 +1,12 @@
+{
+  "name": "yejian-pdf-mcp-ui-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:a11y": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@playwright/test": "^1.52.0"
+  }
+}

@@ -2,22 +2,25 @@
 //! (`_meta.ui.visibility = ["app"]`) aligned 100% with `mcp/ui/reader.html` wire protocol.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use base64::Engine as _;
+use futures::future::try_join_all;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 use yejian_core::{
     DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, PageRotation,
-    RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianError, encode_image,
-    resolve_background, resolve_paper_ink, search_document,
+    RenderPageRequest, SearchOptions, YejianError, encode_image, resolve_background,
+    resolve_paper_ink, search_document,
 };
 
-use crate::pdf_loader::load_pdf_source;
 use crate::protocol::McpServer;
+use crate::render_cache::{CachedRender, RenderCacheKey, RenderSizingKey};
 use crate::tools::core_tools::execute_bookmarks_notes_action;
 use crate::tools::{
-    count_outline_nodes, extract_pdf_source_args, get_opt_bool, get_opt_f32, get_opt_f64,
-    get_opt_i32, get_opt_str, get_opt_str_raw, get_opt_u32, get_opt_u64,
+    count_outline_nodes, extract_page_text_range, get_opt_bool, get_opt_f32, get_opt_f64,
+    get_opt_i32, get_opt_str, get_opt_str_raw, get_opt_u32, get_opt_u64, load_pdf_for_tool,
+    parse_theme_render_options,
 };
 
 // =============================================================================
@@ -110,15 +113,7 @@ pub async fn tool_app_bootstrap(server: &McpServer) -> Result<Value> {
 // 16. yejian_app_open_pdf (alias: yejian_app_open_document)
 // =============================================================================
 pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let doc = loaded.doc.clone();
     let memory_store = server.memory_store.clone();
@@ -153,19 +148,17 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
     }))
 }
 
+/// Pages may be reused only for this very open of the document. The name and size in `doc_key`
+/// also match an edited file or a different one with the same name.
+fn render_cache_scope(doc: &yejian_core::YejianDocument) -> String {
+    format!("{}#{}", doc.doc_key(), doc.instance_id())
+}
+
 // =============================================================================
 // 17. yejian_app_render_page
 // =============================================================================
 pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let page =
@@ -182,37 +175,34 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
     let target_width = get_opt_u32(args, "target_width").map(|w| w.clamp(160, 8192));
     let rotation = PageRotation::from_degrees(get_opt_i32(args, "rotation").unwrap_or(0));
 
-    let custom_paper = get_opt_str(args, "custom_paper_color");
-    let custom_ink = get_opt_str(args, "custom_ink_color");
-    let resolved_ink = resolve_paper_ink(
-        get_opt_str(args, "paper_ink").as_deref(),
-        custom_paper.as_deref(),
-        custom_ink.as_deref(),
-    )?;
+    let theme_opts = parse_theme_render_options(args)?.theme_opts;
 
-    let mut theme_opts = ThemeRenderOptions::new(resolved_ink);
-    theme_opts.preserve_images = get_opt_bool(args, "preserve_images").unwrap_or(true);
-    if let Some(c) = get_opt_f32(args, "contrast") {
-        theme_opts.contrast = c;
-    }
-    if let Some(g) = get_opt_f32(args, "gamma") {
-        theme_opts.gamma = g;
-    }
-    if let Some(s) = get_opt_f32(args, "sharpen") {
-        theme_opts.sharpen = s;
-    }
-    let theme_opts = theme_opts.clamped();
+    let format_str = get_opt_str(args, "format").unwrap_or_else(|| "webp".to_string());
+    let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Webp);
 
-    let format_str = get_opt_str(args, "format").unwrap_or_else(|| "png".to_string());
-    let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Png);
+    let scale = ((zoom as f32 / 100.0) * 1.35 * dpr).clamp(0.5, 8.5);
+    let sizing = match target_width {
+        Some(tw) => RenderSizingKey::TargetWidth(tw),
+        None => RenderSizingKey::from_scale(scale),
+    };
+    let cache_key = RenderCacheKey::for_page(
+        render_cache_scope(&loaded.doc),
+        page,
+        sizing,
+        rotation,
+        &theme_opts,
+        format,
+    );
 
-    let doc = loaded.doc.clone();
-    let (width, height, mime_type, data_url, image_boxes) =
-        tokio::task::spawn_blocking(move || -> Result<_> {
+    let cached = if let Some(hit) = server.render_cache.get(&cache_key) {
+        hit
+    } else {
+        let doc = loaded.doc.clone();
+        let theme_opts_for_render = theme_opts.clone();
+        let rendered = tokio::task::spawn_blocking(move || -> Result<CachedRender> {
             let base_req = if let Some(tw) = target_width {
                 RenderPageRequest::at_width(page, tw)
             } else {
-                let scale = ((zoom as f32 / 100.0) * 1.35 * dpr).clamp(0.5, 8.5);
                 RenderPageRequest::at_scale(page, scale)
             };
             let req = base_req
@@ -220,7 +210,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
                 .with_max_dimension(8192)
                 .with_image_boxes(true);
 
-            let bmp = doc.render_page_themed(&req, &theme_opts)?;
+            let bmp = doc.render_page_themed(&req, &theme_opts_for_render)?;
             let pw = bmp.width.max(1) as f32;
             let ph = bmp.height.max(1) as f32;
             let boxes: Vec<Value> = bmp
@@ -236,31 +226,35 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
                 })
                 .collect();
             let encoded = encode_image(&bmp.image, format)?;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-            let data_url = format!("data:{};base64,{b64}", encoded.mime_type);
-            Ok((
-                encoded.width,
-                encoded.height,
-                encoded.mime_type,
-                data_url,
-                boxes,
-            ))
+            Ok(CachedRender {
+                bytes: encoded.bytes,
+                width: encoded.width,
+                height: encoded.height,
+                mime_type: encoded.mime_type,
+                image_boxes: boxes,
+            })
         })
         .await??;
+        let rendered = Arc::new(rendered);
+        server.render_cache.insert(cache_key, rendered.clone());
+        rendered
+    };
+
+    let data_url = cached.to_data_url();
 
     Ok(json!({
         "content": [{ "type": "text", "text": format!("Page {page}/{total_pages}") }],
         "structuredContent": {
             "page": page,
             "totalPages": total_pages,
-            "width": width,
-            "height": height,
+            "width": cached.width,
+            "height": cached.height,
             "dpr": dpr,
             "scaleFactor": dpr,
             "themeApplied": true,
             "rotationApplied": true,
-            "imageBoxes": image_boxes,
-            "mimeType": mime_type,
+            "imageBoxes": cached.image_boxes,
+            "mimeType": cached.mime_type,
             "dataUrl": data_url
         }
     }))
@@ -270,15 +264,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
 // 18. yejian_app_thumbnails (alias: yejian_app_render_thumbnails)
 // =============================================================================
 pub async fn tool_app_thumbnails(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -291,25 +277,79 @@ pub async fn tool_app_thumbnails(server: &McpServer, args: &Map<String, Value>) 
     let target_w = get_opt_u32(args, "width")
         .unwrap_or_else(|| (130.0 * dpr).round() as u32)
         .clamp(100, 600);
+    let format_str = get_opt_str(args, "format").unwrap_or_else(|| "webp".to_string());
+    let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Webp);
 
-    let doc = loaded.doc.clone();
-    let thumbnails = tokio::task::spawn_blocking(move || -> Result<Vec<Value>> {
-        let mut items = Vec::with_capacity((end_page - start_page + 1) as usize);
-        for p in start_page..=end_page {
-            let req = RenderPageRequest::at_width(p, target_w);
-            let bmp = doc.render_page(&req)?;
-            let encoded = encode_image(&bmp.image, ImageOutputFormat::Png)?;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-            items.push(json!({
-                "page": p,
-                "width": encoded.width,
-                "height": encoded.height,
-                "dataUrl": format!("data:image/png;base64,{b64}")
-            }));
+    let doc_key = render_cache_scope(&loaded.doc);
+    let count = (end_page - start_page + 1) as usize;
+    let mut results: Vec<Option<Arc<CachedRender>>> = vec![None; count];
+    let mut missing: Vec<(usize, u32, RenderCacheKey)> = Vec::new();
+
+    for (idx, p) in (start_page..=end_page).enumerate() {
+        let key = RenderCacheKey::for_thumbnail(&doc_key, p, target_w, format);
+        if let Some(hit) = server.render_cache.get(&key) {
+            results[idx] = Some(hit);
+        } else {
+            missing.push((idx, p, key));
         }
-        Ok(items)
-    })
-    .await??;
+    }
+
+    if !missing.is_empty() {
+        let max_concurrency = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 4);
+        let semaphore = Arc::new(Semaphore::new(max_concurrency));
+        let doc = loaded.doc.clone();
+
+        let rendered_missing = try_join_all(missing.into_iter().map(|(idx, p, key)| {
+            let sem = semaphore.clone();
+            let doc = doc.clone();
+            async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| anyhow!("thumbnail concurrency semaphore closed: {e}"))?;
+                let rendered = tokio::task::spawn_blocking(move || -> Result<CachedRender> {
+                    let req = RenderPageRequest::at_width(p, target_w);
+                    let bmp = doc.render_page(&req)?;
+                    let encoded = encode_image(&bmp.image, format)?;
+                    Ok(CachedRender {
+                        bytes: encoded.bytes,
+                        width: encoded.width,
+                        height: encoded.height,
+                        mime_type: encoded.mime_type,
+                        image_boxes: Vec::new(),
+                    })
+                })
+                .await??;
+                Ok::<(usize, RenderCacheKey, Arc<CachedRender>), anyhow::Error>((
+                    idx,
+                    key,
+                    Arc::new(rendered),
+                ))
+            }
+        }))
+        .await?;
+
+        for (idx, key, entry) in rendered_missing {
+            server.render_cache.insert(key, entry.clone());
+            results[idx] = Some(entry);
+        }
+    }
+
+    let mut thumbnails = Vec::with_capacity(count);
+    for (idx, p) in (start_page..=end_page).enumerate() {
+        let entry = results[idx]
+            .as_ref()
+            .ok_or_else(|| anyhow!("Missing rendered thumbnail for page {p}"))?;
+        thumbnails.push(json!({
+            "page": p,
+            "width": entry.width,
+            "height": entry.height,
+            "dataUrl": entry.to_data_url()
+        }));
+    }
 
     Ok(json!({
         "content": [{ "type": "text", "text": format!("Thumbnails {start_page}-{end_page}") }],
@@ -329,15 +369,7 @@ pub async fn tool_app_search(server: &McpServer, args: &Map<String, Value>) -> R
     let query = get_opt_str_raw(args, "query")
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("Missing required parameter \"query\""))?;
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let opts = SearchOptions {
         query,
@@ -480,15 +512,7 @@ pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) 
 // 21. yejian_app_get_outline
 // =============================================================================
 pub async fn tool_app_get_outline(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let doc = loaded.doc.clone();
     let outline = tokio::task::spawn_blocking(move || doc.outline()).await??;
@@ -522,15 +546,7 @@ pub async fn tool_app_bookmarks_notes(
 // 23. yejian_app_read_pages
 // =============================================================================
 pub async fn tool_app_read_pages(server: &McpServer, args: &Map<String, Value>) -> Result<Value> {
-    let source_args = extract_pdf_source_args(args);
-    let loaded = load_pdf_source(
-        &source_args,
-        &server.config,
-        &server.engine,
-        &server.http_client,
-        Some(&server.open_doc_cache),
-    )
-    .await?;
+    let loaded = load_pdf_for_tool(server, args).await?;
 
     let total_pages = loaded.doc.page_count().max(1);
     let start_page = get_opt_u32(args, "start_page")
@@ -543,41 +559,18 @@ pub async fn tool_app_read_pages(server: &McpServer, args: &Map<String, Value>) 
         .unwrap_or(4_000)
         .clamp(200, 80_000) as usize;
 
-    let doc = loaded.doc.clone();
-    let (pages_vec, combined_text, truncated) =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, String, bool)> {
-            let mut pages_json = Vec::new();
-            let mut combined = String::new();
-            let mut used = 0usize;
-            let mut was_truncated = false;
+    let (pages_out, truncated) =
+        extract_page_text_range(loaded.doc.clone(), start_page, end_page, max_chars, true).await?;
 
-            for p in start_page..=end_page {
-                let text = doc.extract_plain_text(p)?;
-                let trimmed = text.trim();
-                let len = trimmed.chars().count();
-                if used + len > max_chars && !pages_json.is_empty() {
-                    was_truncated = true;
-                    break;
-                }
-                let final_txt = if len > max_chars {
-                    was_truncated = true;
-                    trimmed.chars().take(max_chars).collect::<String>()
-                } else {
-                    trimmed.to_string()
-                };
-                used += final_txt.chars().count();
-                if !combined.is_empty() {
-                    combined.push_str("\n\n");
-                }
-                combined.push_str(&final_txt);
-                pages_json.push(json!({ "page": p, "text": final_txt }));
-                if was_truncated {
-                    break;
-                }
-            }
-            Ok((pages_json, combined, was_truncated))
-        })
-        .await??;
+    let mut pages_vec = Vec::with_capacity(pages_out.len());
+    let mut combined_text = String::new();
+    for (p, final_txt) in pages_out {
+        if !combined_text.is_empty() {
+            combined_text.push_str("\n\n");
+        }
+        combined_text.push_str(&final_txt);
+        pages_vec.push(json!({ "page": p, "text": final_txt }));
+    }
 
     Ok(json!({
         "content": [{ "type": "text", "text": combined_text.clone() }],

@@ -1,5 +1,6 @@
 //! The floating companion shares the reader's logical coordinate system.
 //! Only the normalized resting place and size go into the pet save.
+use super::stage::{Pose, paint_pet, running};
 use super::*;
 use egui::{Align2, Context, Id, Order, Pos2};
 use yejian_core::pet::BuddyLayout;
@@ -14,7 +15,12 @@ pub(super) struct MotionState {
     pinch: bool,
     save_at: Option<f64>,
     bubble_anchor: Option<Rect>,
+    /// When the reader last did anything. The companion dozes off after a while.
+    awake: f64,
 }
+
+/// Seconds without input before the companion takes a nap.
+const DOZE: f64 = 240.;
 
 fn hit(ctx: &Context, pos: Pos2, id: &'static str) -> bool {
     ctx.layer_id_at(pos) == Some(egui::LayerId::new(Order::Foreground, Id::unique(id)))
@@ -144,6 +150,12 @@ impl Garden {
                 scale_at(bounds, &mut self.home.buddy, factor, at);
             }
         }
+        if ctx.input(|i| !i.events.is_empty()) {
+            self.motion.awake = time;
+        }
+        let still = self.home.reduce_motion;
+        let dozing = !still && time - self.motion.awake > DOZE;
+        let reaction = running(&mut self.react, time);
         let layout = &mut self.home.buddy;
         let icon = icon_rect(bounds, *layout);
         let response = egui::Area::new(Id::unique(ICON))
@@ -158,17 +170,54 @@ impl Garden {
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, self.bubble, &label)
                 });
-                let dy = if self.home.reduce_motion
-                    || !ctx.input(|i| i.focused)
-                    || r.hovered()
-                    || r.dragged()
-                {
+                let focused = ctx.input(|i| i.focused);
+                let t = if still || !focused {
                     0.
                 } else {
-                    ctx.request_repaint_after(Duration::from_millis(100));
-                    (time * if s.asleep { 1.14 } else { 1.85 }).sin() as f32 * 2.
+                    (time % 3600.) as f32
                 };
-                portrait(ui, rect.shrink(2.).translate(vec2(0., dy)), s.kind);
+                let mut body = s.clone();
+                body.asleep |= dozing;
+                let mut pose = Pose::rest(&body, t);
+                let mut busy = reaction.is_some();
+                if !still && focused {
+                    if !busy && !r.dragged() {
+                        busy = pose.idle(&body, t);
+                    }
+                    // Turn towards the pointer.
+                    if !body.asleep
+                        && let Some(at) = ctx.input(|i| i.pointer.hover_pos())
+                    {
+                        pose.yaw += ((at.x - rect.center().x) / 420.).clamp(-1., 1.) * 0.55;
+                    }
+                    if r.dragged() {
+                        pose.wave = 1.2;
+                        pose.jump = 0.8;
+                    }
+                    // Smooth while it moves, slow while it only breathes.
+                    ctx.request_repaint_after(Duration::from_millis(if busy || r.dragged() {
+                        33
+                    } else if body.asleep {
+                        160
+                    } else {
+                        90
+                    }));
+                }
+                let (scale, foot) = if s.kind == Kind::Astra {
+                    (rect.width() / 25., 0.9)
+                } else {
+                    (rect.height() / 19.5, 0.93)
+                };
+                let ground = pos2(rect.center().x, rect.top() + rect.height() * foot);
+                paint_pet(
+                    ui.painter(),
+                    ground,
+                    scale,
+                    &body,
+                    pose,
+                    reaction.filter(|_| !still),
+                    t,
+                );
                 if matches!(s.mood(), Mood::Hungry | Mood::Tired | Mood::Sad) {
                     ui.painter().circle(
                         rect.right_top() + vec2(-8., 7.),
@@ -212,6 +261,7 @@ impl Garden {
             self.motion.grab = None;
         }
         if !self.bubble {
+            self.speak(ctx, p, icon, time);
             return;
         }
         // Keep controls stationary while their slider changes the portrait.
@@ -261,6 +311,36 @@ impl Garden {
         {
             self.bubble = false;
         }
+    }
+
+    /// A line that floats over the companion for a moment and never takes a click.
+    fn speak(&self, ctx: &Context, p: &YejianPalette, icon: Rect, time: f64) {
+        let Some((text, until)) = self.message.as_ref().filter(|m| m.1 > time) else {
+            return;
+        };
+        ctx.request_repaint_after(Duration::from_secs_f64(until - time));
+        let screen = ctx.content_rect().shrink(8.);
+        let above = icon.top() - screen.top() > 90.;
+        let (pivot, at) = if above {
+            (Align2::CENTER_BOTTOM, icon.center_top() - vec2(0., 4.))
+        } else {
+            (Align2::CENTER_TOP, icon.center_bottom() + vec2(0., 4.))
+        };
+        egui::Area::new(Id::unique("yejian-buddy-words"))
+            .order(Order::Foreground)
+            .pivot(pivot)
+            .fixed_pos(at)
+            .constrain_to(screen)
+            .interactable(false)
+            .show(ctx, |ui| {
+                dialog_frame(p)
+                    .corner_radius(14)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(230_f32.min(screen.width() - 30.));
+                        ui.label(RichText::new(text).size(13.).color(p.text_primary));
+                    });
+            });
     }
 
     pub(super) fn size_controls(&mut self, ui: &mut Ui, p: &YejianPalette) {

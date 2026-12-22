@@ -1,8 +1,9 @@
-# 页间 PDF Native Rust Universal MCP Server (`yejian-pdf-mcp` v2.6.0)
+# 页间 PDF Native Rust Universal MCP Server (`yejian-pdf-mcp` v2.7.0)
 
 零 Node.js 运行时依赖的单二进制原生 Rust **页间 PDF（Yejian PDF）** 通用 MCP 服务与 PDF 工具箱（源码位于 [`crates/yejian-mcp/`](../crates/yejian-mcp) + [`crates/yejian-core/`](../crates/yejian-core)，MIT 开源）：
 
-- **双引擎 PDF 渲染**。自动发现 PDFium，支持 CJK 字体回退、对象级图像框与加密 PDF。缺少 PDFium 时用纯 Rust Hayro 绘制。默认输出 **2× HiDPI 无损 PNG**。
+- **双引擎 PDF 渲染**。自动发现 PDFium，支持 CJK 字体回退、对象级图像框与加密 PDF。缺少 PDFium 时用纯 Rust Hayro 绘制。默认输出 **2× HiDPI 无损 PNG**，内嵌阅读器改用体积更小的无损 WebP，并缓存看过的页面。
+- **多种文件格式**。除 PDF 外，还能读取 EPUB、FB2、Word（`.docx`）、Markdown、HTML、图片、SVG 与 CBZ，工具箱可以把它们合并成一份 PDF。TXT、CSV 和代码文件请直接用客户端读取。
 - **360 种预设外观 + 智能保图**：完整支持 **24 种阅读背景**（素色/渐变/纹理/氛围，含真高斯虚化 0–16px 与暗度 0%–60%）× **15 种页面纸墨**（含线性光 4096 级 LUT 与 `preserve_images` 智能保图模式、对比度/伽马/锐化微调与页面旋转）。
 - **嵌入式 HiDPI MCP App 阅读器**：编译期直接内嵌 [`mcp/ui/reader.html`](ui/reader.html)（`ui://yejian-pdf/reader.html`）与示例 [`mcp/assets/sample-yejian.pdf`](assets/sample-yejian.pdf)，从任意目录启动均可即开即用。
 - **三种传输**。本地 `stdio`、Streamable HTTP（`/mcp`）和 Legacy SSE（`/sse` + `/messages`）。提供 17 种客户端配置模板。
@@ -72,7 +73,7 @@ yejian-pdf-mcp --transport stdio
 yejian-pdf-mcp --transport http --host 127.0.0.1 --port 3333 --api-key YOUR_SECRET_TOKEN
 ```
 
-支持 MCP Apps 的客户端可使用 `yejian_open_reader`。也可以把 `mcp/ui/reader.html` 用本地静态 HTTP 服务打开，并在阅读器的连接设置中输入 MCP 地址与该服务的 API key。浏览器默认允许环回地址来源，其他页面来源可通过 `YEJIAN_MCP_ALLOWED_ORIGINS` 加入。
+支持 MCP Apps 的客户端可使用 `yejian_open_reader`。也可以把 `mcp/ui/reader.html` 用本地静态 HTTP 服务打开，并在阅读器的连接设置中输入 MCP 地址与该服务的 API key。`/reader` 不允许被其他网页嵌入。网址里的 `?mcp=` 指向别的来源时，需要手动点「连接」确认。浏览器默认允许环回地址来源，其他页面来源可通过 `YEJIAN_MCP_ALLOWED_ORIGINS` 加入。
 
 ### 4. 原生 CLI PDF 工具箱
 

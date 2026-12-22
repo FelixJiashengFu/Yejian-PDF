@@ -16,9 +16,12 @@ use lopdf::{Bookmark, Dictionary, Document, Object, ObjectId};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::backend::PdfMetadata;
 use crate::error::{Result, YejianError};
+use crate::import::SourceFormat;
+use crate::security;
 
 /// Summary returned after creating or modifying a PDF via toolkit operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,11 +302,17 @@ impl<W: std::io::Write> HashingWriter<W> {
         }
     }
 
-    fn finish(mut self) -> std::io::Result<(u64, String)> {
+    fn finish_into_inner(mut self) -> std::io::Result<(W, u64, String)> {
         std::io::Write::flush(&mut self.buffered)?;
         let sink = self.buffered.into_inner().map_err(|e| e.into_error())?;
         let sha256 = hex::encode(sink.hasher.finalize());
-        Ok((sink.bytes_written, sha256))
+        Ok((sink.inner, sink.bytes_written, sha256))
+    }
+
+    #[cfg(test)]
+    fn finish(self) -> std::io::Result<(u64, String)> {
+        let (_, size_bytes, sha256) = self.finish_into_inner()?;
+        Ok((size_bytes, sha256))
     }
 }
 
@@ -315,6 +324,62 @@ impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.buffered.flush()
     }
+}
+
+/// Serialize a PDF document to a sibling temporary file (created with `create_new(true)` so
+/// symlinks are never followed), sync it to disk, and atomically rename it onto `output`.
+fn save_pdf_atomically(
+    doc: &mut Document,
+    output: &Path,
+    action_label: &str,
+) -> Result<(u64, String)> {
+    ensure_parent_dir(output)?;
+
+    let parent = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = output
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output.pdf".to_string());
+    let tmp_name = format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    let write_res = (|| -> std::io::Result<(u64, String)> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        let mut writer = HashingWriter::new(file);
+        doc.save_to(&mut writer)?;
+        let (file, size_bytes, sha256) = writer.finish_into_inner()?;
+        file.sync_all()?;
+        Ok((size_bytes, sha256))
+    })();
+
+    let (size_bytes, sha256) = match write_res {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(YejianError::Toolkit(format!(
+                "Failed to save {action_label} PDF: {err}"
+            )));
+        }
+    };
+
+    if let Err(err) = fs::rename(&tmp_path, output) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(YejianError::Toolkit(format!(
+            "Failed to save {action_label} PDF: {err}"
+        )));
+    }
+
+    Ok((size_bytes, sha256))
 }
 
 fn collect_object_refs(obj: &Object, stack: &mut Vec<ObjectId>) {
@@ -506,16 +571,7 @@ fn extract_pages_from_doc(
         cloned
     };
 
-    ensure_parent_dir(output)?;
-    let file = fs::File::create(output)
-        .map_err(|e| YejianError::Toolkit(format!("Failed to save extracted PDF: {e}")))?;
-    let mut writer = HashingWriter::new(file);
-    out_doc
-        .save_to(&mut writer)
-        .map_err(|e| YejianError::Toolkit(format!("Failed to save extracted PDF: {e}")))?;
-    let (size_bytes, sha256) = writer
-        .finish()
-        .map_err(|e| YejianError::Toolkit(format!("Failed to save extracted PDF: {e}")))?;
+    let (size_bytes, sha256) = save_pdf_atomically(&mut out_doc, output, "extracted")?;
 
     Ok(ToolkitOutputSummary {
         output_path: output.to_path_buf(),
@@ -525,9 +581,33 @@ fn extract_pages_from_doc(
     })
 }
 
+/// Load a PDF, or set any other supported file as one first. This is also how a book or a
+/// folder of pictures is saved as a PDF.
+fn load_document(path: &Path) -> Result<Document> {
+    let failed = |e: lopdf::Error| YejianError::Toolkit(e.to_string());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if matches!(
+        SourceFormat::from_name(&name),
+        None | Some(SourceFormat::Pdf)
+    ) {
+        return Document::load(path).map_err(failed);
+    }
+    let bytes = std::fs::read(path)?;
+    match SourceFormat::detect(&name, &bytes) {
+        None | Some(SourceFormat::Pdf) => Document::load_mem(&bytes).map_err(failed),
+        Some(format) => {
+            let made = crate::import::to_pdf(&bytes, &name, format, path.parent())?;
+            Document::load_mem(&made.pdf).map_err(failed)
+        }
+    }
+}
+
 /// Extract the selected 1-based page list (e.g. `"1-3,5,8-10"`) from `input` into `output`.
 pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<ToolkitOutputSummary> {
-    let doc = Document::load(input).map_err(|e| {
+    let doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
     let all_pages = doc.get_pages();
@@ -540,7 +620,7 @@ pub fn split_pdf(
     output_dir: &Path,
     mode: SplitMode,
 ) -> Result<Vec<ToolkitOutputSummary>> {
-    let doc = Document::load(input).map_err(|e| {
+    let doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
     let all_pages = doc.get_pages();
@@ -593,10 +673,17 @@ pub fn split_pdf(
         }
     };
 
-    let mut outputs = Vec::with_capacity(range_specs.len());
+    let canonical_output_dir = security::canonicalize_deepest(output_dir)?;
+    let mut planned_outputs = Vec::with_capacity(range_specs.len());
     for (idx, spec) in range_specs.iter().enumerate() {
         let out_name = format!("{stem}_part{:03}.pdf", idx + 1);
         let out_path = output_dir.join(out_name);
+        security::ensure_path_inside_canonical_dir(&out_path, &canonical_output_dir)?;
+        planned_outputs.push((out_path, spec));
+    }
+
+    let mut outputs = Vec::with_capacity(planned_outputs.len());
+    for (out_path, spec) in planned_outputs {
         let summary = extract_pages_from_doc(&doc, &all_pages, &out_path, spec)?;
         outputs.push(summary);
     }
@@ -623,7 +710,7 @@ pub fn merge_pdfs(
     let mut file_start_pages: Vec<(String, u32)> = Vec::new();
 
     for path in inputs {
-        let mut doc = Document::load(path).map_err(|e| {
+        let mut doc = load_document(path).map_err(|e| {
             YejianError::Toolkit(format!("Failed to load input PDF {}: {e}", path.display()))
         })?;
         doc.renumber_objects_with(max_id);
@@ -742,17 +829,13 @@ pub fn merge_pdfs(
         }
     }
 
-    ensure_parent_dir(output)?;
-    merged
-        .save(output)
-        .map_err(|e| YejianError::Toolkit(format!("Failed to save merged PDF: {e}")))?;
+    let (size_bytes, sha256) = save_pdf_atomically(&mut merged, output, "merged")?;
 
-    let checksum = compute_file_sha256(output)?;
     Ok(ToolkitOutputSummary {
         output_path: output.to_path_buf(),
         page_count: ordered_pages.len() as u32,
-        size_bytes: checksum.size_bytes,
-        sha256: checksum.sha256,
+        size_bytes,
+        sha256,
     })
 }
 
@@ -764,7 +847,7 @@ pub fn rotate_pages_and_save(
     page_spec: Option<&str>,
     delta_degrees: i32,
 ) -> Result<ToolkitOutputSummary> {
-    let mut doc = Document::load(input).map_err(|e| {
+    let mut doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
     let page_map = doc.get_pages();
@@ -792,37 +875,36 @@ pub fn rotate_pages_and_save(
         }
     }
 
-    ensure_parent_dir(output)?;
-    doc.save(output)
-        .map_err(|e| YejianError::Toolkit(format!("Failed to save rotated PDF: {e}")))?;
+    let (size_bytes, sha256) = save_pdf_atomically(&mut doc, output, "rotated")?;
 
-    let checksum = compute_file_sha256(output)?;
     Ok(ToolkitOutputSummary {
         output_path: output.to_path_buf(),
         page_count: total_pages,
-        size_bytes: checksum.size_bytes,
-        sha256: checksum.sha256,
+        size_bytes,
+        sha256,
     })
+}
+
+pub(crate) fn decode_pdf_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes)
+            .collect();
+        let s = String::from_utf16_lossy(&u16s).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    } else {
+        let s = String::from_utf8_lossy(bytes).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
 }
 
 fn read_info_str(dict: &Dictionary, key: &[u8]) -> Option<String> {
     match dict.get(key).ok()? {
-        Object::String(bytes, _) => {
-            if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-                let u16s: Vec<u16> = bytes[2..]
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(u16::from_be_bytes)
-                    .collect();
-                let s = String::from_utf16_lossy(&u16s).trim().to_string();
-                (!s.is_empty()).then_some(s)
-            } else {
-                let s = String::from_utf8_lossy(bytes).trim().to_string();
-                (!s.is_empty()).then_some(s)
-            }
-        }
+        Object::String(bytes, _) => decode_pdf_bytes(bytes),
         _ => None,
     }
 }
@@ -873,7 +955,7 @@ fn font_descriptor_is_embedded(doc: &Document, font_dict: &Dictionary) -> bool {
 /// Inspect detailed structural metadata, encryption state, SHA-256 checksum, and embedded fonts.
 pub fn inspect_pdf_details(input: &Path) -> Result<DetailedPdfInfo> {
     let checksum = compute_file_sha256(input)?;
-    let doc = Document::load(input).map_err(|e| {
+    let doc = load_document(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
 
@@ -1054,5 +1136,40 @@ mod tests {
             );
             assert!(!bad_out.exists());
         }
+    }
+
+    #[test]
+    fn decode_pdf_bytes_handles_utf16be_bom_odd_bytes_utf8_and_trimming() {
+        // UTF-16BE BOM with ASCII + CJK ("页间 PDF") and surrounding whitespace
+        let mut utf16_bytes = vec![0xFE, 0xFF];
+        for unit in "  页间 PDF \t\n".encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_pdf_bytes(&utf16_bytes).as_deref(), Some("页间 PDF"));
+
+        // Odd trailing byte after UTF-16BE BOM is truncated via as_chunks::<2>().0
+        let odd_utf16 = [0xFE, 0xFF, 0x00, b'H', 0x00, b'i', 0x7F];
+        assert_eq!(decode_pdf_bytes(&odd_utf16).as_deref(), Some("Hi"));
+
+        // BOM-only or whitespace-only UTF-16BE returns None
+        assert_eq!(decode_pdf_bytes(&[0xFE, 0xFF]), None);
+        assert_eq!(
+            decode_pdf_bytes(&[0xFE, 0xFF, 0x00, b' ', 0x00, b'\t']),
+            None
+        );
+
+        // UTF-8 fallback with trimming and lossy replacement
+        assert_eq!(
+            decode_pdf_bytes(b"  Yejian Reader \n").as_deref(),
+            Some("Yejian Reader")
+        );
+        assert_eq!(
+            decode_pdf_bytes(&[b'A', 0xFF, b'B']).as_deref(),
+            Some("A\u{FFFD}B")
+        );
+
+        // Empty or whitespace-only UTF-8 returns None
+        assert_eq!(decode_pdf_bytes(b""), None);
+        assert_eq!(decode_pdf_bytes(b"   \r\n\t "), None);
     }
 }

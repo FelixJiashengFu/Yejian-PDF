@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use image::RgbaImage;
 use yejian_core::{
-    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, BookmarkEntry, DocumentMemory,
+    AnnotationStore, BACKGROUNDS, BookReadingStats, BookmarkEntry, DocumentMemory,
     DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
     NewReadingSession, NormRect, PageNoteEntry, PdfEngine, ReadingMemoryStore, ReadingStatsStore,
     SearchOptions, YejianError, clear_strokes_on_page, current_unix_secs_f64,
@@ -47,12 +47,13 @@ use crate::panels::{
     toolkit::{ToolkitUiAction, show_toolkit_modal},
     welcome::{WelcomeAction, show_welcome_shelf},
 };
+use crate::shared_ui::upload_rgba_texture;
 use crate::state::{
-    AppearanceState, AppearanceTab, BgGroupFilter, DeletedAnnotation, DocumentTab, FocusModeChoice,
-    FocusTimerState, InterfacePreferences, OutlineExpandedSet, PasswordModalState,
-    PendingAnnotationOp, PendingAnnotationUndo, PersistenceDebouncer, PointerTool, SidebarTab,
-    StorageErrorNotice, SwatchTextureMap, ToastNotice, ToolkitModalState, ZoomMode,
-    collect_document_metadata,
+    AnnotationPersistenceDebouncer, AppearanceState, AppearanceTab, BgGroupFilter,
+    DeletedAnnotation, DocumentTab, FocusModeChoice, FocusTimerState, InterfacePreferences,
+    OutlineExpandedSet, PasswordModalState, PendingAnnotationOp, PendingAnnotationUndo,
+    PersistenceDebouncer, PointerTool, SidebarTab, StorageErrorNotice, SwatchTextureMap,
+    ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -68,6 +69,21 @@ use crate::worker::{
 use crate::{glass, glass_ui};
 
 /// Embedded Yejian PDF built-in sample document (always works offline).
+/// File picker for everything the reader opens.
+pub fn document_dialog() -> rfd::FileDialog {
+    let every: Vec<&str> = yejian_core::OPEN_GROUPS
+        .iter()
+        .flat_map(|(.., extensions)| extensions.iter().copied())
+        .collect();
+    yejian_core::OPEN_GROUPS.iter().fold(
+        rfd::FileDialog::new().add_filter(
+            crate::i18n::tr("所有可读的文件", "All readable files"),
+            &every,
+        ),
+        |dialog, (zh, en, extensions)| dialog.add_filter(crate::i18n::tr(zh, en), extensions),
+    )
+}
+
 pub const SAMPLE_PDF_BYTES: &[u8] = include_bytes!("../../../mcp/assets/sample-yejian.pdf");
 
 /// Automated Retina QA screenshot state machine.
@@ -121,6 +137,7 @@ pub struct YejianDesktopApp {
 
     page_jump_editing: bool,
     page_jump_buf: String,
+    page_jump_focus_requested: bool,
 
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
@@ -145,6 +162,7 @@ pub struct YejianDesktopApp {
 
     worker: RenderWorkerPool,
     persistence: PersistenceDebouncer,
+    annotation_persistence: AnnotationPersistenceDebouncer,
     max_texture_dim: u32,
     last_palette_dark: Option<bool>,
     frame_count: u64,
@@ -223,6 +241,9 @@ impl YejianDesktopApp {
             }
             if let Some(v) = prefs.brand_collapsed {
                 interface.brand_collapsed = v;
+            }
+            if let Some(v) = prefs.single_key_shortcuts {
+                interface.single_key_shortcuts = v;
             }
             saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
@@ -373,6 +394,7 @@ impl YejianDesktopApp {
             fullscreen: false,
             page_jump_editing: false,
             page_jump_buf: String::new(),
+            page_jump_focus_requested: false,
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
@@ -390,22 +412,13 @@ impl YejianDesktopApp {
             swatches_queued: false,
             worker,
             persistence: PersistenceDebouncer::default(),
+            annotation_persistence: AnnotationPersistenceDebouncer::default(),
             max_texture_dim,
             last_palette_dark: None,
             frame_count: 0,
             qa_mode,
             qa_state,
         };
-
-        if app.engine.backend_kind() == BackendKind::HayroFallback && !app.qa_mode {
-            app.push_toast(
-                crate::i18n::tr(
-                    "未检测到 libpdfium，已自动切换至纯 Rust Hayro 渲染引擎",
-                    "libpdfium not found; switched to the pure-Rust Hayro engine",
-                ),
-                false,
-            );
-        }
 
         // Open initial document from CLI synchronously so CLI overrides (--page, --zoom,
         // --layout, --search) and --qa-screenshot remain deterministic.
@@ -465,7 +478,12 @@ impl YejianDesktopApp {
                     tab.search.focus_requested = !qa_mode;
                 }
             }
-            InitialPanel::Pet => app.garden.visit(),
+            InitialPanel::Pet => {
+                app.garden.visit();
+                if qa_mode && let Ok(view) = std::env::var("YEJIAN_QA_PET") {
+                    app.garden.preview(&view);
+                }
+            }
             InitialPanel::Toolkit => {
                 app.toolkit_modal.open = true;
             }
@@ -600,9 +618,8 @@ impl YejianDesktopApp {
     }
 
     fn open_file_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title(crate::i18n::tr("打开 PDF 文档", "Open PDF document"))
-            .add_filter(crate::i18n::tr("PDF 文档", "PDF document"), &["pdf"])
+        if let Some(path) = document_dialog()
+            .set_title(crate::i18n::tr("打开文件", "Open a file"))
             .pick_file()
         {
             self.open_pdf_path(&path, None, false);
@@ -615,6 +632,7 @@ impl YejianDesktopApp {
             .open_bytes(SAMPLE_PDF_BYTES.to_vec(), "sample-yejian.pdf", None)
         {
             Ok(doc) => {
+                self.flush_pending_annotations_sync();
                 let (page_sizes_pt, outline) = collect_document_metadata(&doc);
                 let doc_key = doc.doc_key().to_string();
                 let ann = self.annotation_store.get_document_annotations(&doc_key);
@@ -645,24 +663,36 @@ impl YejianDesktopApp {
         }
     }
 
-    /// Queue a non-blocking document open on [`RenderWorkerPool`].
-    /// Deduplicates in-flight opens by normalized path and activates an already-open tab immediately.
-    fn open_pdf_path(&mut self, path: &Path, password: Option<&str>, skip_memory_restore: bool) {
-        let normalized = normalize_document_path(path);
-        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+    fn find_open_tab_by_normalized_path(&self, normalized: &Path) -> Option<usize> {
+        self.tabs.iter().position(|t| {
             t.file_path
                 .as_deref()
                 .map(normalize_document_path)
                 .as_deref()
-                == Some(normalized.as_path())
-        }) {
-            if self.active_tab != existing_idx {
-                self.active_tab = existing_idx;
-                self.invalidate_background();
-            }
+                == Some(normalized)
+        })
+    }
+
+    fn focus_open_tab_by_normalized_path(&mut self, normalized: &Path) -> bool {
+        let Some(existing_idx) = self.find_open_tab_by_normalized_path(normalized) else {
+            return false;
+        };
+        if self.active_tab != existing_idx {
+            self.active_tab = existing_idx;
+            self.invalidate_background();
+        }
+        true
+    }
+
+    /// Queue a non-blocking document open on [`RenderWorkerPool`].
+    /// Deduplicates in-flight opens by normalized path and activates an already-open tab immediately.
+    fn open_pdf_path(&mut self, path: &Path, password: Option<&str>, skip_memory_restore: bool) {
+        let normalized = normalize_document_path(path);
+        if self.focus_open_tab_by_normalized_path(&normalized) {
             return;
         }
 
+        self.flush_pending_annotations_sync();
         self.worker.submit_open_document(
             normalized,
             path.to_path_buf(),
@@ -684,22 +714,13 @@ impl YejianDesktopApp {
         skip_memory_restore: bool,
     ) {
         let normalized = normalize_document_path(path);
-        if let Some(existing_idx) = self.tabs.iter().position(|t| {
-            t.file_path
-                .as_deref()
-                .map(normalize_document_path)
-                .as_deref()
-                == Some(normalized.as_path())
-        }) {
-            if self.active_tab != existing_idx {
-                self.active_tab = existing_idx;
-                self.invalidate_background();
-            }
+        if self.focus_open_tab_by_normalized_path(&normalized) {
             return;
         }
 
         match self.engine.open_file(path, password) {
             Ok(doc) => {
+                self.flush_pending_annotations_sync();
                 let (page_sizes_pt, outline) = collect_document_metadata(&doc);
                 let doc_key = doc.doc_key().to_string();
                 let annotations = self.annotation_store.get_document_annotations(&doc_key);
@@ -744,18 +765,18 @@ impl YejianDesktopApp {
     }
 
     fn finish_opened_document(&mut self, bundle: OpenedDocumentBundle, sync_persist: bool) {
-        if let Some(existing_idx) = self.tabs.iter().position(|t| {
-            t.file_path
-                .as_deref()
-                .map(normalize_document_path)
-                .as_deref()
-                == Some(bundle.normalized_path.as_path())
-        }) {
+        if let Some(existing_idx) = self.find_open_tab_by_normalized_path(&bundle.normalized_path) {
             self.active_tab = existing_idx;
             return;
         }
 
         self.password_modal = None;
+        if bundle.doc.missing_glyphs() > 0 {
+            self.push_toast(
+                crate::i18n::missing_glyphs(bundle.doc.missing_glyphs()),
+                false,
+            );
+        }
         let id = self.next_doc_id;
         self.next_doc_id += 1;
         let mut tab = DocumentTab::new(
@@ -861,7 +882,12 @@ impl YejianDesktopApp {
             }
             OpenDocumentError::Other(e) => {
                 self.push_toast(
-                    crate::trf!("无法打开 PDF：{e}", "Could not open PDF: {e}"),
+                    crate::trf!(
+                        "无法打开“{}”：{}",
+                        "Could not open “{}”: {}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        crate::i18n::one_language(&e)
+                    ),
                     true,
                 );
             }
@@ -893,40 +919,18 @@ impl YejianDesktopApp {
         if self.qa_mode {
             return;
         }
+        let Some((doc_key, patch)) = self.build_tab_memory_patch(idx) else {
+            return;
+        };
+        let _ = self.memory_store.save_document(&doc_key, patch);
+
         let Some(tab) = self.tabs.get(idx) else {
             return;
         };
-        let patch = DocumentMemoryPatch {
-            file_name: Some(tab.doc.file_name().to_string()),
-            file_size_bytes: Some(tab.doc.file_size_bytes()),
-            last_page: Some(tab.current_page),
-            total_pages: Some(tab.page_count()),
-            scroll_ratio: Some(tab.scroll_ratio),
-            zoom: Some(tab.effective_zoom_pct.round() as u32),
-            background: Some(
-                tab.appearance
-                    .background_id
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string()),
-            ),
-            paper_ink: Some(tab.appearance.paper_ink.id.clone()),
-            custom_paper_color: Some(tab.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(tab.appearance.custom_ink_hex.clone()),
-            note: None,
-            file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
-            rotation: Some(tab.rotation),
-            preserve_images: Some(tab.appearance.preserve_images),
-            smart_diagram_adaptive: Some(tab.appearance.smart_diagram_adaptive),
-            contrast: Some(tab.appearance.contrast),
-            gamma: Some(tab.appearance.gamma),
-            sharpen: Some(tab.appearance.sharpen),
-        };
-        let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
-
         let duration_secs = tab.session_start_instant.elapsed().as_secs();
         if duration_secs >= 3 || tab.session_visited_pages.len() > 1 {
             let _ = self.stats_store.record_session(NewReadingSession {
-                doc_key: tab.doc.doc_key().to_string(),
+                doc_key,
                 file_name: tab.doc.file_name().to_string(),
                 file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
                 total_pages: tab.page_count(),
@@ -1009,6 +1013,7 @@ impl YejianDesktopApp {
             language: Some(self.interface.language.id().to_string()),
             script_subtitle: Some(self.interface.script_subtitle),
             brand_collapsed: Some(self.interface.brand_collapsed),
+            single_key_shortcuts: Some(self.interface.single_key_shortcuts),
             timer_rect: self.focus_timer.saved_rect,
         }
     }
@@ -1047,12 +1052,12 @@ impl YejianDesktopApp {
     }
 
     fn flush_due_persistence(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let mut next_repaint: Option<Duration> = None;
+
         if self.qa_mode {
             let _ = self.persistence.take_all();
-            return;
-        }
-        let now = Instant::now();
-        if let Some((save_prefs, save_tab)) = self.persistence.take_if_due(now) {
+        } else if let Some((save_prefs, save_tab)) = self.persistence.take_if_due(now) {
             let preferences = save_prefs.then(|| self.build_global_preferences_patch());
             let document = save_tab
                 .then(|| self.build_tab_memory_patch(self.active_tab))
@@ -1060,11 +1065,54 @@ impl YejianDesktopApp {
             self.worker
                 .submit_persist_memory(self.memory_store.clone(), preferences, document);
         } else if let Some(remaining) = self.persistence.remaining(now) {
-            ctx.request_repaint_after(remaining);
+            next_repaint = Some(remaining);
+        }
+
+        if self.storage_error.is_none() && !self.worker.has_in_flight_annotation_persist() {
+            if let Some(ops) = self.annotation_persistence.take_if_due(now) {
+                self.worker
+                    .submit_persist_annotations(self.annotation_store.clone(), ops, false);
+            } else if let Some(remaining) = self.annotation_persistence.remaining(now) {
+                next_repaint = Some(match next_repaint {
+                    Some(cur) => cur.min(remaining),
+                    None => remaining,
+                });
+            }
+        }
+
+        if let Some(delay) = next_repaint {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    fn flush_pending_annotations_sync(&mut self) {
+        if self.storage_error.is_none()
+            && self.annotation_persistence.is_empty()
+            && !self.worker.has_in_flight_annotation_persist()
+        {
+            return;
+        }
+        let (worker_ops, _worker_err) = self.worker.take_pending_annotation_ops_and_wait();
+        let mut all_ops = self
+            .storage_error
+            .take()
+            .map(|n| n.pending_ops)
+            .unwrap_or_default();
+        all_ops.extend(worker_ops);
+        all_ops.extend(self.annotation_persistence.take_all());
+        if all_ops.is_empty() {
+            return;
+        }
+        if let Err(e) = self.annotation_store.apply_batch(&all_ops) {
+            self.storage_error = Some(StorageErrorNotice {
+                last_error: e.to_string(),
+                pending_ops: all_ops,
+            });
         }
     }
 
     fn flush_pending_persistence_sync(&mut self, skip_tab_idx: Option<usize>) {
+        self.flush_pending_annotations_sync();
         let Some((save_prefs, save_tab)) = self.persistence.take_all() else {
             return;
         };
@@ -1177,105 +1225,28 @@ impl YejianDesktopApp {
             .submit_search(tab.id, tab.doc.clone(), opts, req_id);
     }
 
-    fn run_annotation_op(&self, op: &PendingAnnotationOp) -> yejian_core::Result<()> {
-        match op {
-            PendingAnnotationOp::AddInk { doc_key, stroke } => {
-                self.annotation_store.add_ink(doc_key, stroke.clone())?;
-            }
-            PendingAnnotationOp::AddInkBatch { doc_key, strokes } => {
-                self.annotation_store.add_ink_batch(doc_key, strokes)?;
-            }
-            PendingAnnotationOp::RemoveInk { doc_key, ids } => {
-                self.annotation_store.remove_ink(doc_key, ids)?;
-            }
-            PendingAnnotationOp::SaveBookmark { doc_key, entry } => {
-                self.annotation_store
-                    .restore_bookmark(doc_key, entry.clone())?;
-            }
-            PendingAnnotationOp::RemoveBookmark {
-                doc_key,
-                bookmark_id,
-            } => {
-                self.annotation_store.remove_bookmark(doc_key, bookmark_id)?;
-            }
-            PendingAnnotationOp::SaveHighlight { doc_key, entry } => {
-                self.annotation_store
-                    .restore_highlight(doc_key, entry.clone())?;
-            }
-            PendingAnnotationOp::UpdateHighlightNote {
-                doc_key,
-                highlight_id,
-                note,
-            } => {
-                self.annotation_store.update_highlight_note(
-                    doc_key,
-                    highlight_id,
-                    note.clone(),
-                )?;
-            }
-            PendingAnnotationOp::RemoveHighlight {
-                doc_key,
-                highlight_id,
-            } => {
-                self.annotation_store
-                    .remove_highlight(doc_key, highlight_id)?;
-            }
-            PendingAnnotationOp::SaveNote { doc_key, entry } => {
-                self.annotation_store.restore_note(doc_key, entry.clone())?;
-            }
-            PendingAnnotationOp::UpdateNote {
-                doc_key,
-                note_id,
-                content,
-            } => {
-                self.annotation_store
-                    .update_note(doc_key, note_id, content.clone())?;
-            }
-            PendingAnnotationOp::RemoveNote { doc_key, note_id } => {
-                self.annotation_store.remove_note(doc_key, note_id)?;
-            }
-        }
-        Ok(())
-    }
-
     fn execute_annotation_op(&mut self, op: PendingAnnotationOp) -> bool {
-        match self.run_annotation_op(&op) {
-            Ok(()) => true,
-            Err(e) => {
-                let err_str = e.to_string();
-                let notice = self
-                    .storage_error
-                    .get_or_insert_with(StorageErrorNotice::default);
-                notice.last_error = err_str;
-                notice.pending_ops.push(op);
-                false
-            }
-        }
+        self.annotation_persistence.enqueue(op, Instant::now());
+        true
     }
 
     fn retry_failed_annotation_ops(&mut self) {
         let Some(notice) = self.storage_error.take() else {
             return;
         };
-        let mut remaining = Vec::new();
-        let mut last_error = String::new();
-        for op in notice.pending_ops {
-            if let Err(e) = self.run_annotation_op(&op) {
-                last_error = e.to_string();
-                remaining.push(op);
-            }
-        }
-        if remaining.is_empty() {
+        let (worker_ops, _) = self.worker.take_pending_annotation_ops_and_wait();
+        let mut all_ops = notice.pending_ops;
+        all_ops.extend(worker_ops);
+        all_ops.extend(self.annotation_persistence.take_all());
+        if all_ops.is_empty() {
             self.push_toast(
                 crate::i18n::tr("已保存全部挂起更改", "All pending changes saved"),
                 false,
             );
-        } else {
-            self.storage_error = Some(StorageErrorNotice {
-                last_error,
-                pending_ops: remaining,
-            });
+            return;
         }
+        self.worker
+            .submit_persist_annotations(self.annotation_store.clone(), all_ops, true);
     }
 
     fn push_annotation_undo(&mut self, doc_key: String, item: DeletedAnnotation) {
@@ -1669,6 +1640,21 @@ impl YejianDesktopApp {
                     self.handle_open_document_error(path, error);
                 }
                 WorkerEvent::PersistDone => {}
+                WorkerEvent::AnnotationsPersisted { is_retry } => {
+                    if is_retry {
+                        self.push_toast(
+                            crate::i18n::tr("已保存全部挂起更改", "All pending changes saved"),
+                            false,
+                        );
+                    }
+                }
+                WorkerEvent::AnnotationsPersistFailed { ops, error } => {
+                    let notice = self
+                        .storage_error
+                        .get_or_insert_with(StorageErrorNotice::default);
+                    notice.last_error = error;
+                    notice.pending_ops.extend(ops);
+                }
             }
         }
     }
@@ -1711,12 +1697,18 @@ impl YejianDesktopApp {
             return;
         }
 
-        let (cmd_z, cmd_shift_z, k_p) = ctx.input(|i| {
+        let allow_single_key = self.interface.single_key_shortcuts;
+        let (cmd_z, cmd_redo, k_p) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let redo = (cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                || (i.modifiers.ctrl
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::Y));
             (
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                !cmd && !i.modifiers.alt && i.key_pressed(egui::Key::P),
+                redo,
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
             )
         });
         let inking = self
@@ -1727,7 +1719,7 @@ impl YejianDesktopApp {
             .tabs
             .get(self.active_tab)
             .is_some_and(|t| t.ink.confirm_clear_page.is_some());
-        if cmd_shift_z && inking && !wants_kb {
+        if cmd_redo && inking && !wants_kb {
             self.apply_ink_events(vec![crate::ink::InkEvent::Redo]);
             return;
         }
@@ -1753,24 +1745,14 @@ impl YejianDesktopApp {
             tab.selection = None;
             return;
         }
-        if esc && clear_dialog_open {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.ink.confirm_clear_page = None;
-            }
-            return;
-        }
-        if esc && inking && !self.focus_flight.open {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.ink.mode = crate::ink::InkMode::Off;
-                tab.ink.live = None;
-                tab.ink.confirm_clear_page = None;
-            }
-            return;
-        }
 
         if esc {
             if self.password_modal.is_some() {
                 self.password_modal = None;
+            } else if clear_dialog_open {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.ink.confirm_clear_page = None;
+                }
             } else if self.focus_popover_open || self.more_tools_popover_open {
                 self.focus_popover_open = false;
                 self.more_tools_popover_open = false;
@@ -1780,6 +1762,7 @@ impl YejianDesktopApp {
                 self.toolkit_modal.open = false;
             } else if self.page_jump_editing {
                 self.page_jump_editing = false;
+                self.page_jump_focus_requested = false;
             } else if self
                 .tabs
                 .get(self.active_tab)
@@ -1787,6 +1770,12 @@ impl YejianDesktopApp {
             {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.search.open = false;
+                }
+            } else if inking {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.ink.mode = crate::ink::InkMode::Off;
+                    tab.ink.live = None;
+                    tab.ink.confirm_clear_page = None;
                 }
             } else if self
                 .tabs
@@ -1816,21 +1805,36 @@ impl YejianDesktopApp {
         }
 
         let input_keys = ctx.input(|i| {
-            let no_cmd = !i.modifiers.command && !i.modifiers.ctrl && !i.modifiers.alt;
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let no_alt = !i.modifiers.alt;
+            let no_cmd = !cmd && no_alt;
+            let zoom_in = (cmd
+                && no_alt
+                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Equals), allow_single_key)
+                || shortcut_pressed_allow_shift(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::Plus),
+                    allow_single_key,
+                );
+            let zoom_out = (cmd && no_alt && i.key_pressed(egui::Key::Minus))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Minus), allow_single_key);
+            let zoom_reset = (cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Num0), allow_single_key);
             (
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::B),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::T),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::D),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::F),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::R),
-                no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
-                no_cmd && !i.modifiers.shift && i.key_pressed(egui::Key::G),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::B), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::T), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::D), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::F), allow_single_key),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::R), allow_single_key),
+                allow_single_key && no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
+                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
                 no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
                 no_cmd
                     && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
-                no_cmd && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
-                no_cmd && i.key_pressed(egui::Key::Minus),
-                no_cmd && i.key_pressed(egui::Key::Num0),
+                zoom_in,
+                zoom_out,
+                zoom_reset,
                 no_cmd && i.key_pressed(egui::Key::ArrowUp),
                 no_cmd && i.key_pressed(egui::Key::ArrowDown),
             )
@@ -2378,11 +2382,13 @@ impl YejianDesktopApp {
             let Some(tab) = self.tabs.get_mut(self.active_tab) else {
                 return;
             };
+            let mut ink_changed = false;
             for ev in events {
                 match ev {
                     InkEvent::Finished(stroke) => {
                         tab.annotations.ink.push(stroke.clone());
                         tab.ink_history.record_add(stroke.clone());
+                        ink_changed = true;
                         ops_to_persist.push(PendingAnnotationOp::AddInk {
                             doc_key: key.clone(),
                             stroke,
@@ -2395,6 +2401,7 @@ impl YejianDesktopApp {
                             let removed_ids: Vec<String> =
                                 removed.iter().map(|(_, s)| s.id.clone()).collect();
                             tab.ink_history.record_erase(page, removed);
+                            ink_changed = true;
                             ops_to_persist.push(PendingAnnotationOp::RemoveInk {
                                 doc_key: key.clone(),
                                 ids: removed_ids,
@@ -2406,6 +2413,7 @@ impl YejianDesktopApp {
                         if let Some(delta) =
                             tab.ink_history.undo_page(page, &mut tab.annotations.ink)
                         {
+                            ink_changed = true;
                             if !delta.added.is_empty() {
                                 ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
                                     doc_key: key.clone(),
@@ -2425,6 +2433,7 @@ impl YejianDesktopApp {
                         if let Some(delta) =
                             tab.ink_history.redo_page(page, &mut tab.annotations.ink)
                         {
+                            ink_changed = true;
                             if !delta.added.is_empty() {
                                 ops_to_persist.push(PendingAnnotationOp::AddInkBatch {
                                     doc_key: key.clone(),
@@ -2457,6 +2466,7 @@ impl YejianDesktopApp {
                             let ids: Vec<String> =
                                 removed.iter().map(|(_, s)| s.id.clone()).collect();
                             tab.ink_history.record_clear_page(page, removed);
+                            ink_changed = true;
                             ops_to_persist.push(PendingAnnotationOp::RemoveInk {
                                 doc_key: key.clone(),
                                 ids,
@@ -2469,6 +2479,9 @@ impl YejianDesktopApp {
                         tab.ink.confirm_clear_page = None;
                     }
                 }
+            }
+            if ink_changed {
+                tab.ink_index.invalidate();
             }
         }
         for op in ops_to_persist {
@@ -2758,6 +2771,8 @@ impl eframe::App for YejianDesktopApp {
             self.focus_timer.tick();
             if self.focus_timer.completed_cycles > cycles {
                 self.sound.play(crate::sound::Cue::Timer);
+                let seconds = self.focus_timer.pomodoro_target_secs;
+                self.garden.focused(ctx, seconds);
                 self.push_toast(
                     crate::i18n::tr(
                         "专注结束，休息片刻吧",
@@ -2772,6 +2787,7 @@ impl eframe::App for YejianDesktopApp {
         }
         if self.focus_flight.is_flying() {
             if let Some(rec) = self.focus_flight.tick(current_unix_secs_f64()) {
+                self.garden.focused(ctx, rec.actual_secs);
                 if !self.qa_mode {
                     let _ = self.flight_store.save_state(&self.focus_flight.log);
                 }
@@ -2827,13 +2843,7 @@ impl eframe::App for YejianDesktopApp {
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
-            let p = f.path();
-            if p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-            {
-                self.open_pdf_path(p, None, false);
-            }
+            self.open_pdf_path(f.path(), None, false);
         }
 
         if self.password_modal.is_some()
@@ -2999,7 +3009,6 @@ impl eframe::App for YejianDesktopApp {
                         &self.recent_books,
                         &self.recent_memories,
                         &palette,
-                        self.engine.backend_name(),
                     );
                 }
             });
@@ -3119,6 +3128,7 @@ impl eframe::App for YejianDesktopApp {
                 central_viewport_rect,
                 &mut self.page_jump_editing,
                 &mut self.page_jump_buf,
+                &mut self.page_jump_focus_requested,
                 &palette,
             );
             let (timer_moved, open_flight) = show_focus_timer_hud(
@@ -3252,6 +3262,21 @@ impl eframe::App for YejianDesktopApp {
             }
         }
 
+        let pages = self.tabs.get(self.active_tab).map(|tab| {
+            let total = tab.page_count();
+            let (first, right) = if tab.layout == LayoutMode::DualSpread {
+                crate::viewport::spread_for_page(tab.current_page, total, tab.cover_page)
+            } else {
+                (tab.current_page, None)
+            };
+            crate::pet::OpenPages {
+                key: yejian_core::pet::book_key(tab.doc.file_name(), total),
+                first,
+                last: right.unwrap_or(first),
+                total,
+            }
+        });
+        self.garden.reading(&ctx, pages);
         if self.password_modal.is_none() && !self.toolkit_modal.open && !self.focus_flight.open {
             let allow_buddy = !self.fullscreen
                 && !self.appearance_open
@@ -3288,7 +3313,7 @@ impl eframe::App for YejianDesktopApp {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                crate::i18n::tr("松开鼠标以打开 PDF 文档", "Release to open the PDF"),
+                crate::i18n::tr("松开鼠标即可打开", "Release to open"),
                 egui::FontId::proportional(20.0),
                 Color32::WHITE,
             );
@@ -3314,7 +3339,7 @@ impl eframe::App for YejianDesktopApp {
 
         if self.worker.has_pending_opens() {
             let notice = ToastNotice {
-                message: crate::i18n::tr("正在打开 PDF 文档…", "Opening PDF document…").to_string(),
+                message: crate::i18n::tr("正在打开…", "Opening…").to_string(),
                 is_error: false,
                 created_at: Instant::now(),
             };
@@ -3331,6 +3356,9 @@ impl eframe::App for YejianDesktopApp {
         if self.qa_mode {
             return;
         }
+        // Flush all pending, queued, and in-flight annotation mutations synchronously first
+        // so no edits are lost when the worker pool shuts down.
+        self.flush_pending_annotations_sync();
         // Clear pending debounced flags and cancel queued background persistence jobs since
         // we flush all tabs and global preferences synchronously below before shutdown.
         let _ = self.persistence.take_all();
@@ -3343,17 +3371,6 @@ impl eframe::App for YejianDesktopApp {
         self.focus_flight.sync_prefs_to_log();
         let _ = self.flight_store.save_state(&self.focus_flight.log);
     }
-}
-
-fn upload_rgba_texture(
-    ctx: &egui::Context,
-    name: String,
-    img: &RgbaImage,
-    options: TextureOptions,
-) -> TextureHandle {
-    let size = [img.width() as usize, img.height() as usize];
-    let color_image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    ctx.load_texture(name, color_image, options)
 }
 
 /// Height of the transparent toolbar strip holding the glass capsules.
@@ -3375,6 +3392,37 @@ fn paint_panel_glass(ui: &egui::Ui, palette: &YejianPalette) {
     let pad = 12.0;
     let card = ui.max_rect().expand(pad);
     glass_ui::paint_resting_glass(ui, palette.glass(glass::Surface::Panel), card);
+}
+
+/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
+/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
+fn shortcut_pressed(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
+}
+
+/// Variant of [`shortcut_pressed`] for keys that may require `Shift` on standard keyboard layouts
+/// (such as `+` via `Shift+=`): bare or `Shift+<key>` when `single_key_shortcuts` is enabled,
+/// or `Alt+Shift+<key>` regardless of the bare-key toggle.
+fn shortcut_pressed_allow_shift(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
 }
 
 /// Pages dissolve into the backdrop where the viewport clips them (a scroll edge effect),
@@ -3518,6 +3566,7 @@ mod tests {
             script_subtitle: false,
             brand_collapsed: true,
             ui_tone: UiTone::Dark,
+            single_key_shortcuts: false,
         };
         let mut appearance = AppearanceState {
             dim_percent: 30.0,
@@ -3530,6 +3579,7 @@ mod tests {
         assert!(!interface.script_subtitle);
         assert!(interface.brand_collapsed);
         assert_eq!(interface.ui_tone, UiTone::Dark);
+        assert!(!interface.single_key_shortcuts);
         assert_eq!(appearance.dim_percent, 0.0);
     }
 
@@ -3567,6 +3617,9 @@ mod tests {
         }
         if let Some(tone) = prefs.ui_tone {
             interface.ui_tone = tone;
+        }
+        if let Some(v) = prefs.single_key_shortcuts {
+            interface.single_key_shortcuts = v;
         }
         if let Some(pi) = prefs.preserve_images {
             default_appearance.preserve_images = pi;
@@ -3610,6 +3663,7 @@ mod tests {
             fullscreen: false,
             page_jump_editing: false,
             page_jump_buf: String::new(),
+            page_jump_focus_requested: false,
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
@@ -3627,6 +3681,7 @@ mod tests {
             swatches_queued: false,
             worker: RenderWorkerPool::new(ctx),
             persistence: PersistenceDebouncer::default(),
+            annotation_persistence: AnnotationPersistenceDebouncer::default(),
             max_texture_dim: 4096,
             last_palette_dark: None,
             frame_count: 0,
@@ -3846,5 +3901,830 @@ mod tests {
         out.textures_delta.clear();
         assert!(actions.is_empty());
         assert_eq!(interface.ui_tone, UiTone::Auto);
+    }
+
+    #[test]
+    fn duplicate_open_paths_focus_existing_tab_without_opening_duplicate() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-dup-open-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_a = dir.join("alpha.pdf");
+        let pdf_b = dir.join("beta.pdf");
+        std::fs::write(&pdf_a, SAMPLE_PDF_BYTES).unwrap();
+        std::fs::write(&pdf_b, SAMPLE_PDF_BYTES).unwrap();
+
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_a, None, false);
+        app.open_pdf_path_sync(&pdf_b, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+
+        let dummy_bg_key = || BackgroundCacheKey {
+            preset_id: Some("sea_salt".into()),
+            custom_image_rev: 0,
+            width: 800,
+            height: 600,
+            dim_q: 0,
+            blur_q: 0,
+        };
+
+        // Re-opening tab 0 via an unnormalized equivalent path in open_pdf_path_sync
+        // focuses tab 0, invalidates background, and does not add a duplicate tab.
+        let pdf_a_alt = dir.join(".").join("alpha.pdf");
+        app.bg_cache_key = Some(dummy_bg_key());
+        app.open_pdf_path_sync(&pdf_a_alt, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.bg_cache_key.is_none());
+
+        // Re-opening the already-active tab 0 does not invalidate background.
+        app.bg_cache_key = Some(dummy_bg_key());
+        app.open_pdf_path(&pdf_a_alt, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.bg_cache_key.is_some());
+
+        // Re-opening inactive tab 1 via open_pdf_path focuses tab 1 and invalidates background.
+        let pdf_b_alt = dir.join(".").join("beta.pdf");
+        app.open_pdf_path(&pdf_b_alt, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert!(app.bg_cache_key.is_none());
+
+        // Completing an async open for an already-open document focuses the existing tab
+        // without adding a duplicate or invalidating the background.
+        let doc_a = app.engine.open_file(&pdf_a, None).unwrap();
+        let (page_sizes_pt, outline) = collect_document_metadata(&doc_a);
+        app.bg_cache_key = Some(dummy_bg_key());
+        app.finish_opened_document(
+            OpenedDocumentBundle {
+                normalized_path: normalize_document_path(&pdf_a_alt),
+                path: pdf_a_alt,
+                doc: doc_a,
+                page_sizes_pt,
+                outline,
+                annotations: Default::default(),
+                memory: None,
+                skip_memory_restore: false,
+            },
+            false,
+        );
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.bg_cache_key.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_tab_session_and_memory_persists_all_fields_via_build_tab_memory_patch() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-record-memory-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("memory-check.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        assert_eq!(app.tabs.len(), 1);
+
+        {
+            let tab = &mut app.tabs[0];
+            tab.current_page = 1;
+            tab.scroll_ratio = 0.42;
+            tab.effective_zoom_pct = 135.4;
+            tab.rotation = yejian_core::PageRotation::Deg90;
+            tab.appearance.background_id = Some("ink_night".into());
+            tab.appearance.paper_ink = resolve_paper_ink(Some("night"), None, None).unwrap();
+            tab.appearance.custom_paper_hex = "#112233".into();
+            tab.appearance.custom_ink_hex = "#ddeeff".into();
+            tab.appearance.preserve_images = false;
+            tab.appearance.smart_diagram_adaptive = true;
+            tab.appearance.contrast = 1.15;
+            tab.appearance.gamma = 0.92;
+            tab.appearance.sharpen = 0.35;
+        }
+
+        // qa_mode prevents persistence.
+        let (expected_key, expected_patch) = app.build_tab_memory_patch(0).unwrap();
+        app.qa_mode = true;
+        app.record_tab_session_and_memory(0);
+        app.qa_mode = false;
+        let before_save = app.memory_store.get_document(&expected_key);
+        assert_ne!(
+            before_save.as_ref().and_then(|m| m.rotation),
+            expected_patch.rotation
+        );
+        assert_ne!(
+            before_save.as_ref().and_then(|m| m.zoom),
+            expected_patch.zoom
+        );
+
+        // Out-of-bounds index is a safe no-op.
+        app.record_tab_session_and_memory(99);
+
+        app.record_tab_session_and_memory(0);
+
+        let saved = app.memory_store.get_document(&expected_key).unwrap();
+        assert_eq!(Some(saved.file_name), expected_patch.file_name);
+        assert_eq!(Some(saved.file_size_bytes), expected_patch.file_size_bytes);
+        assert_eq!(Some(saved.last_page), expected_patch.last_page);
+        assert_eq!(saved.total_pages, expected_patch.total_pages);
+        assert_eq!(saved.scroll_ratio, expected_patch.scroll_ratio);
+        assert_eq!(saved.zoom, expected_patch.zoom);
+        assert_eq!(saved.background, expected_patch.background);
+        assert_eq!(saved.paper_ink, expected_patch.paper_ink);
+        assert_eq!(saved.custom_paper_color, expected_patch.custom_paper_color);
+        assert_eq!(saved.custom_ink_color, expected_patch.custom_ink_color);
+        assert_eq!(saved.file_path, expected_patch.file_path);
+        assert_eq!(saved.rotation, expected_patch.rotation);
+        assert_eq!(saved.preserve_images, expected_patch.preserve_images);
+        assert_eq!(
+            saved.smart_diagram_adaptive,
+            expected_patch.smart_diagram_adaptive
+        );
+        assert_eq!(saved.contrast, expected_patch.contrast);
+        assert_eq!(saved.gamma, expected_patch.gamma);
+        assert_eq!(saved.sharpen, expected_patch.sharpen);
+        assert_eq!(saved.note, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn dispatch_key(
+        app: &mut YejianDesktopApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.ctx().input_mut(|i| i.modifiers = modifiers);
+            app.handle_keyboard_shortcuts(ui.ctx());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn desktop_shortcut_pressed_respects_single_key_and_alt_shift_fallback() {
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        assert!(shortcut_pressed(none, true, true));
+        assert!(!shortcut_pressed(shift, true, true));
+        assert!(shortcut_pressed(alt_shift, true, true));
+        assert!(!shortcut_pressed(ctrl, true, true));
+
+        assert!(!shortcut_pressed(none, true, false));
+        assert!(shortcut_pressed(alt_shift, true, false));
+
+        assert!(shortcut_pressed_allow_shift(none, true, true));
+        assert!(shortcut_pressed_allow_shift(shift, true, true));
+        assert!(!shortcut_pressed_allow_shift(none, true, false));
+        assert!(!shortcut_pressed_allow_shift(shift, true, false));
+        assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
+    }
+
+    #[test]
+    fn desktop_zoom_shortcuts_accept_cmd_and_single_key_or_alt_shift() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-zoom-keys-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("zoom.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        app.tabs[0].effective_zoom_pct = 100.0;
+
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        // Bare '+' / '-' / '0' work when single_key_shortcuts is enabled.
+        dispatch_key(&mut app, &ctx, egui::Key::Equals, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(115.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Minus, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(100.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Num0, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        // Disable single-key shortcuts: bare keys stop firing.
+        app.interface.single_key_shortcuts = false;
+        dispatch_key(&mut app, &ctx, egui::Key::Plus, egui::Modifiers::NONE);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        // Cmd/Ctrl zoom chords still work when single-key shortcuts are disabled.
+        dispatch_key(&mut app, &ctx, egui::Key::Equals, ctrl);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(115.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Minus, ctrl);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(100.0));
+
+        dispatch_key(&mut app, &ctx, egui::Key::Num0, ctrl);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        // Alt+Shift fallback also works when single-key shortcuts are disabled.
+        dispatch_key(&mut app, &ctx, egui::Key::Equals, alt_shift);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::Custom(115.0));
+        dispatch_key(&mut app, &ctx, egui::Key::Num0, alt_shift);
+        assert_eq!(app.tabs[0].zoom_mode, ZoomMode::FitWidth);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_bare_shortcuts_respect_opt_out_and_alt_shift_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-optout-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("optout.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        app.interface.single_key_shortcuts = false;
+
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        // Bare character keys (and Shift+R) do nothing when opted out.
+        dispatch_key(&mut app, &ctx, egui::Key::P, egui::Modifiers::NONE);
+        assert!(!app.tabs[0].ink.active());
+        dispatch_key(&mut app, &ctx, egui::Key::B, egui::Modifiers::NONE);
+        assert!(!app.appearance_open);
+        dispatch_key(&mut app, &ctx, egui::Key::R, shift);
+        assert_eq!(app.tabs[0].rotation, yejian_core::PageRotation::Deg0);
+
+        // Alt+Shift chords still work when opted out.
+        dispatch_key(&mut app, &ctx, egui::Key::P, alt_shift);
+        assert!(app.tabs[0].ink.active());
+        dispatch_key(&mut app, &ctx, egui::Key::B, alt_shift);
+        assert!(app.appearance_open);
+
+        // Re-enabling single-key shortcuts restores bare keys and Shift+R.
+        app.interface.single_key_shortcuts = true;
+        dispatch_key(&mut app, &ctx, egui::Key::R, shift);
+        assert_eq!(app.tabs[0].rotation, yejian_core::PageRotation::Deg90);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_ink_redo_accepts_ctrl_y_and_cmd_shift_z() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-redo-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("redo.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        app.tabs[0].ink.mode = crate::ink::InkMode::Draw;
+
+        let stroke = yejian_core::InkStroke {
+            id: "s1".into(),
+            page: 1,
+            tool: yejian_core::InkTool::Pen,
+            color: "#111111".into(),
+            width: 0.004,
+            points: vec![[0.1, 0.1, 0.5], [0.2, 0.2, 0.5]],
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        app.apply_ink_events(vec![crate::ink::InkEvent::Finished(stroke)]);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 1);
+
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let ctrl_shift = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        // Undo via Ctrl+Z, then redo via Ctrl+Y.
+        dispatch_key(&mut app, &ctx, egui::Key::Z, ctrl);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 0);
+        dispatch_key(&mut app, &ctx, egui::Key::Y, ctrl);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 1);
+
+        // Undo via Ctrl+Z, then redo via Ctrl+Shift+Z.
+        dispatch_key(&mut app, &ctx, egui::Key::Z, ctrl);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 0);
+        dispatch_key(&mut app, &ctx, egui::Key::Z, ctrl_shift);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_escape_dismisses_overlays_before_exiting_handwriting() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-esc-order-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("esc.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+
+        // Turn on handwriting and every higher-priority overlay simultaneously.
+        app.tabs[0].ink.mode = crate::ink::InkMode::Draw;
+        app.password_modal = Some(PasswordModalState {
+            path: pdf_path.clone(),
+            password_input: String::new(),
+            error_message: None,
+            focus_requested: false,
+        });
+        app.tabs[0].ink.confirm_clear_page = Some((1, 1));
+        app.focus_popover_open = true;
+        app.focus_flight.open = true;
+        app.toolkit_modal.open = true;
+        app.page_jump_editing = true;
+        app.tabs[0].search.open = true;
+
+        // 1. Password modal closes first.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.password_modal.is_none());
+        assert!(app.tabs[0].ink.active());
+
+        // 2. Confirm-clear-page dialog closes second.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(app.tabs[0].ink.confirm_clear_page.is_none());
+        assert!(app.tabs[0].ink.active());
+
+        // 3. Popovers close third.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.focus_popover_open);
+        assert!(app.tabs[0].ink.active());
+
+        // 4. Focus flight closes fourth.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.focus_flight.open);
+        assert!(app.tabs[0].ink.active());
+
+        // 5. Toolkit modal closes fifth.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.toolkit_modal.open);
+        assert!(app.tabs[0].ink.active());
+
+        // 6. Inline page jump closes sixth.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.page_jump_editing);
+        assert!(app.tabs[0].ink.active());
+
+        // 7. Search bar closes seventh.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.tabs[0].search.open);
+        assert!(app.tabs[0].ink.active());
+
+        // 8. Only after all overlays are closed does Escape exit handwriting mode.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.tabs[0].ink.active());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_bottom_pill_page_jump_focuses_on_mount() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-pagejump-focus-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("jump.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+
+        app.page_jump_editing = true;
+        app.page_jump_buf = "1".into();
+        app.page_jump_focus_requested = true;
+
+        let raw = egui::RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = show_bottom_floating_pill(
+                ui.ctx(),
+                &app.tabs[0],
+                viewport,
+                &mut app.page_jump_editing,
+                &mut app.page_jump_buf,
+                &mut app.page_jump_focus_requested,
+                &palette,
+            );
+        });
+        out.textures_delta.clear();
+
+        assert!(!app.page_jump_focus_requested);
+        assert!(ctx.egui_wants_keyboard_input());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_key_shortcuts_defaults_true_and_persists_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-singlekey-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Fresh/legacy state defaults single_key_shortcuts to true.
+        {
+            let mut app = make_test_app(&dir);
+            assert!(app.interface.single_key_shortcuts);
+
+            app.interface.single_key_shortcuts = false;
+            app.apply_appearance_actions(vec![AppearanceAction::InterfaceChanged]);
+            app.flush_pending_persistence_sync(None);
+        }
+
+        // Restarted app restores single_key_shortcuts == false.
+        let restarted = make_test_app(&dir);
+        assert!(!restarted.interface.single_key_shortcuts);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batched_annotation_writes_coalesce_on_background_worker_and_flush_on_exit_and_close() {
+        use crate::ink::InkEvent;
+        use eframe::App;
+        use yejian_core::{InkStroke, InkTool};
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-ann-batch-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("handwriting.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        let doc_key = app.tabs[0].doc.doc_key().to_string();
+
+        // Simulate a rapid burst of 20 ink strokes and 10 per-frame eraser drags.
+        let mut strokes = Vec::new();
+        for i in 0..20usize {
+            strokes.push(InkStroke::new(
+                1,
+                InkTool::Pen,
+                "#1F2328",
+                0.0026,
+                vec![[0.1 + i as f32 * 0.01, 0.2, 0.5]],
+            ));
+        }
+
+        let dispatch_start = Instant::now();
+        for s in &strokes {
+            app.apply_ink_events(vec![InkEvent::Finished(s.clone())]);
+        }
+        for s in strokes.iter().take(10) {
+            app.apply_ink_events(vec![InkEvent::Erase(vec![s.id.clone()])]);
+        }
+        let dispatch_elapsed = dispatch_start.elapsed();
+        assert!(
+            dispatch_elapsed < Duration::from_millis(50),
+            "UI thread annotation dispatch must stay in-memory and fast, took {dispatch_elapsed:?}"
+        );
+        // Nothing written to disk during the burst.
+        assert!(
+            !app.annotation_store.storage_path().exists(),
+            "annotations.json must not be written synchronously on the UI thread"
+        );
+        // In-memory state is updated immediately.
+        assert_eq!(app.tabs[0].annotations.ink.len(), 10);
+
+        // Wait past debounce window, then flush to background worker.
+        std::thread::sleep(crate::state::PERSIST_DEBOUNCE + Duration::from_millis(20));
+        app.flush_due_persistence(&ctx);
+        assert!(app.worker.has_in_flight_annotation_persist());
+
+        // Poll until background worker completes.
+        let wait_start = Instant::now();
+        while app.worker.has_in_flight_annotation_persist() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for background PersistAnnotations"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let persisted = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(persisted.ink.len(), 10);
+        assert_eq!(
+            persisted
+                .ink
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            strokes[10..]
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        // Queue a new stroke + bookmark and immediately close the tab (before debounce expires).
+        let before_close_stroke =
+            InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.5, 0.5, 0.5]]);
+        app.apply_ink_events(vec![InkEvent::Finished(before_close_stroke.clone())]);
+        app.toggle_bookmark_current_page();
+        assert!(!app.annotation_persistence.is_empty());
+
+        app.close_tab(0);
+        assert!(app.annotation_persistence.is_empty());
+        let after_close = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(after_close.ink.len(), 11);
+        assert!(after_close.ink.iter().any(|s| s.id == before_close_stroke.id));
+        assert_eq!(after_close.bookmarks.len(), 1);
+
+        // Reopen the document and verify all flushed annotations reload.
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        assert_eq!(app.tabs[0].annotations.ink.len(), 11);
+        assert_eq!(app.tabs[0].annotations.bookmarks.len(), 1);
+
+        // Queue one more stroke and immediately exit (before debounce expires).
+        let before_exit_stroke =
+            InkStroke::new(1, InkTool::Pen, "#2E7D32", 0.0026, vec![[0.8, 0.8, 0.5]]);
+        app.apply_ink_events(vec![InkEvent::Finished(before_exit_stroke.clone())]);
+        assert!(!app.annotation_persistence.is_empty());
+
+        app.on_exit();
+        assert!(app.annotation_persistence.is_empty());
+        let after_exit = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(after_exit.ink.len(), 12);
+        assert!(after_exit.ink.iter().any(|s| s.id == before_exit_stroke.id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn annotation_persistence_failure_preserves_order_and_recovers_on_retry() {
+        use crate::ink::InkEvent;
+        use std::os::unix::fs::PermissionsExt;
+        use yejian_core::{InkStroke, InkTool};
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-ann-err-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("recovery.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        let doc_key = app.tabs[0].doc.doc_key().to_string();
+
+        // Make data directory read-only so background PersistAnnotations fails.
+        let mut perms = std::fs::metadata(&dir).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&dir, perms).unwrap();
+
+        let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.1, 0.5]]);
+        app.apply_ink_events(vec![InkEvent::Finished(s1.clone())]);
+
+        std::thread::sleep(crate::state::PERSIST_DEBOUNCE + Duration::from_millis(20));
+        app.flush_due_persistence(&ctx);
+
+        // Wait for background failure event to populate storage_error.
+        let wait_start = Instant::now();
+        while app.storage_error.is_none() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for AnnotationsPersistFailed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.storage_error.as_ref().unwrap().pending_ops.len(), 1);
+
+        // While storage_error is active, erase s1 and add s2. These must NOT overtake s1.
+        let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.2, 0.2, 0.5]]);
+        app.apply_ink_events(vec![
+            InkEvent::Erase(vec![s1.id.clone()]),
+            InkEvent::Finished(s2.clone()),
+        ]);
+
+        // Restore write permissions and verify flush_due_persistence still waits for Retry
+        // so newer edits never execute before the failed batch.
+        let mut restore = std::fs::metadata(&dir).unwrap().permissions();
+        restore.set_mode(0o755);
+        std::fs::set_permissions(&dir, restore).unwrap();
+
+        std::thread::sleep(crate::state::PERSIST_DEBOUNCE + Duration::from_millis(20));
+        app.flush_due_persistence(&ctx);
+        assert!(
+            !app.worker.has_in_flight_annotation_persist(),
+            "newer edits must not overtake failed ops while storage_error is active"
+        );
+
+        // Trigger Retry and wait for background completion.
+        app.retry_failed_annotation_ops();
+        assert!(app.worker.has_in_flight_annotation_persist());
+        let retry_start = Instant::now();
+        while app.worker.has_in_flight_annotation_persist() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                retry_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for retry PersistAnnotations"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(app.storage_error.is_none());
+        assert!(app.toast.is_some(), "retry success must show confirmation toast");
+        let saved = app.annotation_store.get_document_annotations(&doc_key);
+        assert_eq!(saved.ink.len(), 1);
+        assert_eq!(saved.ink[0].id, s2.id);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "local microbenchmark; run with --release -- --ignored --nocapture"]
+    fn bench_annotation_dispatch_sync_vs_batched() {
+        use crate::ink::InkEvent;
+        use yejian_core::{InkStroke, InkTool};
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-ann-bench-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("bench.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        // Pre-seed a realistic heavily annotated document (100 strokes x 20 points each).
+        let seed_strokes: Vec<InkStroke> = (0..100usize)
+            .map(|i| {
+                let pts = (0..20usize)
+                    .map(|j| [0.05 + j as f32 * 0.04, 0.05 + (i % 50) as f32 * 0.018, 0.5])
+                    .collect();
+                InkStroke::new((i % 5 + 1) as u32, InkTool::Pen, "#1F2328", 0.0026, pts)
+            })
+            .collect();
+
+        // Measure BEFORE: synchronous per-event AnnotationStore writes (20 ink + 20 erase = 40 ops).
+        let sync_dir = dir.join("sync");
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let sync_store = AnnotationStore::new(&sync_dir);
+        let doc_key = yejian_core::make_doc_key("bench.pdf", SAMPLE_PDF_BYTES.len() as u64);
+        sync_store.add_ink_batch(&doc_key, &seed_strokes).unwrap();
+
+        let burst: Vec<InkStroke> = (0..20usize)
+            .map(|i| {
+                let pts = (0..15usize)
+                    .map(|j| [0.1 + j as f32 * 0.03, 0.2 + i as f32 * 0.02, 0.5])
+                    .collect();
+                InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, pts)
+            })
+            .collect();
+
+        let t_sync = Instant::now();
+        for s in &burst {
+            sync_store.add_ink(&doc_key, s.clone()).unwrap();
+        }
+        for s in &burst {
+            sync_store.remove_ink(&doc_key, &[s.id.clone()]).unwrap();
+        }
+        let sync_total = t_sync.elapsed();
+
+        // Measure AFTER: UI-thread in-memory queueing via apply_ink_events + single background batch write.
+        let async_dir = dir.join("async");
+        std::fs::create_dir_all(&async_dir).unwrap();
+        let mut app = make_test_app(&async_dir);
+        app.annotation_store
+            .add_ink_batch(&doc_key, &seed_strokes)
+            .unwrap();
+        app.open_pdf_path_sync(&pdf_path, None, false);
+
+        let t_ui = Instant::now();
+        for s in &burst {
+            app.apply_ink_events(vec![InkEvent::Finished(s.clone())]);
+        }
+        for s in &burst {
+            app.apply_ink_events(vec![InkEvent::Erase(vec![s.id.clone()])]);
+        }
+        let ui_total = t_ui.elapsed();
+
+        let t_batch = Instant::now();
+        app.flush_pending_annotations_sync();
+        let batch_write = t_batch.elapsed();
+
+        println!(
+            "[BENCH] 40 annotation ops (20 ink + 20 erase) on 100-stroke annotations.json:\n  \
+             BEFORE (sync per-op on UI thread): total={sync_total:?}, avg={:?}/op\n  \
+             AFTER  (UI-thread queueing):       total={ui_total:?}, avg={:?}/op\n  \
+             AFTER  (single coalesced write):   {batch_write:?}",
+            sync_total / 40,
+            ui_total / 40,
+        );
+
+        assert!(ui_total < Duration::from_millis(5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

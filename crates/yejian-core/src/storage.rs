@@ -263,6 +263,9 @@ pub struct GlobalPreferences {
     /// The brand capsule is folded down to just the seal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand_collapsed: Option<bool>,
+    /// Whether bare single-key reader shortcuts are enabled (WCAG 2.2 SC 2.1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_key_shortcuts: Option<bool>,
     /// Position and size of the focus timer window: [x, y, width, height] in points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer_rect: Option<[f32; 4]>,
@@ -309,6 +312,7 @@ impl Default for GlobalPreferences {
             language: None,
             script_subtitle: None,
             brand_collapsed: None,
+            single_key_shortcuts: None,
             timer_rect: None,
         }
     }
@@ -338,6 +342,7 @@ pub struct GlobalPreferencesPatch {
     pub language: Option<String>,
     pub script_subtitle: Option<bool>,
     pub brand_collapsed: Option<bool>,
+    pub single_key_shortcuts: Option<bool>,
     pub timer_rect: Option<[f32; 4]>,
 }
 
@@ -577,6 +582,9 @@ impl ReadingMemoryStore {
             if let Some(v) = patch.brand_collapsed {
                 p.brand_collapsed = Some(v);
             }
+            if let Some(v) = patch.single_key_shortcuts {
+                p.single_key_shortcuts = Some(v);
+            }
             if let Some(v) = patch.timer_rect {
                 p.timer_rect = Some(v);
             }
@@ -657,6 +665,32 @@ pub struct BookmarkEntry {
     pub page: u32,
     pub title: String,
     pub created_at: String,
+}
+
+/// Per-document web navigation state (bookmarks + view rotation) persisted in IndexedDB.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentNavState {
+    #[serde(default)]
+    pub bookmarks: Vec<BookmarkEntry>,
+    #[serde(default)]
+    pub rotation: crate::backend::PageRotation,
+}
+
+impl DocumentNavState {
+    pub fn is_empty(&self) -> bool {
+        self.bookmarks.is_empty() && self.rotation == crate::backend::PageRotation::Deg0
+    }
+}
+
+/// Serialize a [`DocumentNavState`] to compact JSON for browser IndexedDB storage.
+pub fn serialize_doc_nav(nav: &DocumentNavState) -> Result<String> {
+    Ok(serde_json::to_string(nav)?)
+}
+
+/// Deserialize a [`DocumentNavState`] from JSON stored in browser IndexedDB.
+pub fn deserialize_doc_nav(json: &str) -> Result<DocumentNavState> {
+    Ok(serde_json::from_str(json)?)
 }
 
 /// Multi-color text highlight with normalized on-page quads and optional annotation note.
@@ -778,6 +812,58 @@ impl Default for AnnotationsFileState {
             documents: BTreeMap::new(),
         }
     }
+}
+
+/// A single annotation mutation that can be queued and applied in an atomic batch
+/// via [`AnnotationStore::apply_batch`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnnotationMutation {
+    AddInk {
+        doc_key: String,
+        stroke: InkStroke,
+    },
+    AddInkBatch {
+        doc_key: String,
+        strokes: Vec<InkStroke>,
+    },
+    RemoveInk {
+        doc_key: String,
+        ids: Vec<String>,
+    },
+    SaveBookmark {
+        doc_key: String,
+        entry: BookmarkEntry,
+    },
+    RemoveBookmark {
+        doc_key: String,
+        bookmark_id: String,
+    },
+    SaveHighlight {
+        doc_key: String,
+        entry: HighlightEntry,
+    },
+    UpdateHighlightNote {
+        doc_key: String,
+        highlight_id: String,
+        note: Option<String>,
+    },
+    RemoveHighlight {
+        doc_key: String,
+        highlight_id: String,
+    },
+    SaveNote {
+        doc_key: String,
+        entry: PageNoteEntry,
+    },
+    UpdateNote {
+        doc_key: String,
+        note_id: String,
+        content: String,
+    },
+    RemoveNote {
+        doc_key: String,
+        note_id: String,
+    },
 }
 
 /// Atomic file-backed store for bookmarks, highlights, and page/margin notes (`annotations.json`).
@@ -1079,6 +1165,175 @@ impl AnnotationStore {
             doc_ann.notes.retain(|n| n.id != note_id);
             let removed = doc_ann.notes.len() < before;
             (removed, removed)
+        })
+    }
+
+    /// Apply a sequence of annotation mutations in strict FIFO order inside a single
+    /// sidecar `.lock` acquisition, single JSON parse/pretty-print, and single atomic write.
+    ///
+    /// Returns `Ok(true)` if at least one mutation modified the persisted state and wrote
+    /// `annotations.json`, or `Ok(false)` if `ops` was empty or made no state changes.
+    pub fn apply_batch(&self, ops: &[AnnotationMutation]) -> Result<bool> {
+        if ops.is_empty() {
+            return Ok(false);
+        }
+        self.store.update_if(|state| {
+            let mut changed = false;
+            for op in ops {
+                match op {
+                    AnnotationMutation::AddInk { doc_key, stroke } => {
+                        let doc_ann = state
+                            .documents
+                            .entry(doc_key.clone())
+                            .or_insert_with(|| DocumentAnnotations {
+                                doc_key: doc_key.clone(),
+                                ..Default::default()
+                            });
+                        if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+                            doc_ann.ink.push(stroke.clone());
+                            changed = true;
+                        }
+                    }
+                    AnnotationMutation::AddInkBatch { doc_key, strokes } => {
+                        if strokes.is_empty() {
+                            continue;
+                        }
+                        let doc_ann = state
+                            .documents
+                            .entry(doc_key.clone())
+                            .or_insert_with(|| DocumentAnnotations {
+                                doc_key: doc_key.clone(),
+                                ..Default::default()
+                            });
+                        for stroke in strokes {
+                            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+                                doc_ann.ink.push(stroke.clone());
+                                changed = true;
+                            }
+                        }
+                    }
+                    AnnotationMutation::RemoveInk { doc_key, ids } => {
+                        if ids.is_empty() {
+                            continue;
+                        }
+                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
+                            let before = doc_ann.ink.len();
+                            if ids.len() > 8 {
+                                let id_set: BTreeSet<&str> =
+                                    ids.iter().map(String::as_str).collect();
+                                doc_ann.ink.retain(|s| !id_set.contains(s.id.as_str()));
+                            } else {
+                                doc_ann.ink.retain(|s| !ids.contains(&s.id));
+                            }
+                            if doc_ann.ink.len() < before {
+                                changed = true;
+                            }
+                        }
+                    }
+                    AnnotationMutation::SaveBookmark { doc_key, entry } => {
+                        let doc_ann = state
+                            .documents
+                            .entry(doc_key.clone())
+                            .or_insert_with(|| DocumentAnnotations {
+                                doc_key: doc_key.clone(),
+                                ..Default::default()
+                            });
+                        if !doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
+                            doc_ann.bookmarks.push(entry.clone());
+                            doc_ann.bookmarks.sort_by_key(|b| b.page);
+                            changed = true;
+                        }
+                    }
+                    AnnotationMutation::RemoveBookmark {
+                        doc_key,
+                        bookmark_id,
+                    } => {
+                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
+                            let before = doc_ann.bookmarks.len();
+                            doc_ann.bookmarks.retain(|b| b.id != *bookmark_id);
+                            if doc_ann.bookmarks.len() < before {
+                                changed = true;
+                            }
+                        }
+                    }
+                    AnnotationMutation::SaveHighlight { doc_key, entry } => {
+                        let doc_ann = state
+                            .documents
+                            .entry(doc_key.clone())
+                            .or_insert_with(|| DocumentAnnotations {
+                                doc_key: doc_key.clone(),
+                                ..Default::default()
+                            });
+                        if !doc_ann.highlights.iter().any(|h| h.id == entry.id) {
+                            doc_ann.highlights.push(entry.clone());
+                            changed = true;
+                        }
+                    }
+                    AnnotationMutation::UpdateHighlightNote {
+                        doc_key,
+                        highlight_id,
+                        note,
+                    } => {
+                        if let Some(doc_ann) = state.documents.get_mut(doc_key)
+                            && let Some(item) =
+                                doc_ann.highlights.iter_mut().find(|h| h.id == *highlight_id)
+                        {
+                            item.note = note.clone();
+                            item.updated_at = now_iso8601();
+                            changed = true;
+                        }
+                    }
+                    AnnotationMutation::RemoveHighlight {
+                        doc_key,
+                        highlight_id,
+                    } => {
+                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
+                            let before = doc_ann.highlights.len();
+                            doc_ann.highlights.retain(|h| h.id != *highlight_id);
+                            if doc_ann.highlights.len() < before {
+                                changed = true;
+                            }
+                        }
+                    }
+                    AnnotationMutation::SaveNote { doc_key, entry } => {
+                        let doc_ann = state
+                            .documents
+                            .entry(doc_key.clone())
+                            .or_insert_with(|| DocumentAnnotations {
+                                doc_key: doc_key.clone(),
+                                ..Default::default()
+                            });
+                        if !doc_ann.notes.iter().any(|n| n.id == entry.id) {
+                            doc_ann.notes.push(entry.clone());
+                            changed = true;
+                        }
+                    }
+                    AnnotationMutation::UpdateNote {
+                        doc_key,
+                        note_id,
+                        content,
+                    } => {
+                        if let Some(doc_ann) = state.documents.get_mut(doc_key)
+                            && let Some(item) =
+                                doc_ann.notes.iter_mut().find(|n| n.id == *note_id)
+                        {
+                            item.content = content.clone();
+                            item.updated_at = now_iso8601();
+                            changed = true;
+                        }
+                    }
+                    AnnotationMutation::RemoveNote { doc_key, note_id } => {
+                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
+                            let before = doc_ann.notes.len();
+                            doc_ann.notes.retain(|n| n.id != *note_id);
+                            if doc_ann.notes.len() < before {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            (changed, changed)
         })
     }
 
@@ -1596,5 +1851,125 @@ mod tests {
         assert_eq!(updated.language.as_deref(), Some("zh-CN"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_batch_runs_mixed_mutations_in_fifo_order_with_single_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "batch.pdf::2048".to_string();
+
+        // Empty batch does not touch disk.
+        assert!(!store.apply_batch(&[]).unwrap());
+        assert!(!store.storage_path().exists());
+
+        let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+        let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.3, 0.4, 0.5]]);
+        let s3 = InkStroke::new(2, InkTool::Highlighter, "#F7D94C", 0.01, vec![[0.5, 0.5, 0.5]]);
+        let now = now_iso8601();
+        let bm = BookmarkEntry {
+            id: new_annotation_id(),
+            doc_key: doc.clone(),
+            page: 3,
+            title: "Chapter 3".to_string(),
+            created_at: now.clone(),
+        };
+        let hl = HighlightEntry {
+            id: new_annotation_id(),
+            doc_key: doc.clone(),
+            page: 2,
+            color: HighlightColor::Blue,
+            quote: "quantum state".to_string(),
+            note: None,
+            rects: vec![NormRect {
+                x: 0.1,
+                y: 0.2,
+                width: 0.3,
+                height: 0.04,
+            }],
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let note = PageNoteEntry {
+            id: new_annotation_id(),
+            doc_key: doc.clone(),
+            page: 2,
+            anchor: None,
+            content: "Initial draft".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+
+        let ops = vec![
+            AnnotationMutation::AddInk {
+                doc_key: doc.clone(),
+                stroke: s1.clone(),
+            },
+            AnnotationMutation::AddInkBatch {
+                doc_key: doc.clone(),
+                strokes: vec![s1.clone(), s2.clone(), s3.clone()],
+            },
+            AnnotationMutation::RemoveInk {
+                doc_key: doc.clone(),
+                ids: vec![s1.id.clone()],
+            },
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.clone(),
+                entry: bm.clone(),
+            },
+            AnnotationMutation::SaveHighlight {
+                doc_key: doc.clone(),
+                entry: hl.clone(),
+            },
+            AnnotationMutation::UpdateHighlightNote {
+                doc_key: doc.clone(),
+                highlight_id: hl.id.clone(),
+                note: Some("Updated note".to_string()),
+            },
+            AnnotationMutation::SaveNote {
+                doc_key: doc.clone(),
+                entry: note.clone(),
+            },
+            AnnotationMutation::UpdateNote {
+                doc_key: doc.clone(),
+                note_id: note.id.clone(),
+                content: "Revised content".to_string(),
+            },
+        ];
+
+        assert!(store.apply_batch(&ops).unwrap());
+        assert!(store.storage_path().exists());
+
+        let loaded = store.get_document_annotations(&doc);
+        assert_eq!(loaded.ink.len(), 2);
+        assert_eq!(loaded.ink[0].id, s2.id);
+        assert_eq!(loaded.ink[1].id, s3.id);
+        assert_eq!(loaded.bookmarks, vec![bm.clone()]);
+        assert_eq!(loaded.highlights.len(), 1);
+        assert_eq!(loaded.highlights[0].note.as_deref(), Some("Updated note"));
+        assert_eq!(loaded.notes.len(), 1);
+        assert_eq!(loaded.notes[0].content, "Revised content");
+
+        // Second batch removing bookmark, highlight, and note.
+        let remove_ops = vec![
+            AnnotationMutation::RemoveBookmark {
+                doc_key: doc.clone(),
+                bookmark_id: bm.id,
+            },
+            AnnotationMutation::RemoveHighlight {
+                doc_key: doc.clone(),
+                highlight_id: hl.id,
+            },
+            AnnotationMutation::RemoveNote {
+                doc_key: doc.clone(),
+                note_id: note.id,
+            },
+        ];
+        assert!(store.apply_batch(&remove_ops).unwrap());
+        let after = store.get_document_annotations(&doc);
+        assert!(after.bookmarks.is_empty());
+        assert!(after.highlights.is_empty());
+        assert!(after.notes.is_empty());
+        assert_eq!(after.ink.len(), 2);
     }
 }

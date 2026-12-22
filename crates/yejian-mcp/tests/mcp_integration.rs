@@ -859,9 +859,27 @@ async fn live_http_streamable_sse_and_auth_test() {
             .and_then(|v| v.to_str().ok()),
         Some("text/html; charset=utf-8")
     );
+    assert_eq!(
+        reader_resp
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        reader_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("frame-ancestors 'none'")
+    );
     let reader_html = reader_resp.text().await.unwrap();
     assert!(reader_html.contains("<!DOCTYPE html>"));
     assert!(reader_html.contains("openPopover"));
+    assert!(
+        reader_html.contains(r#"<div class="outline-error-card hidden" id="outlineError" role="alert"></div>"#)
+    );
+    assert!(!reader_html.contains(r#"<li class="outline-error-card" role="alert">"#));
 
     let disc = client
         .get(format!("{base}/.well-known/mcp.json"))
@@ -2921,4 +2939,611 @@ async fn language_preference_and_structured_error_codes_test() {
         range_resp["result"]["structuredContent"]["params"]["page"],
         json!(999)
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn toolkit_rejects_dangling_symlink_escape_with_path_denied() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let sample_in = allowed.join("sample.pdf");
+    std::fs::write(&sample_in, EMBEDDED_SAMPLE_PDF).unwrap();
+
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("state"));
+    cfg.allowed_dirs = vec![allowed.clone()];
+    let server = McpServer::new(cfg);
+
+    // 1. action=extract against dangling symlink escaping allowed_dirs
+    let extract_outside = outside.join("canary-extract.pdf");
+    let extract_link = allowed.join("escape-extract.pdf");
+    symlink(&extract_outside, &extract_link).unwrap();
+
+    let extract_resp = rpc_call(
+        &server,
+        101,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "extract",
+                "file_path": sample_in.to_str().unwrap(),
+                "output_path": extract_link.to_str().unwrap(),
+                "pages": "1"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(extract_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        extract_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(
+        !extract_resp["result"]["structuredContent"]["params"]
+            .to_string()
+            .contains("YEJIAN_ALLOWED_DIRS")
+    );
+    assert!(!extract_outside.exists());
+
+    // 2. action=merge against dangling symlink escaping allowed_dirs
+    let merge_outside = outside.join("canary-merge.pdf");
+    let merge_link = allowed.join("escape-merge.pdf");
+    symlink(&merge_outside, &merge_link).unwrap();
+    let file_paths = format!("{},{}", sample_in.display(), sample_in.display());
+
+    let merge_resp = rpc_call(
+        &server,
+        102,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "merge",
+                "file_paths": file_paths,
+                "output_path": merge_link.to_str().unwrap()
+            }
+        }),
+    )
+    .await;
+    assert_eq!(merge_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        merge_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(!merge_outside.exists());
+
+    // 3. action=rotate against dangling symlink escaping allowed_dirs
+    let rotate_outside = outside.join("canary-rotate.pdf");
+    let rotate_link = allowed.join("escape-rotate.pdf");
+    symlink(&rotate_outside, &rotate_link).unwrap();
+
+    let rotate_resp = rpc_call(
+        &server,
+        103,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "rotate",
+                "file_path": sample_in.to_str().unwrap(),
+                "output_path": rotate_link.to_str().unwrap(),
+                "degrees": 90
+            }
+        }),
+    )
+    .await;
+    assert_eq!(rotate_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        rotate_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(!rotate_outside.exists());
+
+    // 4. action=split into output_dir containing a dangling symlink matching sample_part001.pdf
+    let split_dir = allowed.join("split-dir");
+    std::fs::create_dir_all(&split_dir).unwrap();
+    let split_outside = outside.join("canary-split.pdf");
+    symlink(&split_outside, split_dir.join("sample_part001.pdf")).unwrap();
+
+    let split_resp = rpc_call(
+        &server,
+        104,
+        "tools/call",
+        json!({
+            "name": "yejian_pdf_toolkit",
+            "arguments": {
+                "action": "split",
+                "file_path": sample_in.to_str().unwrap(),
+                "output_dir": split_dir.to_str().unwrap(),
+                "split_mode": "single"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(split_resp["result"]["isError"], json!(true));
+    assert_eq!(
+        split_resp["result"]["structuredContent"]["errorCode"],
+        json!("PATH_DENIED")
+    );
+    assert!(!split_outside.exists());
+}
+
+
+fn create_multipage_pdf(path: &std::path::Path, num_pages: u32) {
+    use lopdf::{Dictionary, Object, Stream, content::Content, content::Operation};
+
+    let mut doc = lopdf::Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(Dictionary::from_iter(vec![
+        ("Type", Object::Name(b"Font".to_vec())),
+        ("Subtype", Object::Name(b"Type1".to_vec())),
+        ("BaseFont", Object::Name(b"Helvetica".to_vec())),
+    ]));
+    let resources_id = doc.add_object(Dictionary::from_iter(vec![(
+        "Font",
+        Object::Dictionary(Dictionary::from_iter(vec![("F1", font_id.into())])),
+    )]));
+
+    let mut page_ids = Vec::with_capacity(num_pages as usize);
+    for page_num in 1..=num_pages {
+        let content = Content {
+            operations: vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 24.into()]),
+                Operation::new("Td", vec![72.into(), 700.into()]),
+                Operation::new(
+                    "Tj",
+                    vec![Object::string_literal(format!(
+                        "Yejian Cache Test Page {page_num}"
+                    ))],
+                ),
+                Operation::new("ET", vec![]),
+            ],
+        };
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), content.encode().unwrap()));
+        let page_id = doc.add_object(Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Page".to_vec())),
+            ("Parent", pages_id.into()),
+            ("Contents", content_id.into()),
+            ("Resources", resources_id.into()),
+            (
+                "MediaBox",
+                vec![0.into(), 0.into(), 612.into(), 792.into()].into(),
+            ),
+        ]));
+        page_ids.push(page_id.into());
+    }
+
+    let pages = Dictionary::from_iter(vec![
+        ("Type", Object::Name(b"Pages".to_vec())),
+        ("Kids", page_ids.into()),
+        ("Count", Object::Integer(num_pages as i64)),
+    ]);
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let catalog_id = doc.add_object(Dictionary::from_iter(vec![
+        ("Type", Object::Name(b"Catalog".to_vec())),
+        ("Pages", pages_id.into()),
+    ]));
+    doc.trailer.set("Root", catalog_id);
+    doc.save(path).unwrap();
+}
+
+#[tokio::test]
+async fn app_render_page_hits_server_cache_and_distinguishes_render_params() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    let server = McpServer::new(cfg);
+    server.render_cache.reset_stats();
+
+    let opened = call_tool_ok(
+        &server,
+        "yejian_app_open_pdf",
+        json!({ "use_sample": true }),
+    )
+    .await;
+    let doc_id = opened["structuredContent"]["docId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Default format is WebP and first call is a cache miss.
+    let base_args = json!({
+        "doc_id": doc_id,
+        "page": 1,
+        "zoom": 100,
+        "dpr": 2.0,
+        "target_width": 640,
+        "paper_ink": "parchment",
+        "preserve_images": true,
+        "contrast": 1.0,
+        "gamma": 1.0,
+        "sharpen": 0.0,
+        "rotation": 0
+    });
+    let first = call_tool_ok(&server, "yejian_app_render_page", base_args.clone()).await;
+    let first_sc = &first["structuredContent"];
+    assert_eq!(first_sc["mimeType"], json!("image/webp"));
+    assert!(
+        first_sc["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/webp;base64,")
+    );
+    let stats_after_first = server.render_cache.stats();
+    assert_eq!(stats_after_first.misses, 1);
+    assert_eq!(stats_after_first.hits, 0);
+    assert_eq!(stats_after_first.entries, 1);
+
+    // 2. Identical call hits the server render cache without re-rasterizing.
+    let second = call_tool_ok(&server, "yejian_app_render_page", base_args.clone()).await;
+    assert_eq!(second["structuredContent"], *first_sc);
+    let stats_after_second = server.render_cache.stats();
+    assert_eq!(stats_after_second.misses, 1);
+    assert_eq!(stats_after_second.hits, 1);
+    assert_eq!(stats_after_second.entries, 1);
+
+    // 3. Changing theme, target_width/zoom, rotation, or format causes distinct cache misses.
+    let mut diff_theme = base_args.clone();
+    diff_theme["paper_ink"] = json!("night");
+    let res_theme = call_tool_ok(&server, "yejian_app_render_page", diff_theme).await;
+    assert_ne!(
+        res_theme["structuredContent"]["dataUrl"],
+        first_sc["dataUrl"]
+    );
+
+    let mut diff_width = base_args.clone();
+    diff_width["target_width"] = json!(800);
+    let res_width = call_tool_ok(&server, "yejian_app_render_page", diff_width).await;
+    assert_ne!(res_width["structuredContent"]["width"], first_sc["width"]);
+
+    let mut diff_rotation = base_args.clone();
+    diff_rotation["rotation"] = json!(90);
+    let res_rot = call_tool_ok(&server, "yejian_app_render_page", diff_rotation).await;
+    assert_ne!(res_rot["structuredContent"]["dataUrl"], first_sc["dataUrl"]);
+
+    let mut diff_format = base_args.clone();
+    diff_format["format"] = json!("png");
+    let res_png = call_tool_ok(&server, "yejian_app_render_page", diff_format).await;
+    assert_eq!(res_png["structuredContent"]["mimeType"], json!("image/png"));
+    assert!(
+        res_png["structuredContent"]["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+
+    let final_stats = server.render_cache.stats();
+    assert_eq!(final_stats.misses, 5);
+    assert_eq!(final_stats.hits, 1);
+    assert_eq!(final_stats.entries, 5);
+}
+
+#[tokio::test]
+async fn app_thumbnails_renders_12_page_batch_in_parallel_and_caches_webp() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allowed_dirs.push(tmp.path().to_path_buf());
+    let server = McpServer::new(cfg);
+    server.render_cache.reset_stats();
+
+    let pdf_path = tmp.path().join("twelve-pages.pdf");
+    create_multipage_pdf(&pdf_path, 12);
+
+    let opened = call_tool_ok(
+        &server,
+        "yejian_app_open_pdf",
+        json!({ "file_path": pdf_path.to_string_lossy() }),
+    )
+    .await;
+    let doc_id = opened["structuredContent"]["docId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(opened["structuredContent"]["pageCount"], json!(12));
+
+    // First batch: 12 misses, all cached as WebP.
+    let first = call_tool_ok(
+        &server,
+        "yejian_app_thumbnails",
+        json!({
+            "doc_id": doc_id,
+            "start_page": 1,
+            "end_page": 12,
+            "dpr": 1.5
+        }),
+    )
+    .await;
+    let thumbs = first["structuredContent"]["thumbnails"]
+        .as_array()
+        .unwrap();
+    assert_eq!(thumbs.len(), 12);
+    for (i, item) in thumbs.iter().enumerate() {
+        assert_eq!(item["page"], json!((i + 1) as u32));
+        let data_url = item["dataUrl"].as_str().unwrap();
+        assert!(data_url.starts_with("data:image/webp;base64,"));
+        assert!(item["width"].as_u64().unwrap() >= 100);
+        assert!(item["height"].as_u64().unwrap() >= 100);
+    }
+
+    let stats_after_first = server.render_cache.stats();
+    assert_eq!(stats_after_first.misses, 12);
+    assert_eq!(stats_after_first.hits, 0);
+    assert_eq!(stats_after_first.entries, 12);
+
+    // Second batch: all 12 served from cache with 0 new misses.
+    let second = call_tool_ok(
+        &server,
+        "yejian_app_thumbnails",
+        json!({
+            "doc_id": doc_id,
+            "start_page": 1,
+            "end_page": 12,
+            "dpr": 1.5
+        }),
+    )
+    .await;
+    assert_eq!(second["structuredContent"]["thumbnails"], first["structuredContent"]["thumbnails"]);
+    let stats_after_second = server.render_cache.stats();
+    assert_eq!(stats_after_second.misses, 12);
+    assert_eq!(stats_after_second.hits, 12);
+
+    // Explicit format: "png" still works when requested.
+    let png_batch = call_tool_ok(
+        &server,
+        "yejian_app_thumbnails",
+        json!({
+            "doc_id": doc_id,
+            "start_page": 1,
+            "end_page": 2,
+            "dpr": 1.5,
+            "format": "png"
+        }),
+    )
+    .await;
+    let png_thumbs = png_batch["structuredContent"]["thumbnails"]
+        .as_array()
+        .unwrap();
+    assert_eq!(png_thumbs.len(), 2);
+    assert!(
+        png_thumbs[0]["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+}
+
+#[tokio::test]
+#[ignore = "run explicitly with --ignored --nocapture for render cache latency & payload benchmark"]
+async fn benchmark_render_cache_and_webp_payloads() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().to_path_buf());
+    cfg.allowed_dirs.push(tmp.path().to_path_buf());
+    let server = McpServer::new(cfg);
+
+    let pdf_path = tmp.path().join("bench-12p.pdf");
+    create_multipage_pdf(&pdf_path, 12);
+
+    let opened = call_tool_ok(
+        &server,
+        "yejian_app_open_pdf",
+        json!({ "file_path": pdf_path.to_string_lossy() }),
+    )
+    .await;
+    let doc_id = opened["structuredContent"]["docId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let percentile = |samples: &mut Vec<f64>, p: f64| -> f64 {
+        samples.sort_by(|a, b| a.total_cmp(b));
+        let idx = (((samples.len() as f64) * p).ceil() as usize)
+            .saturating_sub(1)
+            .min(samples.len().saturating_sub(1));
+        samples[idx]
+    };
+
+    // --- Page render: uncached PNG vs uncached WebP vs cached WebP ---
+    let mut png_miss_ms = Vec::new();
+    let mut png_bytes = 0usize;
+    for page in 1..=6u32 {
+        server.render_cache.clear();
+        let t0 = Instant::now();
+        let res = call_tool_ok(
+            &server,
+            "yejian_app_render_page",
+            json!({
+                "doc_id": doc_id,
+                "page": page,
+                "target_width": 1200,
+                "paper_ink": "parchment",
+                "format": "png"
+            }),
+        )
+        .await;
+        png_miss_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        png_bytes += res["structuredContent"]["dataUrl"].as_str().unwrap().len();
+    }
+
+    server.render_cache.clear();
+    let mut webp_miss_ms = Vec::new();
+    let mut webp_bytes = 0usize;
+    for page in 1..=6u32 {
+        let t0 = Instant::now();
+        let res = call_tool_ok(
+            &server,
+            "yejian_app_render_page",
+            json!({
+                "doc_id": doc_id,
+                "page": page,
+                "target_width": 1200,
+                "paper_ink": "parchment",
+                "format": "webp"
+            }),
+        )
+        .await;
+        webp_miss_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        webp_bytes += res["structuredContent"]["dataUrl"].as_str().unwrap().len();
+    }
+
+    let mut webp_hit_ms = Vec::new();
+    for page in 1..=6u32 {
+        let t0 = Instant::now();
+        let _ = call_tool_ok(
+            &server,
+            "yejian_app_render_page",
+            json!({
+                "doc_id": doc_id,
+                "page": page,
+                "target_width": 1200,
+                "paper_ink": "parchment",
+                "format": "webp"
+            }),
+        )
+        .await;
+        webp_hit_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // --- 12-page thumbnail batch: uncached PNG vs uncached WebP vs cached WebP ---
+    server.render_cache.clear();
+    let t_thumb_png = Instant::now();
+    let thumb_png = call_tool_ok(
+        &server,
+        "yejian_app_thumbnails",
+        json!({ "doc_id": doc_id, "start_page": 1, "end_page": 12, "dpr": 2.0, "format": "png" }),
+    )
+    .await;
+    let thumb_png_ms = t_thumb_png.elapsed().as_secs_f64() * 1000.0;
+    let thumb_png_bytes = serde_json::to_vec(&thumb_png).unwrap().len();
+
+    server.render_cache.clear();
+    let t_thumb_webp_miss = Instant::now();
+    let thumb_webp = call_tool_ok(
+        &server,
+        "yejian_app_thumbnails",
+        json!({ "doc_id": doc_id, "start_page": 1, "end_page": 12, "dpr": 2.0, "format": "webp" }),
+    )
+    .await;
+    let thumb_webp_miss_ms = t_thumb_webp_miss.elapsed().as_secs_f64() * 1000.0;
+    let thumb_webp_bytes = serde_json::to_vec(&thumb_webp).unwrap().len();
+
+    let t_thumb_webp_hit = Instant::now();
+    let _ = call_tool_ok(
+        &server,
+        "yejian_app_thumbnails",
+        json!({ "doc_id": doc_id, "start_page": 1, "end_page": 12, "dpr": 2.0, "format": "webp" }),
+    )
+    .await;
+    let thumb_webp_hit_ms = t_thumb_webp_hit.elapsed().as_secs_f64() * 1000.0;
+
+    println!("=== Render Cache & WebP Benchmark ===");
+    println!(
+        "Page (1200px) uncached PNG : p50={:.2}ms p95={:.2}ms avg_dataUrl_bytes={}",
+        percentile(&mut png_miss_ms, 0.50),
+        percentile(&mut png_miss_ms, 0.95),
+        png_bytes / 6
+    );
+    println!(
+        "Page (1200px) uncached WebP: p50={:.2}ms p95={:.2}ms avg_dataUrl_bytes={}",
+        percentile(&mut webp_miss_ms, 0.50),
+        percentile(&mut webp_miss_ms, 0.95),
+        webp_bytes / 6
+    );
+    println!(
+        "Page (1200px) cached WebP  : p50={:.2}ms p95={:.2}ms",
+        percentile(&mut webp_hit_ms, 0.50),
+        percentile(&mut webp_hit_ms, 0.95)
+    );
+    println!(
+        "12-page thumbs uncached PNG : {:.2}ms json_bytes={}",
+        thumb_png_ms, thumb_png_bytes
+    );
+    println!(
+        "12-page thumbs uncached WebP: {:.2}ms json_bytes={}",
+        thumb_webp_miss_ms, thumb_webp_bytes
+    );
+    println!(
+        "12-page thumbs cached WebP  : {:.2}ms json_bytes={}",
+        thumb_webp_hit_ms, thumb_webp_bytes
+    );
+}
+
+#[tokio::test]
+async fn files_that_share_name_and_size_never_share_cached_pages() {
+    use lopdf::{Document, Object, Stream, dictionary};
+
+    let one_page = |content: &str| {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let content = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    };
+    let red = one_page("1 0 0 rg 0 0 200 200 re f");
+    let blue = one_page("0 0 1 rg 0 0 200 200 re f");
+    assert_eq!(red.len(), blue.len());
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("state"));
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    let server = McpServer::new(cfg);
+    let mut images = Vec::new();
+    for (dir, bytes) in [("a", &red), ("b", &blue)] {
+        let path = tmp.path().join(dir).join("same.pdf");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        for tool in ["yejian_app_render_page", "yejian_app_thumbnails"] {
+            let resp = rpc_call(
+                &server,
+                1,
+                "tools/call",
+                json!({ "name": tool, "arguments": { "file_path": path, "page": 1 } }),
+            )
+            .await;
+            let content = &resp["result"]["structuredContent"];
+            let url = content["dataUrl"]
+                .as_str()
+                .or_else(|| content["thumbnails"][0]["dataUrl"].as_str());
+            images.push(url.expect("an image").to_owned());
+        }
+    }
+    assert_ne!(images[0], images[2], "the page of the first file was shown again");
+    assert_ne!(images[1], images[3], "the thumbnail of the first file was shown again");
+}
+
+#[tokio::test]
+async fn local_markdown_shows_the_pictures_beside_it() {
+    let tmp = TempDir::new().unwrap();
+    image::RgbImage::from_pixel(300, 200, image::Rgb([220, 20, 20]))
+        .save(tmp.path().join("chart.png"))
+        .unwrap();
+    let path = tmp.path().join("notes.md");
+    std::fs::write(&path, "# Notes\n\n![CHART](chart.png)\n\n![LOST](missing.png)\n").unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("state"));
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    let server = McpServer::new(cfg);
+    let args = json!({ "file_path": path, "start_page": 1, "end_page": 1 });
+    let read = call_tool_ok(&server, "yejian_app_read_pages", args).await;
+    let text = read.to_string();
+    assert!(text.contains("LOST"), "a missing picture shows its name: {text}");
+    assert!(!text.contains("CHART"), "a picture that was found shows itself: {text}");
 }

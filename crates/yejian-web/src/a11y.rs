@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use crate::i18n::Lang;
-use yejian_core::pet::{Action, Kind, Outfit};
+use yejian_core::pet::{Action, Decor, Kind, Outfit};
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
@@ -20,15 +20,28 @@ pub enum PetControl {
     Adopt(Kind),
     Care(Action),
     Wear(Outfit),
+    Decorate(Decor),
+    Collect(usize),
     Buddy(bool),
     ReduceMotion(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GardenSnapshot {
-    pub pet: Option<(String, u32, bool, Outfit)>,
+    pub pet: Option<PetSnapshot>,
     pub buddy: bool,
     pub reduced: bool,
+}
+
+/// Each entry is the item, its label and whether it is available (or on display).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PetSnapshot {
+    pub stats: String,
+    pub asleep: bool,
+    pub outfit: Outfit,
+    pub outfits: [(Outfit, String, bool); 8],
+    pub decor: [(Decor, String, bool); 8],
+    pub wishes: [(String, bool); 3],
 }
 
 /// Drawer tab mirrored between `WebReaderApp` and the semantic DOM overlay.
@@ -39,6 +52,76 @@ pub enum A11yDrawerTab {
     Interface,
 }
 
+/// Navigator drawer tab mirrored between `WebReaderApp` and the semantic DOM overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A11yNavTab {
+    Outline,
+    Bookmarks,
+}
+
+/// Active tab inside the Focus Flight modal mirrored into the semantic DOM overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum A11yFlightTab {
+    #[default]
+    Flight,
+    Passport,
+    Log,
+    Sound,
+}
+
+/// Which modal dialog (if any) currently holds focus in the semantic DOM overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A11yModalKind {
+    Password,
+    ClearPage,
+    Flight,
+}
+
+/// Focus transition derived from consecutive `A11ySnapshot::active_modal()` values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalFocusTransition {
+    None,
+    FocusDialog(A11yModalKind),
+    RestoreFocus { closed: A11yModalKind },
+}
+
+/// Compute whether focus should move into a newly opened dialog or return to the trigger control.
+pub fn modal_focus_transition(
+    prev: Option<A11yModalKind>,
+    next: Option<A11yModalKind>,
+) -> ModalFocusTransition {
+    match (prev, next) {
+        (p, Some(n)) if p != Some(n) => ModalFocusTransition::FocusDialog(n),
+        (Some(closed), None) => ModalFocusTransition::RestoreFocus { closed },
+        _ => ModalFocusTransition::None,
+    }
+}
+
+/// Fallback DOM element ID to focus when a modal closes and the original trigger is unavailable.
+pub fn fallback_focus_target(closed: A11yModalKind, ink_active: bool) -> &'static str {
+    match closed {
+        A11yModalKind::Password => "yejian_a11y_open_btn",
+        A11yModalKind::ClearPage => {
+            if ink_active {
+                "yejian_a11y_ink_clear"
+            } else {
+                "yejian_a11y_ink_toggle"
+            }
+        }
+        A11yModalKind::Flight => "yejian_a11y_flight_btn",
+    }
+}
+
+/// Initial DOM element ID to focus when a modal dialog opens.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn dialog_initial_focus_target(kind: A11yModalKind) -> &'static str {
+    match kind {
+        A11yModalKind::Password => "yejian_a11y_password_input",
+        A11yModalKind::ClearPage => "yejian_a11y_clear_page_cancel",
+        A11yModalKind::Flight => "yejian_a11y_flight_close",
+    }
+}
+
 /// User actions triggered from semantic DOM controls and dispatched to `WebReaderApp`.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
@@ -46,9 +129,22 @@ pub enum A11yAction {
     Pet(PetControl),
     ToggleBrandCollapsed,
     OpenPdf,
+    CloseDocument,
     OpenSample,
     ToggleFlight,
     OpenFlightBoarding,
+    ToggleNavDrawer,
+    CloseNavDrawer,
+    SelectNavTab(A11yNavTab),
+    ToggleSearch,
+    ToggleBookmark,
+    RotateCw,
+    CloseFlight,
+    SelectFlightTab(A11yFlightTab),
+    FlightTakeoff,
+    FlightTogglePause,
+    FlightEnd,
+    FlightExportMarkdown,
     ToggleDrawer,
     CloseDrawer,
     SelectDrawerTab(A11yDrawerTab),
@@ -58,13 +154,31 @@ pub enum A11yAction {
     SetUiScalePercent(u32),
     SetScriptSubtitle(bool),
     SetPencilWrites(bool),
+    SetSingleKeyShortcuts(bool),
     PrevPage,
     NextPage,
+    JumpToPage(u32),
     ToggleInk,
+    SelectInkBrush(usize),
+    ToggleInkEraser,
+    SelectInkSize(usize),
+    InkUndo,
+    InkRedo,
+    RequestClearPage,
+    ConfirmClearPage,
+    CancelClearPage,
+    CloseInk,
     ZoomOut,
     ZoomIn,
     ZoomFit,
     SetZoomPercent(u32),
+    SubmitPassword(String),
+    CancelPassword,
+    RetryStorageSave,
+    ExportInkBackup,
+    ImportInkBackup,
+    DismissStorageError,
+    RetryPageRender(u32),
 }
 
 /// Thread-safe action queue patterned on [`crate::platform::Inbox`].
@@ -107,6 +221,142 @@ pub struct PageTextSection {
     pub text: String,
 }
 
+/// Structured snapshot for the encrypted-PDF password modal (never stores password input).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordModalSnapshot {
+    pub file_name: String,
+    pub error_message: Option<String>,
+}
+
+/// Structured snapshot for the floating handwriting toolbar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InkToolbarSnapshot {
+    pub brush: usize,
+    pub erasing: bool,
+    pub size: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub page_stroke_count: usize,
+}
+
+/// Structured snapshot for the Clear Page destructive confirmation modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearPageConfirmSnapshot {
+    pub page: u32,
+    pub stroke_count: usize,
+}
+
+/// Structured snapshot for the IndexedDB storage error alert banner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageErrorSnapshot {
+    pub idb_unavailable: bool,
+    pub detail: String,
+}
+
+/// Structured snapshot for a PDF page in `PageRenderState::Failed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedPageSnapshot {
+    pub page: u32,
+    pub error: String,
+}
+
+/// Structured snapshot for the Focus Flight modal dialog.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlightModalSnapshot {
+    pub tab: A11yFlightTab,
+    pub from_iata: String,
+    pub to_iata: String,
+    pub duration_mins: u32,
+    pub paused: bool,
+    pub remaining_secs: u64,
+    pub has_landed: bool,
+    pub record_count: usize,
+}
+
+/// Monotonic screen-reader live-region announcement owned by `WebReaderApp` and mirrored
+/// exclusively by [`A11yBridge`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusAnnouncement {
+    /// Strictly increasing sequence number; `0` means nothing has been announced yet.
+    pub seq: u64,
+    /// Localized announcement text.
+    pub text: String,
+    /// When `true`, announces urgently (`role="alert"`, `aria-live="assertive"` — ARIA19);
+    /// when `false`, announces politely (`role="status"`, `aria-live="polite"` — ARIA22).
+    pub assertive: bool,
+}
+
+impl StatusAnnouncement {
+    /// Record a new announcement, incrementing `seq` even when `text` repeats verbatim.
+    pub fn enqueue(&mut self, text: impl Into<String>, assertive: bool) {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.seq = self.seq.saturating_add(1);
+        self.text = text;
+        self.assertive = assertive;
+    }
+}
+
+/// Format live-region text so repeating an identical message produces a distinct DOM mutation
+/// (alternating a trailing zero-width space) that browser engines cannot coalesce away.
+pub fn format_live_region_text(text: &str, previous_rendered: Option<&str>) -> String {
+    if previous_rendered == Some(text) {
+        format!("{text}\u{200B}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Keyboard navigation intent inside an ARIA `tablist` or `radiogroup`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RovingKey {
+    Prev,
+    Next,
+    First,
+    Last,
+}
+
+/// Map a DOM `KeyboardEvent.key` value to a roving-focus navigation intent.
+pub fn parse_roving_key(key: &str) -> Option<RovingKey> {
+    match key {
+        "ArrowLeft" | "ArrowUp" => Some(RovingKey::Prev),
+        "ArrowRight" | "ArrowDown" => Some(RovingKey::Next),
+        "Home" => Some(RovingKey::First),
+        "End" => Some(RovingKey::Last),
+        _ => None,
+    }
+}
+
+/// Compute the next focused/selected index for a roving-tabindex widget, wrapping on arrows.
+pub fn next_roving_index(current: usize, len: usize, key: RovingKey) -> Option<usize> {
+    if len == 0 || current >= len {
+        return None;
+    }
+    Some(match key {
+        RovingKey::Prev => (current + len - 1) % len,
+        RovingKey::Next => (current + 1) % len,
+        RovingKey::First => 0,
+        RovingKey::Last => len - 1,
+    })
+}
+
+/// Roving `tabindex` attribute value for item `index` when `active` is selected.
+pub const fn roving_tabindex(index: usize, active: usize) -> &'static str {
+    if index == active { "0" } else { "-1" }
+}
+
+/// DOM element ID for a drawer `role="tab"` button.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub const fn drawer_tab_element_id(tab: A11yDrawerTab) -> &'static str {
+    match tab {
+        A11yDrawerTab::Backdrop => "yejian_a11y_tab_backdrop",
+        A11yDrawerTab::Ink => "yejian_a11y_tab_ink",
+        A11yDrawerTab::Interface => "yejian_a11y_tab_interface",
+    }
+}
+
 /// Immutable snapshot of reader state mirrored into the semantic DOM overlay.
 ///
 /// The reconciler compares consecutive snapshots and updates only the DOM nodes whose fields
@@ -122,6 +372,13 @@ pub struct A11ySnapshot {
     pub current_page: u32,
     pub zoom_percent: u32,
     pub ink_active: bool,
+    pub nav_drawer_open: bool,
+    pub nav_tab: A11yNavTab,
+    pub search_open: bool,
+    pub current_page_bookmarked: bool,
+    pub rotation_degrees: u16,
+    pub ink_toolbar: InkToolbarSnapshot,
+    pub clear_page_confirm: Option<ClearPageConfirmSnapshot>,
     pub drawer_open: bool,
     pub drawer_tab: A11yDrawerTab,
     pub background_id: String,
@@ -129,11 +386,32 @@ pub struct A11ySnapshot {
     pub ui_scale_percent: u32,
     pub script_subtitle: bool,
     pub pencil_writes: bool,
+    pub single_key_shortcuts: bool,
+    pub backup_stroke_count: usize,
     pub flight_open: bool,
     pub flight_flying: bool,
+    pub flight_modal: FlightModalSnapshot,
+    pub password_modal: Option<PasswordModalSnapshot>,
+    pub storage_error: Option<StorageErrorSnapshot>,
+    pub failed_pages: Vec<FailedPageSnapshot>,
     pub loading: bool,
-    pub status_announcement: String,
+    pub status_announcement: StatusAnnouncement,
     pub visible_pages: Vec<PageTextSection>,
+}
+
+impl A11ySnapshot {
+    /// Returns the highest-priority open modal dialog, matching visual stacking in `WebReaderApp`.
+    pub fn active_modal(&self) -> Option<A11yModalKind> {
+        if self.password_modal.is_some() {
+            Some(A11yModalKind::Password)
+        } else if self.clear_page_confirm.is_some() {
+            Some(A11yModalKind::ClearPage)
+        } else if self.flight_open {
+            Some(A11yModalKind::Flight)
+        } else {
+            None
+        }
+    }
 }
 
 /// Normalize extracted PDF page text for screen reader output, collapsing redundant whitespace
@@ -232,7 +510,9 @@ pub struct A11yBridge {
     document: web_sys::Document,
     inbox: A11yInbox,
     last: Option<A11ySnapshot>,
+    last_status_rendered: Option<String>,
     initialized: bool,
+    return_focus_id: Option<String>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -242,7 +522,9 @@ impl A11yBridge {
             document,
             inbox: A11yInbox::default(),
             last: None,
+            last_status_rendered: None,
             initialized: false,
+            return_focus_id: None,
         }
     }
 
@@ -263,6 +545,20 @@ impl A11yBridge {
             return;
         }
         let prev = self.last.as_ref();
+        let prev_modal = prev.and_then(A11ySnapshot::active_modal);
+        let next_modal = snapshot.active_modal();
+        let focus_transition = modal_focus_transition(prev_modal, next_modal);
+
+        let from_overlay = self.focus_in_overlay();
+
+        // Capture the triggering element before any dialog opens or landmarks become inert.
+        if prev_modal.is_none() && next_modal.is_some() {
+            self.return_focus_id = self
+                .document
+                .active_element()
+                .map(|el| el.id())
+                .filter(|id| !id.is_empty());
+        }
 
         if prev.is_none_or(|p| p.lang != snapshot.lang || p.garden != snapshot.garden) {
             self.sync_garden(snapshot);
@@ -276,6 +572,9 @@ impl A11yBridge {
                 || p.has_doc != snapshot.has_doc
                 || p.doc_name != snapshot.doc_name
                 || p.page_count != snapshot.page_count
+                || p.nav_drawer_open != snapshot.nav_drawer_open
+                || p.search_open != snapshot.search_open
+                || p.current_page_bookmarked != snapshot.current_page_bookmarked
                 || p.flight_open != snapshot.flight_open
                 || p.flight_flying != snapshot.flight_flying
                 || p.drawer_open != snapshot.drawer_open
@@ -285,11 +584,21 @@ impl A11yBridge {
         if prev.is_none_or(|p| {
             p.lang != snapshot.lang
                 || p.has_doc != snapshot.has_doc
+                || p.nav_drawer_open != snapshot.nav_drawer_open
+                || p.nav_tab != snapshot.nav_tab
+                || p.current_page_bookmarked != snapshot.current_page_bookmarked
+        }) {
+            self.sync_nav_drawer(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang
+                || p.has_doc != snapshot.has_doc
                 || p.doc_name != snapshot.doc_name
                 || p.page_count != snapshot.page_count
                 || p.current_page != snapshot.current_page
                 || p.zoom_percent != snapshot.zoom_percent
                 || p.ink_active != snapshot.ink_active
+                || p.rotation_degrees != snapshot.rotation_degrees
                 || p.loading != snapshot.loading
         }) {
             self.sync_main_controls(snapshot);
@@ -298,6 +607,7 @@ impl A11yBridge {
             p.lang != snapshot.lang
                 || p.has_doc != snapshot.has_doc
                 || p.visible_pages != snapshot.visible_pages
+                || p.failed_pages != snapshot.failed_pages
         }) {
             self.sync_pages(snapshot);
         }
@@ -310,10 +620,71 @@ impl A11yBridge {
                 || p.ui_scale_percent != snapshot.ui_scale_percent
                 || p.script_subtitle != snapshot.script_subtitle
                 || p.pencil_writes != snapshot.pencil_writes
+                || p.single_key_shortcuts != snapshot.single_key_shortcuts
+                || p.backup_stroke_count != snapshot.backup_stroke_count
         }) {
-            self.sync_drawer(snapshot);
+            self.sync_drawer(snapshot, prev.map(|p| p.drawer_open));
         }
-        if prev.is_none_or(|p| p.status_announcement != snapshot.status_announcement) {
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang
+                || p.has_doc != snapshot.has_doc
+                || p.ink_active != snapshot.ink_active
+                || p.ink_toolbar != snapshot.ink_toolbar
+        }) {
+            self.sync_ink_toolbar(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang || p.storage_error != snapshot.storage_error
+        }) {
+            self.sync_storage_error(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang || p.password_modal != snapshot.password_modal
+        }) {
+            self.sync_password_modal(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang || p.clear_page_confirm != snapshot.clear_page_confirm
+        }) {
+            self.sync_clear_page_dialog(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang
+                || p.flight_open != snapshot.flight_open
+                || p.flight_flying != snapshot.flight_flying
+                || p.flight_modal != snapshot.flight_modal
+        }) {
+            self.sync_flight_modal(snapshot);
+        }
+
+        let covered = |s: &A11ySnapshot| s.active_modal().is_some() || s.garden.is_some();
+        if prev.is_none_or(|p| covered(p) != covered(snapshot)) {
+            self.set_inert_siblings(covered(snapshot));
+        }
+        // Follow only a reader who already works in this overlay. For everyone else the canvas
+        // keeps the keyboard, or typing would land in an invisible field.
+        match focus_transition {
+            ModalFocusTransition::FocusDialog(kind) if from_overlay => {
+                self.focus_el(dialog_initial_focus_target(kind));
+            }
+            ModalFocusTransition::RestoreFocus { closed } if from_overlay => {
+                let target = self.return_focus_id.take();
+                if !target.as_deref().is_some_and(|id| self.focus_el_if_focusable(id)) {
+                    let _ = self.focus_el_if_focusable(fallback_focus_target(
+                        closed,
+                        snapshot.ink_active,
+                    ));
+                }
+            }
+            _ => {}
+        }
+
+        if snapshot.status_announcement.seq != 0
+            && self
+                .last
+                .as_ref()
+                .is_none_or(|p| p.status_announcement.seq != snapshot.status_announcement.seq)
+        {
             self.sync_status(&snapshot.status_announcement);
         }
 
@@ -324,10 +695,32 @@ impl A11yBridge {
         if let Some(header) = self.el("yejian_a11y_header") {
             let _ = self.ensure_button(&header, "yejian_a11y_brand_toggle", A11yAction::ToggleBrandCollapsed);
             let _ = self.ensure_el(&header, "span", "yejian_a11y_doc_meta", Some("a11y-sr"));
+            if let Some(btn) = self.ensure_button(&header, "yejian_a11y_nav_btn", A11yAction::ToggleNavDrawer) {
+                let _ = btn.set_attribute("aria-controls", "yejian_a11y_nav");
+            }
+            let _ = self.ensure_button(&header, "yejian_a11y_search_btn", A11yAction::ToggleSearch);
+            let _ = self.ensure_button(&header, "yejian_a11y_bookmark_btn", A11yAction::ToggleBookmark);
             let _ = self.ensure_button(&header, "yejian_a11y_open_btn", A11yAction::OpenPdf);
+            let _ = self.ensure_button(&header, "yejian_a11y_close_doc", A11yAction::CloseDocument);
             let _ = self.ensure_button(&header, "yejian_a11y_flight_btn", A11yAction::ToggleFlight);
             if let Some(btn) = self.ensure_button(&header, "yejian_a11y_drawer_btn", A11yAction::ToggleDrawer) {
                 let _ = btn.set_attribute("aria-controls", "yejian_a11y_drawer");
+            }
+        }
+
+        if let Some(nav) = self.el("yejian_a11y_nav") {
+            let _ = self.ensure_el(&nav, "h2", "yejian_a11y_nav_h2", Some("a11y-sr"));
+            let _ = self.ensure_button(&nav, "yejian_a11y_nav_close", A11yAction::CloseNavDrawer);
+            if let Some(tabs) = self.ensure_el(&nav, "div", "yejian_a11y_nav_tabs", None) {
+                let _ = tabs.set_attribute("role", "tablist");
+                for (id, tab) in [
+                    ("yejian_a11y_nav_tab_outline", A11yNavTab::Outline),
+                    ("yejian_a11y_nav_tab_bookmarks", A11yNavTab::Bookmarks),
+                ] {
+                    if let Some(btn) = self.ensure_button(&tabs, id, A11yAction::SelectNavTab(tab)) {
+                        let _ = btn.set_attribute("role", "tab");
+                    }
+                }
             }
         }
 
@@ -345,8 +738,32 @@ impl A11yBridge {
                     let _ = tb.set_attribute("role", "toolbar");
                     let _ = self.ensure_button(&tb, "yejian_a11y_prev_page", A11yAction::PrevPage);
                     let _ = self.ensure_el(&tb, "span", "yejian_a11y_page_info", Some("a11y-sr"));
+                    if let Some(jump) = self.ensure_text_input(&tb, "yejian_a11y_page_jump", "number") {
+                        let _ = jump.set_attribute("min", "1");
+                        let _ = jump.set_attribute("step", "1");
+                        let _ = jump.set_attribute("inputmode", "numeric");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |ev: web_sys::Event| {
+                                if let Some(target) = ev.target()
+                                    && let Ok(input) = wasm_bindgen::JsCast::dyn_into::<
+                                        web_sys::HtmlInputElement,
+                                    >(target)
+                                    && let Ok(page) = input.value().trim().parse::<u32>()
+                                {
+                                    inbox.push(A11yAction::JumpToPage(page));
+                                }
+                            },
+                        );
+                        let _ = jump.add_event_listener_with_callback(
+                            "change",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                    }
                     let _ = self.ensure_button(&tb, "yejian_a11y_next_page", A11yAction::NextPage);
                     let _ = self.ensure_button(&tb, "yejian_a11y_ink_toggle", A11yAction::ToggleInk);
+                    let _ = self.ensure_button(&tb, "yejian_a11y_rotate_cw", A11yAction::RotateCw);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_out", A11yAction::ZoomOut);
                     let _ = self.ensure_range(&tb, "yejian_a11y_zoom_slider", 50, 400, 10);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_in", A11yAction::ZoomIn);
@@ -357,82 +774,121 @@ impl A11yBridge {
         }
 
         if let Some(drawer) = self.el("yejian_a11y_drawer") {
+            self.attach_drawer_escape(&drawer);
             let _ = self.ensure_el(&drawer, "h2", "yejian_a11y_drawer_h2", Some("a11y-sr"));
             let _ = self.ensure_button(&drawer, "yejian_a11y_drawer_close", A11yAction::CloseDrawer);
 
             if let Some(tabs) = self.ensure_el(&drawer, "div", "yejian_a11y_drawer_tabs", None) {
                 let _ = tabs.set_attribute("role", "tablist");
-                for (id, tab) in [
-                    ("yejian_a11y_tab_backdrop", A11yDrawerTab::Backdrop),
-                    ("yejian_a11y_tab_ink", A11yDrawerTab::Ink),
-                    ("yejian_a11y_tab_interface", A11yDrawerTab::Interface),
-                ] {
-                    if let Some(btn) = self.ensure_button(&tabs, id, A11yAction::SelectDrawerTab(tab)) {
+                let tab_items = [
+                    (
+                        "yejian_a11y_tab_backdrop",
+                        "yejian_a11y_panel_backdrop",
+                        A11yDrawerTab::Backdrop,
+                    ),
+                    (
+                        "yejian_a11y_tab_ink",
+                        "yejian_a11y_panel_ink",
+                        A11yDrawerTab::Ink,
+                    ),
+                    (
+                        "yejian_a11y_tab_interface",
+                        "yejian_a11y_panel_interface",
+                        A11yDrawerTab::Interface,
+                    ),
+                ];
+                let mut roving = Vec::with_capacity(tab_items.len());
+                for (id, panel_id, tab) in tab_items {
+                    let action = A11yAction::SelectDrawerTab(tab);
+                    if let Some(btn) = self.ensure_button(&tabs, id, action.clone()) {
                         let _ = btn.set_attribute("role", "tab");
+                        let _ = btn.set_attribute("aria-controls", panel_id);
                     }
+                    roving.push((id.to_string(), action));
+                }
+                self.attach_roving_keydown(&tabs, roving);
+            }
+
+            if let Some(bg_panel) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_backdrop", None) {
+                let _ = bg_panel.set_attribute("role", "tabpanel");
+                let _ = bg_panel.set_attribute("aria-labelledby", "yejian_a11y_tab_backdrop");
+                if let Some(bg_group) =
+                    self.ensure_el(&bg_panel, "div", "yejian_a11y_bg_group", None)
+                {
+                    let _ = bg_group.set_attribute("role", "radiogroup");
+                    let mut roving = Vec::with_capacity(yejian_core::BACKGROUNDS.len());
+                    for preset in yejian_core::BACKGROUNDS {
+                        let id = format!("yejian_a11y_bg_{}", preset.id);
+                        let action = A11yAction::SelectBackground(preset.id.to_string());
+                        if let Some(btn) = self.ensure_button(&bg_group, &id, action.clone()) {
+                            let _ = btn.set_attribute("role", "radio");
+                        }
+                        roving.push((id, action));
+                    }
+                    self.attach_roving_keydown(&bg_group, roving);
                 }
             }
 
-            if let Some(bg_group) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_backdrop", None) {
-                let _ = bg_group.set_attribute("role", "radiogroup");
-                for preset in yejian_core::BACKGROUNDS {
-                    let id = format!("yejian_a11y_bg_{}", preset.id);
-                    if let Some(btn) = self.ensure_button(
-                        &bg_group,
-                        &id,
-                        A11yAction::SelectBackground(preset.id.to_string()),
-                    ) {
-                        let _ = btn.set_attribute("role", "radio");
+            if let Some(ink_panel) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_ink", None) {
+                let _ = ink_panel.set_attribute("role", "tabpanel");
+                let _ = ink_panel.set_attribute("aria-labelledby", "yejian_a11y_tab_ink");
+                if let Some(ink_group) =
+                    self.ensure_el(&ink_panel, "div", "yejian_a11y_ink_group", None)
+                {
+                    let _ = ink_group.set_attribute("role", "radiogroup");
+                    let mut roving = Vec::with_capacity(yejian_core::PAPER_INKS.len());
+                    for preset in yejian_core::PAPER_INKS {
+                        let id = format!("yejian_a11y_ink_{}", preset.id);
+                        let action = A11yAction::SelectInk(preset.id.to_string());
+                        if let Some(btn) = self.ensure_button(&ink_group, &id, action.clone()) {
+                            let _ = btn.set_attribute("role", "radio");
+                        }
+                        roving.push((id, action));
                     }
-                }
-            }
-
-            if let Some(ink_group) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_ink", None) {
-                let _ = ink_group.set_attribute("role", "radiogroup");
-                for preset in yejian_core::PAPER_INKS {
-                    let id = format!("yejian_a11y_ink_{}", preset.id);
-                    if let Some(btn) = self.ensure_button(
-                        &ink_group,
-                        &id,
-                        A11yAction::SelectInk(preset.id.to_string()),
-                    ) {
-                        let _ = btn.set_attribute("role", "radio");
-                    }
+                    self.attach_roving_keydown(&ink_group, roving);
                 }
             }
 
             if let Some(iface) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_interface", None) {
+                let _ = iface.set_attribute("role", "tabpanel");
+                let _ = iface.set_attribute("aria-labelledby", "yejian_a11y_tab_interface");
                 if let Some(lang_group) = self.ensure_el(&iface, "div", "yejian_a11y_lang_group", None) {
                     let _ = lang_group.set_attribute("role", "radiogroup");
-                    for (id, lang, label) in [
+                    let lang_items = [
                         ("yejian_a11y_lang_zh", Lang::Zh, "简体中文"),
                         ("yejian_a11y_lang_en", Lang::En, "English"),
-                    ] {
-                        if let Some(btn) = self.ensure_button(&lang_group, id, A11yAction::SelectLang(lang)) {
+                    ];
+                    let mut roving = Vec::with_capacity(lang_items.len());
+                    for (id, lang, label) in lang_items {
+                        let action = A11yAction::SelectLang(lang);
+                        if let Some(btn) = self.ensure_button(&lang_group, id, action.clone()) {
                             let _ = btn.set_attribute("role", "radio");
                             btn.set_text_content(Some(label));
                         }
+                        roving.push((id.to_string(), action));
                     }
+                    self.attach_roving_keydown(&lang_group, roving);
                 }
                 if let Some(scale_group) =
                     self.ensure_el(&iface, "div", "yejian_a11y_ui_scale_group", None)
                 {
                     let _ = scale_group.set_attribute("role", "radiogroup");
-                    for (id, pct, label) in [
+                    let scale_items = [
                         ("yejian_a11y_ui_scale_100", 100, "100%"),
                         ("yejian_a11y_ui_scale_125", 125, "125%"),
                         ("yejian_a11y_ui_scale_150", 150, "150%"),
                         ("yejian_a11y_ui_scale_200", 200, "200%"),
-                    ] {
-                        if let Some(btn) = self.ensure_button(
-                            &scale_group,
-                            id,
-                            A11yAction::SetUiScalePercent(pct),
-                        ) {
+                    ];
+                    let mut roving = Vec::with_capacity(scale_items.len());
+                    for (id, pct, label) in scale_items {
+                        let action = A11yAction::SetUiScalePercent(pct);
+                        if let Some(btn) = self.ensure_button(&scale_group, id, action.clone()) {
                             let _ = btn.set_attribute("role", "radio");
                             btn.set_text_content(Some(label));
                         }
+                        roving.push((id.to_string(), action));
                     }
+                    self.attach_roving_keydown(&scale_group, roving);
                 }
                 let _ = self.ensure_switch(
                     &iface,
@@ -443,6 +899,204 @@ impl A11yBridge {
                     &iface,
                     "yejian_a11y_switch_pencil",
                     A11yAction::SetPencilWrites,
+                );
+                let _ = self.ensure_switch(
+                    &iface,
+                    "yejian_a11y_switch_single_key",
+                    A11yAction::SetSingleKeyShortcuts,
+                );
+                let _ = self.ensure_el(&iface, "p", "yejian_a11y_backup_info", Some("a11y-sr"));
+                let _ = self.ensure_button(&iface, "yejian_a11y_export_backup", A11yAction::ExportInkBackup);
+                let _ = self.ensure_button(&iface, "yejian_a11y_import_backup", A11yAction::ImportInkBackup);
+            }
+        }
+
+        if let Some(ink_tb) = self.el("yejian_a11y_ink_toolbar") {
+            if let Some(brush_group) =
+                self.ensure_el(&ink_tb, "div", "yejian_a11y_ink_brushes", None)
+            {
+                let _ = brush_group.set_attribute("role", "radiogroup");
+                for i in 0..crate::ink::BRUSHES.len() {
+                    let id = format!("yejian_a11y_ink_brush_{i}");
+                    if let Some(btn) =
+                        self.ensure_button(&brush_group, &id, A11yAction::SelectInkBrush(i))
+                    {
+                        let _ = btn.set_attribute("role", "radio");
+                    }
+                }
+            }
+            let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_eraser", A11yAction::ToggleInkEraser);
+            if let Some(size_group) =
+                self.ensure_el(&ink_tb, "div", "yejian_a11y_ink_sizes", None)
+            {
+                let _ = size_group.set_attribute("role", "radiogroup");
+                for i in 0..crate::ink::SIZES.len() {
+                    let id = format!("yejian_a11y_ink_size_{i}");
+                    if let Some(btn) =
+                        self.ensure_button(&size_group, &id, A11yAction::SelectInkSize(i))
+                    {
+                        let _ = btn.set_attribute("role", "radio");
+                    }
+                }
+            }
+            let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_undo", A11yAction::InkUndo);
+            let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_redo", A11yAction::InkRedo);
+            let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_clear", A11yAction::RequestClearPage);
+            let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_close", A11yAction::CloseInk);
+        }
+
+        if let Some(alerts) = self.el("yejian_a11y_alerts")
+            && let Some(storage) = self.ensure_alert(&alerts, "yejian_a11y_storage_alert")
+        {
+            set_hidden(&storage, true);
+            let _ = self.ensure_el(&storage, "p", "yejian_a11y_storage_msg", Some("a11y-sr"));
+            let _ = self.ensure_button(&storage, "yejian_a11y_storage_retry", A11yAction::RetryStorageSave);
+            let _ = self.ensure_button(&storage, "yejian_a11y_storage_export", A11yAction::ExportInkBackup);
+            let _ = self.ensure_button(&storage, "yejian_a11y_storage_dismiss", A11yAction::DismissStorageError);
+        }
+
+        if let Some(dialogs) = self.el("yejian_a11y_dialogs") {
+            // Password unlock modal
+            if let Some(dlg) = self.ensure_dialog(
+                &dialogs,
+                "yejian_a11y_password_dialog",
+                "yejian_a11y_password_title",
+                A11yAction::CancelPassword,
+            ) {
+                let _ = self.ensure_el(&dlg, "h2", "yejian_a11y_password_title", Some("a11y-sr"));
+                let _ = self.ensure_el(&dlg, "p", "yejian_a11y_password_file", Some("a11y-sr"));
+                if let Some(input) =
+                    self.ensure_text_input(&dlg, "yejian_a11y_password_input", "password")
+                {
+                    let _ = input.set_attribute("autocomplete", "off");
+                    let inbox = self.inbox.clone();
+                    let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+                        move |ev: web_sys::KeyboardEvent| {
+                            if ev.key() == "Enter"
+                                && let Some(target) = ev.target()
+                                && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
+                                    web_sys::HtmlInputElement,
+                                >(target)
+                            {
+                                ev.prevent_default();
+                                let val = inp.value();
+                                inp.set_value("");
+                                inbox.push(A11yAction::SubmitPassword(val));
+                            }
+                        },
+                    );
+                    let _ = input.add_event_listener_with_callback(
+                        "keydown",
+                        wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                    );
+                    cb.forget();
+                }
+                if let Some(err) = self.ensure_alert(&dlg, "yejian_a11y_password_error") {
+                    let _ = err.set_attribute("class", "a11y-sr");
+                    set_hidden(&err, true);
+                }
+                // Unlock button reads & immediately clears the password input before dispatching.
+                if self.el("yejian_a11y_password_submit").is_none()
+                    && let Ok(btn) = self.document.create_element("button")
+                {
+                    let _ = btn.set_attribute("id", "yejian_a11y_password_submit");
+                    let _ = btn.set_attribute("type", "button");
+                    let _ = btn.set_attribute("class", "a11y-sr");
+                    let doc = self.document.clone();
+                    let inbox = self.inbox.clone();
+                    let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                        move |_| {
+                            let val = doc
+                                .get_element_by_id("yejian_a11y_password_input")
+                                .and_then(|el| {
+                                    wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el)
+                                        .ok()
+                                })
+                                .map(|inp| {
+                                    let v = inp.value();
+                                    inp.set_value("");
+                                    v
+                                })
+                                .unwrap_or_default();
+                            inbox.push(A11yAction::SubmitPassword(val));
+                        },
+                    );
+                    let _ = btn.add_event_listener_with_callback(
+                        "click",
+                        wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                    );
+                    cb.forget();
+                    let _ = dlg.append_child(&btn);
+                }
+                // Cancel button clears the password input before dispatching CancelPassword.
+                if self.el("yejian_a11y_password_cancel").is_none()
+                    && let Ok(btn) = self.document.create_element("button")
+                {
+                    let _ = btn.set_attribute("id", "yejian_a11y_password_cancel");
+                    let _ = btn.set_attribute("type", "button");
+                    let _ = btn.set_attribute("class", "a11y-sr");
+                    let doc = self.document.clone();
+                    let inbox = self.inbox.clone();
+                    let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                        move |_| {
+                            clear_input_value(&doc, "yejian_a11y_password_input");
+                            inbox.push(A11yAction::CancelPassword);
+                        },
+                    );
+                    let _ = btn.add_event_listener_with_callback(
+                        "click",
+                        wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                    );
+                    cb.forget();
+                    let _ = dlg.append_child(&btn);
+                }
+            }
+
+            // Clear Page confirmation modal
+            if let Some(dlg) = self.ensure_dialog(
+                &dialogs,
+                "yejian_a11y_clear_page_dialog",
+                "yejian_a11y_clear_page_title",
+                A11yAction::CancelClearPage,
+            ) {
+                let _ = self.ensure_el(&dlg, "h2", "yejian_a11y_clear_page_title", Some("a11y-sr"));
+                let _ = self.ensure_el(&dlg, "p", "yejian_a11y_clear_page_desc", Some("a11y-sr"));
+                let _ = self.ensure_button(&dlg, "yejian_a11y_clear_page_cancel", A11yAction::CancelClearPage);
+                let _ = self.ensure_button(&dlg, "yejian_a11y_clear_page_confirm", A11yAction::ConfirmClearPage);
+            }
+
+            // Focus Flight modal
+            if let Some(dlg) = self.ensure_dialog(
+                &dialogs,
+                "yejian_a11y_flight_dialog",
+                "yejian_a11y_flight_title",
+                A11yAction::CloseFlight,
+            ) {
+                let _ = self.ensure_el(&dlg, "h2", "yejian_a11y_flight_title", Some("a11y-sr"));
+                let _ = self.ensure_el(&dlg, "p", "yejian_a11y_flight_summary", Some("a11y-sr"));
+                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_close", A11yAction::CloseFlight);
+                if let Some(tabs) = self.ensure_el(&dlg, "div", "yejian_a11y_flight_tabs", None) {
+                    let _ = tabs.set_attribute("role", "tablist");
+                    for (id, tab) in [
+                        ("yejian_a11y_flight_tab_flight", A11yFlightTab::Flight),
+                        ("yejian_a11y_flight_tab_passport", A11yFlightTab::Passport),
+                        ("yejian_a11y_flight_tab_log", A11yFlightTab::Log),
+                        ("yejian_a11y_flight_tab_sound", A11yFlightTab::Sound),
+                    ] {
+                        if let Some(btn) =
+                            self.ensure_button(&tabs, id, A11yAction::SelectFlightTab(tab))
+                        {
+                            let _ = btn.set_attribute("role", "tab");
+                        }
+                    }
+                }
+                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_takeoff", A11yAction::FlightTakeoff);
+                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_pause", A11yAction::FlightTogglePause);
+                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_end", A11yAction::FlightEnd);
+                let _ = self.ensure_button(
+                    &dlg,
+                    "yejian_a11y_flight_export_md",
+                    A11yAction::FlightExportMarkdown,
                 );
             }
         }
@@ -456,11 +1110,17 @@ impl A11yBridge {
         if let Some(h) = self.el("yejian_a11y_header") {
             let _ = h.set_attribute("aria-label", pick(lang, "页间 PDF 工具栏", "Yejian PDF toolbar"));
         }
+        if let Some(n) = self.el("yejian_a11y_nav") {
+            let _ = n.set_attribute("aria-label", pick(lang, "阅读导航", "Navigator"));
+        }
         if let Some(m) = self.el("yejian_a11y_main") {
             let _ = m.set_attribute("aria-label", pick(lang, "阅读区域", "Reading area"));
         }
         if let Some(d) = self.el("yejian_a11y_drawer") {
             let _ = d.set_attribute("aria-label", pick(lang, "阅读外观", "Reading appearance"));
+        }
+        if let Some(tb) = self.el("yejian_a11y_ink_toolbar") {
+            let _ = tb.set_attribute("aria-label", pick(lang, "手写工具栏", "Handwriting toolbar"));
         }
     }
 
@@ -488,8 +1148,32 @@ impl A11yBridge {
                 set_hidden(&meta, true);
             }
         }
+        if let Some(btn) = self.el("yejian_a11y_nav_btn") {
+            btn.set_text_content(Some(pick(l, "目录与书签导航", "Outline and bookmarks navigator")));
+            let _ = btn.set_attribute("aria-expanded", bool_str(s.nav_drawer_open));
+            set_hidden(&btn, !s.has_doc);
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_btn") {
+            btn.set_text_content(Some(pick(l, "全文搜索", "Search full text")));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.search_open));
+            set_hidden(&btn, !s.has_doc);
+        }
+        if let Some(btn) = self.el("yejian_a11y_bookmark_btn") {
+            let label = if s.current_page_bookmarked {
+                pick(l, "取消当前页书签", "Remove bookmark on this page")
+            } else {
+                pick(l, "收藏当前页书签", "Bookmark this page")
+            };
+            btn.set_text_content(Some(label));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.current_page_bookmarked));
+            set_hidden(&btn, !s.has_doc);
+        }
         if let Some(btn) = self.el("yejian_a11y_open_btn") {
-            btn.set_text_content(Some(pick(l, "打开 PDF", "Open PDF")));
+            btn.set_text_content(Some(pick(l, "打开文件", "Open file")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_close_doc") {
+            btn.set_text_content(Some(pick(l, "关闭文档", "Close document")));
+            set_hidden(&btn, !s.has_doc);
         }
         if let Some(btn) = self.el("yejian_a11y_flight_btn") {
             let label = if s.flight_flying {
@@ -510,6 +1194,31 @@ impl A11yBridge {
         }
     }
 
+    fn sync_nav_drawer(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        if let Some(nav) = self.el("yejian_a11y_nav") {
+            set_hidden(&nav, !s.has_doc || !s.nav_drawer_open);
+        }
+        if let Some(h2) = self.el("yejian_a11y_nav_h2") {
+            h2.set_text_content(Some(pick(l, "阅读导航", "Navigator")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_nav_close") {
+            btn.set_text_content(Some(pick(l, "关闭导航", "Close navigator")));
+        }
+        if let Some(tabs) = self.el("yejian_a11y_nav_tabs") {
+            let _ = tabs.set_attribute("aria-label", pick(l, "导航分类", "Navigator sections"));
+        }
+        for (id, tab, zh, en) in [
+            ("yejian_a11y_nav_tab_outline", A11yNavTab::Outline, "目录", "Outline"),
+            ("yejian_a11y_nav_tab_bookmarks", A11yNavTab::Bookmarks, "书签", "Bookmarks"),
+        ] {
+            if let Some(btn) = self.el(id) {
+                btn.set_text_content(Some(pick(l, zh, en)));
+                let _ = btn.set_attribute("aria-selected", bool_str(s.nav_tab == tab));
+            }
+        }
+    }
+
     fn sync_main_controls(&self, s: &A11ySnapshot) {
         let l = s.lang;
         if let Some(welcome) = self.el("yejian_a11y_welcome") {
@@ -525,12 +1234,12 @@ impl A11yBridge {
         if let Some(note) = self.el("yejian_a11y_welcome_note") {
             note.set_text_content(Some(pick(
                 l,
-                "文件只在本机打开，不会上传。iPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
-                "Files stay on this device. On iPad, use Share → Add to Home Screen for offline reading.",
+                "支持 PDF、EPUB、Word、Markdown、图片与漫画。文件只在本机打开，不会上传。iPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
+                "Opens PDF, EPUB, Word, Markdown, pictures and comics. Files stay on this device. On iPad, use Share → Add to Home Screen for offline reading.",
             )));
         }
         if let Some(btn) = self.el("yejian_a11y_welcome_open") {
-            btn.set_text_content(Some(pick(l, "打开 PDF", "Open PDF")));
+            btn.set_text_content(Some(pick(l, "打开文件", "Open file")));
         }
         if let Some(btn) = self.el("yejian_a11y_welcome_sample") {
             btn.set_text_content(Some(pick(l, "阅读示例", "Sample")));
@@ -559,6 +1268,22 @@ impl A11yBridge {
             };
             info.set_text_content(Some(&text));
         }
+        if let Some(el) = self.el("yejian_a11y_page_jump") {
+            let _ = el.set_attribute("aria-label", pick(l, "跳转到页码", "Jump to page"));
+            let _ = el.set_attribute("max", &s.page_count.max(1).to_string());
+            let is_focused = self
+                .document
+                .active_element()
+                .is_some_and(|active| active.id() == "yejian_a11y_page_jump");
+            if !is_focused
+                && let Ok(input) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el)
+            {
+                let v = s.current_page.to_string();
+                if input.value() != v {
+                    input.set_value(&v);
+                }
+            }
+        }
         if let Some(btn) = self.el("yejian_a11y_next_page") {
             btn.set_text_content(Some(pick(l, "下一页", "Next page")));
             set_disabled(&btn, s.current_page >= s.page_count);
@@ -570,6 +1295,14 @@ impl A11yBridge {
                 "Handwriting: write with a finger, mouse or Apple Pencil",
             )));
             let _ = btn.set_attribute("aria-pressed", bool_str(s.ink_active));
+        }
+        if let Some(btn) = self.el("yejian_a11y_rotate_cw") {
+            let label = match l {
+                Lang::Zh => format!("顺时针旋转 90°（当前 {}°）", s.rotation_degrees),
+                Lang::En => format!("Rotate 90° clockwise (now {}°)", s.rotation_degrees),
+            };
+            btn.set_text_content(Some(&label));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.rotation_degrees != 0));
         }
         if let Some(btn) = self.el("yejian_a11y_zoom_out") {
             btn.set_text_content(Some(pick(l, "缩小", "Zoom out")));
@@ -648,10 +1381,47 @@ impl A11yBridge {
                     p.set_text_content(Some(&body));
                 }
             }
+
+            let err_id = format!("{id}_err");
+            let retry_id = format!("yejian_a11y_retry_page_{}", section.page);
+            if let Some(failed) = s.failed_pages.iter().find(|f| f.page == section.page) {
+                let err_msg = match s.lang {
+                    Lang::Zh => format!("第 {} 页渲染失败：{}", section.page, failed.error),
+                    Lang::En => format!("Page {} failed to render: {}", section.page, failed.error),
+                };
+                if let Some(err_el) = self.ensure_alert(&sec_el, &err_id) {
+                    set_hidden(&err_el, false);
+                    if err_el.text_content().as_deref() != Some(err_msg.as_str()) {
+                        err_el.set_text_content(Some(&err_msg));
+                    }
+                }
+                if let Some(btn) = self.ensure_button(
+                    &sec_el,
+                    &retry_id,
+                    A11yAction::RetryPageRender(section.page),
+                ) {
+                    set_hidden(&btn, false);
+                    let retry_label = match s.lang {
+                        Lang::Zh => format!("重试渲染第 {} 页", section.page),
+                        Lang::En => format!("Retry page {}", section.page),
+                    };
+                    if btn.text_content().as_deref() != Some(retry_label.as_str()) {
+                        btn.set_text_content(Some(&retry_label));
+                    }
+                }
+            } else {
+                if let Some(err_el) = self.el(&err_id) {
+                    err_el.set_text_content(Some(""));
+                    set_hidden(&err_el, true);
+                }
+                if let Some(btn) = self.el(&retry_id) {
+                    set_hidden(&btn, true);
+                }
+            }
         }
     }
 
-    fn sync_drawer(&self, s: &A11ySnapshot) {
+    fn sync_drawer(&self, s: &A11ySnapshot, prev_drawer_open: Option<bool>) {
         let l = s.lang;
         if let Some(drawer) = self.el("yejian_a11y_drawer") {
             set_hidden(&drawer, !s.drawer_open);
@@ -665,37 +1435,57 @@ impl A11yBridge {
         if let Some(tabs) = self.el("yejian_a11y_drawer_tabs") {
             let _ = tabs.set_attribute("aria-label", pick(l, "外观分类", "Appearance sections"));
         }
-        for (id, tab, zh, en) in [
+        let tab_specs = [
             ("yejian_a11y_tab_backdrop", A11yDrawerTab::Backdrop, "背景", "Backdrop"),
             ("yejian_a11y_tab_ink", A11yDrawerTab::Ink, "纸墨", "Ink"),
             ("yejian_a11y_tab_interface", A11yDrawerTab::Interface, "界面", "Interface"),
-        ] {
+        ];
+        let active_tab_idx = tab_specs
+            .iter()
+            .position(|(_, tab, _, _)| *tab == s.drawer_tab)
+            .unwrap_or(0);
+        for (idx, (id, tab, zh, en)) in tab_specs.iter().enumerate() {
             if let Some(btn) = self.el(id) {
                 btn.set_text_content(Some(pick(l, zh, en)));
-                let _ = btn.set_attribute("aria-selected", bool_str(s.drawer_tab == tab));
+                let _ = btn.set_attribute("aria-selected", bool_str(s.drawer_tab == *tab));
+                let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_tab_idx));
             }
         }
 
-        if let Some(bg) = self.el("yejian_a11y_panel_backdrop") {
-            set_hidden(&bg, s.drawer_tab != A11yDrawerTab::Backdrop);
-            let _ = bg.set_attribute("aria-label", pick(l, "背景主题", "Backdrop theme"));
-            for preset in yejian_core::BACKGROUNDS {
+        if let Some(bg_panel) = self.el("yejian_a11y_panel_backdrop") {
+            set_hidden(&bg_panel, s.drawer_tab != A11yDrawerTab::Backdrop);
+        }
+        if let Some(bg_group) = self.el("yejian_a11y_bg_group") {
+            let _ = bg_group.set_attribute("aria-label", pick(l, "背景主题", "Backdrop theme"));
+            let active_bg_idx = yejian_core::BACKGROUNDS
+                .iter()
+                .position(|p| p.id == s.background_id)
+                .unwrap_or(0);
+            for (idx, preset) in yejian_core::BACKGROUNDS.iter().enumerate() {
                 let id = format!("yejian_a11y_bg_{}", preset.id);
                 if let Some(btn) = self.el(&id) {
                     btn.set_text_content(Some(pick(l, preset.name_zh, preset.name_en)));
                     let _ = btn.set_attribute("aria-checked", bool_str(s.background_id == preset.id));
+                    let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_bg_idx));
                 }
             }
         }
 
-        if let Some(ink) = self.el("yejian_a11y_panel_ink") {
-            set_hidden(&ink, s.drawer_tab != A11yDrawerTab::Ink);
-            let _ = ink.set_attribute("aria-label", pick(l, "纸墨主题", "Paper and ink theme"));
-            for preset in yejian_core::PAPER_INKS {
+        if let Some(ink_panel) = self.el("yejian_a11y_panel_ink") {
+            set_hidden(&ink_panel, s.drawer_tab != A11yDrawerTab::Ink);
+        }
+        if let Some(ink_group) = self.el("yejian_a11y_ink_group") {
+            let _ = ink_group.set_attribute("aria-label", pick(l, "纸墨主题", "Paper and ink theme"));
+            let active_ink_idx = yejian_core::PAPER_INKS
+                .iter()
+                .position(|p| p.id == s.ink_id)
+                .unwrap_or(0);
+            for (idx, preset) in yejian_core::PAPER_INKS.iter().enumerate() {
                 let id = format!("yejian_a11y_ink_{}", preset.id);
                 if let Some(btn) = self.el(&id) {
                     btn.set_text_content(Some(pick(l, preset.name_zh, preset.name_en)));
                     let _ = btn.set_attribute("aria-checked", bool_str(s.ink_id == preset.id));
+                    let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_ink_idx));
                 }
             }
         }
@@ -705,27 +1495,41 @@ impl A11yBridge {
             if let Some(lg) = self.el("yejian_a11y_lang_group") {
                 let _ = lg.set_attribute("aria-label", pick(l, "界面语言", "Language"));
             }
-            if let Some(btn) = self.el("yejian_a11y_lang_zh") {
-                let _ = btn.set_attribute("aria-checked", bool_str(s.lang == Lang::Zh));
-            }
-            if let Some(btn) = self.el("yejian_a11y_lang_en") {
-                let _ = btn.set_attribute("aria-checked", bool_str(s.lang == Lang::En));
+            let active_lang_idx = usize::from(s.lang != Lang::Zh);
+            for (idx, (id, lang)) in [
+                ("yejian_a11y_lang_zh", Lang::Zh),
+                ("yejian_a11y_lang_en", Lang::En),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(btn) = self.el(id) {
+                    let _ = btn.set_attribute("aria-checked", bool_str(s.lang == lang));
+                    let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_lang_idx));
+                }
             }
             if let Some(sg) = self.el("yejian_a11y_ui_scale_group") {
                 let _ = sg.set_attribute("aria-label", pick(l, "界面缩放", "Interface scale"));
             }
-            let active_scale = [100u32, 125, 150, 200]
-                .into_iter()
-                .min_by_key(|pct| pct.abs_diff(s.ui_scale_percent))
-                .unwrap_or(100);
-            for (id, pct) in [
+            let scale_specs = [
                 ("yejian_a11y_ui_scale_100", 100u32),
                 ("yejian_a11y_ui_scale_125", 125),
                 ("yejian_a11y_ui_scale_150", 150),
                 ("yejian_a11y_ui_scale_200", 200),
-            ] {
+            ];
+            let active_scale = scale_specs
+                .iter()
+                .map(|(_, pct)| *pct)
+                .min_by_key(|pct| pct.abs_diff(s.ui_scale_percent))
+                .unwrap_or(100);
+            let active_scale_idx = scale_specs
+                .iter()
+                .position(|(_, pct)| *pct == active_scale)
+                .unwrap_or(0);
+            for (idx, (id, pct)) in scale_specs.into_iter().enumerate() {
                 if let Some(btn) = self.el(id) {
                     let _ = btn.set_attribute("aria-checked", bool_str(active_scale == pct));
+                    let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_scale_idx));
                 }
             }
             self.sync_switch(
@@ -738,6 +1542,35 @@ impl A11yBridge {
                 pick(l, "Apple Pencil 直接书写", "Apple Pencil writes right away"),
                 s.pencil_writes,
             );
+            self.sync_switch(
+                "yejian_a11y_switch_single_key",
+                pick(l, "单键快捷键 (P / G)", "Single-key shortcuts (P / G)"),
+                s.single_key_shortcuts,
+            );
+            if let Some(info) = self.el("yejian_a11y_backup_info") {
+                let text = match l {
+                    Lang::Zh => format!("手写数据备份：当前共 {} 条笔迹", s.backup_stroke_count),
+                    Lang::En => format!("Handwriting backup: {} strokes saved", s.backup_stroke_count),
+                };
+                info.set_text_content(Some(&text));
+            }
+            if let Some(btn) = self.el("yejian_a11y_export_backup") {
+                btn.set_text_content(Some(pick(l, "导出 JSON 备份", "Export JSON")));
+            }
+            if let Some(btn) = self.el("yejian_a11y_import_backup") {
+                btn.set_text_content(Some(pick(l, "导入 JSON 备份", "Import JSON")));
+            }
+        }
+
+        match (prev_drawer_open, s.drawer_open) {
+            _ if !self.focus_in_overlay() => {}
+            (Some(false), true) => {
+                if !self.focus_el_if_focusable(drawer_tab_element_id(s.drawer_tab)) {
+                    self.focus_el("yejian_a11y_drawer_close");
+                }
+            }
+            (Some(true), false) => self.focus_el("yejian_a11y_drawer_btn"),
+            _ => {}
         }
     }
 
@@ -750,21 +1583,6 @@ impl A11yBridge {
         };
         let lang = snapshot.lang;
         let open = snapshot.garden.is_some();
-        for id in [
-            "yejian_a11y_header",
-            "yejian_a11y_main",
-            "yejian_a11y_drawer",
-        ] {
-            if let Some(el) = self.el(id) {
-                if open {
-                    let _ = el.set_attribute("inert", "");
-                    let _ = el.set_attribute("aria-hidden", "true");
-                } else {
-                    let _ = el.remove_attribute("inert");
-                    let _ = el.remove_attribute("aria-hidden");
-                }
-            }
-        }
         if let Some(toggle) = self.ensure_button(
             &root,
             "yejian_pet_toggle",
@@ -807,10 +1625,10 @@ impl A11yBridge {
             );
         }
         let adopted = garden.pet.is_some();
-        let sleeping = garden.pet.as_ref().is_some_and(|p| p.2);
+        let sleeping = garden.pet.as_ref().is_some_and(|p| p.asleep);
         if let Some(status) = self.ensure_el(&panel, "p", "yejian_pet_stats", Some("a11y-sr")) {
             let _ = status.set_attribute("aria-live", "polite");
-            status.set_text_content(garden.pet.as_ref().map(|p| p.0.as_str()));
+            status.set_text_content(garden.pet.as_ref().map(|p| p.stats.as_str()));
         }
         for (id, zh, en, action) in [
             ("pat", "摸摸", "Pat", Action::Pat),
@@ -832,6 +1650,24 @@ impl A11yBridge {
                 "Buckyball candy",
                 Action::Feed(Snack::Candy),
             ),
+            (
+                "cake",
+                "草莓蛋糕，3 露珠",
+                "Strawberry cake, 3 dew",
+                Action::Feed(Snack::Cake),
+            ),
+            (
+                "cocoa",
+                "热可可，4 露珠",
+                "Hot cocoa, 4 dew",
+                Action::Feed(Snack::Cocoa),
+            ),
+            (
+                "star",
+                "星星糖，6 露珠",
+                "Star candy, 6 dew",
+                Action::Feed(Snack::Star),
+            ),
             ("play", "玩耍", "Play", Action::Play),
             ("sleep", "睡觉", "Sleep", Action::Sleep),
             ("wake", "叫醒", "Wake", Action::Wake),
@@ -848,17 +1684,46 @@ impl A11yBridge {
                 adopted && visible,
             );
         }
-        for (id, zh, en, acc) in [
-            ("none", "不戴", "None", Outfit::None),
-            ("goggles", "护目镜", "Goggles", Outfit::Goggles),
-            ("cap", "学位帽", "Graduation cap", Outfit::Cap),
-            ("halo", "星光环", "Star halo", Outfit::Halo),
-        ] {
-            if let Some(btn) = button(id, pick(lang, zh, en), PetControl::Wear(acc), adopted)
-                && let Some((_, level, _, current)) = &garden.pet
-            {
-                set_disabled(&btn, *level < acc.unlock_at());
-                let _ = btn.set_attribute("aria-pressed", bool_str(*current == acc));
+        // Shop, wardrobe and wishes share one section that hides without a pet.
+        if let Some(items) = self.ensure_el(&panel, "div", "yejian_pet_items", None) {
+            set_hidden(&items, !adopted);
+        }
+        if let Some(pet) = &garden.pet
+            && let Some(items) = self.el("yejian_pet_items")
+        {
+            let button = |id: &str, label: &str, command: PetControl| {
+                let btn =
+                    self.ensure_button(&items, &format!("yejian_pet_{id}"), A11yAction::Pet(command))?;
+                btn.set_text_content(Some(label));
+                Some(btn)
+            };
+            for (i, (label, ready)) in pet.wishes.iter().enumerate() {
+                if let Some(btn) = button(
+                    &format!("wish_{i}"),
+                    label,
+                    PetControl::Collect(i),
+                ) {
+                    set_disabled(&btn, !ready);
+                }
+            }
+            for (i, (outfit, label, open)) in pet.outfits.iter().enumerate() {
+                if let Some(btn) = button(
+                    &format!("wear_{i}"),
+                    label,
+                    PetControl::Wear(*outfit),
+                ) {
+                    set_disabled(&btn, !open);
+                    let _ = btn.set_attribute("aria-pressed", bool_str(pet.outfit == *outfit));
+                }
+            }
+            for (i, (decor, label, shown)) in pet.decor.iter().enumerate() {
+                if let Some(btn) = button(
+                    &format!("decor_{i}"),
+                    label,
+                    PetControl::Decorate(*decor),
+                ) {
+                    let _ = btn.set_attribute("aria-pressed", bool_str(*shown));
+                }
             }
         }
         if let Some(el) = self.ensure_switch(&panel, "yejian_pet_buddy", |v| {
@@ -881,6 +1746,283 @@ impl A11yBridge {
         );
     }
 
+    fn sync_ink_toolbar(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let visible = s.has_doc && s.ink_active;
+        if let Some(tb) = self.el("yejian_a11y_ink_toolbar") {
+            set_hidden(&tb, !visible);
+            let _ = tb.set_attribute("aria-label", pick(l, "手写工具栏", "Handwriting toolbar"));
+        }
+        if !visible {
+            return;
+        }
+        let ink = &s.ink_toolbar;
+        if let Some(group) = self.el("yejian_a11y_ink_brushes") {
+            let _ = group.set_attribute("aria-label", pick(l, "画笔颜色", "Brush color"));
+        }
+        for (i, brush) in crate::ink::BRUSHES.iter().enumerate() {
+            let id = format!("yejian_a11y_ink_brush_{i}");
+            if let Some(btn) = self.el(&id) {
+                btn.set_text_content(Some(pick(l, brush.name_zh, brush.name_en)));
+                let checked = !ink.erasing && ink.brush == i;
+                let _ = btn.set_attribute("aria-checked", bool_str(checked));
+            }
+        }
+        if let Some(btn) = self.el("yejian_a11y_ink_eraser") {
+            btn.set_text_content(Some(pick(l, "橡皮擦", "Eraser")));
+            let _ = btn.set_attribute("aria-pressed", bool_str(ink.erasing));
+        }
+        if let Some(group) = self.el("yejian_a11y_ink_sizes") {
+            let _ = group.set_attribute("aria-label", pick(l, "笔迹粗细", "Stroke size"));
+        }
+        let size_labels = [
+            (0usize, "细", "S"),
+            (1usize, "中", "M"),
+            (2usize, "粗", "L"),
+        ];
+        for (i, zh, en) in size_labels {
+            let id = format!("yejian_a11y_ink_size_{i}");
+            if let Some(btn) = self.el(&id) {
+                btn.set_text_content(Some(pick(l, zh, en)));
+                let _ = btn.set_attribute("aria-checked", bool_str(ink.size.min(2) == i));
+            }
+        }
+        if let Some(btn) = self.el("yejian_a11y_ink_undo") {
+            btn.set_text_content(Some(pick(l, "撤销本页操作", "Undo on this page")));
+            set_disabled(&btn, !ink.can_undo);
+        }
+        if let Some(btn) = self.el("yejian_a11y_ink_redo") {
+            btn.set_text_content(Some(pick(l, "重做本页操作", "Redo on this page")));
+            set_disabled(&btn, !ink.can_redo);
+        }
+        if let Some(btn) = self.el("yejian_a11y_ink_clear") {
+            btn.set_text_content(Some(pick(l, "清除本页手写", "Clear handwriting on this page")));
+            set_disabled(&btn, ink.page_stroke_count == 0);
+        }
+        if let Some(btn) = self.el("yejian_a11y_ink_close") {
+            btn.set_text_content(Some(pick(l, "结束手写", "Done writing")));
+        }
+    }
+
+    fn sync_storage_error(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let Some(alert) = self.el("yejian_a11y_storage_alert") else {
+            return;
+        };
+        let Some(err) = &s.storage_error else {
+            if let Some(msg) = self.el("yejian_a11y_storage_msg") {
+                msg.set_text_content(Some(""));
+            }
+            set_hidden(&alert, true);
+            return;
+        };
+        set_hidden(&alert, false);
+        let summary = if err.idb_unavailable {
+            pick(
+                l,
+                "浏览器存储不可用，手写仅暂存于内存",
+                "Browser storage unavailable — export a backup",
+            )
+        } else {
+            pick(l, "无法保存最新更改", "Could not save latest changes")
+        };
+        let full_msg = if err.detail.is_empty() {
+            summary.to_string()
+        } else {
+            format!("{summary}: {}", err.detail)
+        };
+        if let Some(msg) = self.el("yejian_a11y_storage_msg")
+            && msg.text_content().as_deref() != Some(full_msg.as_str())
+        {
+            msg.set_text_content(Some(&full_msg));
+        }
+        if let Some(btn) = self.el("yejian_a11y_storage_retry") {
+            btn.set_text_content(Some(pick(l, "重试", "Retry")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_storage_export") {
+            btn.set_text_content(Some(pick(l, "导出备份", "Export backup")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_storage_dismiss") {
+            btn.set_text_content(Some(pick(l, "关闭提示", "Dismiss")));
+        }
+    }
+
+    fn sync_password_modal(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let Some(dlg) = self.el("yejian_a11y_password_dialog") else {
+            return;
+        };
+        let Some(modal) = &s.password_modal else {
+            clear_input_value(&self.document, "yejian_a11y_password_input");
+            if let Some(err) = self.el("yejian_a11y_password_error") {
+                err.set_text_content(Some(""));
+                set_hidden(&err, true);
+            }
+            set_dialog_open(&dlg, false);
+            return;
+        };
+        if let Some(title) = self.el("yejian_a11y_password_title") {
+            title.set_text_content(Some(pick(l, "受密码保护的 PDF", "Password-protected PDF")));
+        }
+        if let Some(file) = self.el("yejian_a11y_password_file") {
+            file.set_text_content(Some(&modal.file_name));
+        }
+        if let Some(input) = self.el("yejian_a11y_password_input") {
+            let _ = input.set_attribute("aria-label", pick(l, "输入打开密码", "Enter the PDF password"));
+        }
+        if let Some(err_el) = self.el("yejian_a11y_password_error") {
+            if let Some(err) = &modal.error_message {
+                set_hidden(&err_el, false);
+                if err_el.text_content().as_deref() != Some(err.as_str()) {
+                    err_el.set_text_content(Some(err));
+                }
+            } else {
+                err_el.set_text_content(Some(""));
+                set_hidden(&err_el, true);
+            }
+        }
+        if let Some(btn) = self.el("yejian_a11y_password_submit") {
+            btn.set_text_content(Some(pick(l, "解锁打开", "Unlock")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_password_cancel") {
+            btn.set_text_content(Some(pick(l, "取消", "Cancel")));
+        }
+        set_dialog_open(&dlg, true);
+    }
+
+    fn sync_clear_page_dialog(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let Some(dlg) = self.el("yejian_a11y_clear_page_dialog") else {
+            return;
+        };
+        let Some(confirm) = &s.clear_page_confirm else {
+            set_dialog_open(&dlg, false);
+            return;
+        };
+        if let Some(title) = self.el("yejian_a11y_clear_page_title") {
+            let text = match l {
+                Lang::Zh => format!("清除第 {} 页的手写笔记？", confirm.page),
+                Lang::En => format!("Clear handwriting on page {}?", confirm.page),
+            };
+            title.set_text_content(Some(&text));
+        }
+        if let Some(desc) = self.el("yejian_a11y_clear_page_desc") {
+            let text = match (l, confirm.stroke_count) {
+                (Lang::Zh, 1) => "将移除本页的 1 条手写笔迹。你仍可通过撤销恢复它。".to_string(),
+                (Lang::Zh, n) => format!("将移除本页的 {n} 条手写笔迹。你仍可通过撤销恢复它们。"),
+                (Lang::En, 1) => {
+                    "1 handwritten stroke will be removed. You can restore it with Undo.".to_string()
+                }
+                (Lang::En, n) => format!(
+                    "{n} handwritten strokes will be removed. You can restore them with Undo."
+                ),
+            };
+            desc.set_text_content(Some(&text));
+        }
+        if let Some(btn) = self.el("yejian_a11y_clear_page_confirm") {
+            btn.set_text_content(Some(pick(l, "清除本页", "Clear page")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_clear_page_cancel") {
+            btn.set_text_content(Some(pick(l, "取消", "Cancel")));
+        }
+        set_dialog_open(&dlg, true);
+    }
+
+    fn sync_flight_modal(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let Some(dlg) = self.el("yejian_a11y_flight_dialog") else {
+            return;
+        };
+        if !s.flight_open {
+            set_dialog_open(&dlg, false);
+            return;
+        }
+        let fm = &s.flight_modal;
+        if let Some(title) = self.el("yejian_a11y_flight_title") {
+            title.set_text_content(Some(pick(l, "专注飞行", "Focus Flight")));
+        }
+        if let Some(summary) = self.el("yejian_a11y_flight_summary") {
+            let text = if s.flight_flying {
+                let mins = fm.remaining_secs / 60;
+                let secs = fm.remaining_secs % 60;
+                match (l, fm.paused) {
+                    (Lang::Zh, true) => format!(
+                        "航线 {} → {}，已暂停，剩余 {:02}:{:02}",
+                        fm.from_iata, fm.to_iata, mins, secs
+                    ),
+                    (Lang::Zh, false) => format!(
+                        "航线 {} → {}，飞行中，剩余 {:02}:{:02}",
+                        fm.from_iata, fm.to_iata, mins, secs
+                    ),
+                    (Lang::En, true) => format!(
+                        "Route {} to {}, paused, {:02}:{:02} remaining",
+                        fm.from_iata, fm.to_iata, mins, secs
+                    ),
+                    (Lang::En, false) => format!(
+                        "Route {} to {}, airborne, {:02}:{:02} remaining",
+                        fm.from_iata, fm.to_iata, mins, secs
+                    ),
+                }
+            } else if fm.has_landed {
+                match l {
+                    Lang::Zh => format!("已完成航程 {} → {}", fm.from_iata, fm.to_iata),
+                    Lang::En => format!("Landed {} to {}", fm.from_iata, fm.to_iata),
+                }
+            } else {
+                match l {
+                    Lang::Zh => format!(
+                        "航线 {} → {}，计划专注 {} 分钟，已记录 {} 次航程",
+                        fm.from_iata, fm.to_iata, fm.duration_mins, fm.record_count
+                    ),
+                    Lang::En => format!(
+                        "Route {} to {}, {} min focus, {} flights logged",
+                        fm.from_iata, fm.to_iata, fm.duration_mins, fm.record_count
+                    ),
+                }
+            };
+            summary.set_text_content(Some(&text));
+        }
+        if let Some(btn) = self.el("yejian_a11y_flight_close") {
+            btn.set_text_content(Some(pick(l, "关闭专注飞行", "Close Focus Flight")));
+        }
+        if let Some(tabs) = self.el("yejian_a11y_flight_tabs") {
+            let _ = tabs.set_attribute("aria-label", pick(l, "专注飞行标签页", "Focus Flight sections"));
+        }
+        for (id, tab, zh, en) in [
+            ("yejian_a11y_flight_tab_flight", A11yFlightTab::Flight, "航班", "Flight"),
+            ("yejian_a11y_flight_tab_passport", A11yFlightTab::Passport, "护照", "Passport"),
+            ("yejian_a11y_flight_tab_log", A11yFlightTab::Log, "日志", "Log"),
+            ("yejian_a11y_flight_tab_sound", A11yFlightTab::Sound, "声景", "Sound"),
+        ] {
+            if let Some(btn) = self.el(id) {
+                btn.set_text_content(Some(pick(l, zh, en)));
+                let _ = btn.set_attribute("aria-selected", bool_str(fm.tab == tab));
+            }
+        }
+        if let Some(btn) = self.el("yejian_a11y_flight_takeoff") {
+            btn.set_text_content(Some(pick(l, "起飞", "Take off")));
+            set_hidden(&btn, s.flight_flying);
+        }
+        if let Some(btn) = self.el("yejian_a11y_flight_pause") {
+            let label = if fm.paused {
+                pick(l, "继续飞行", "Resume flight")
+            } else {
+                pick(l, "暂停飞行", "Pause flight")
+            };
+            btn.set_text_content(Some(label));
+            set_hidden(&btn, !s.flight_flying);
+        }
+        if let Some(btn) = self.el("yejian_a11y_flight_end") {
+            btn.set_text_content(Some(pick(l, "结束航程", "End flight")));
+            set_hidden(&btn, !s.flight_flying);
+        }
+        if let Some(btn) = self.el("yejian_a11y_flight_export_md") {
+            btn.set_text_content(Some(pick(l, "导出 Markdown 日志", "Export Markdown log")));
+            set_disabled(&btn, fm.record_count == 0);
+        }
+        set_dialog_open(&dlg, true);
+    }
+
     fn sync_switch(&self, id: &str, label: &str, checked: bool) {
         let Some(el) = self.el(id) else { return };
         let _ = el.set_attribute("aria-label", label);
@@ -892,12 +2034,140 @@ impl A11yBridge {
         }
     }
 
-    fn sync_status(&self, msg: &str) {
-        if let Some(status) = self.el("yejian_a11y_status")
-            && status.text_content().as_deref() != Some(msg)
-        {
-            status.set_text_content(Some(msg));
+    fn sync_status(&mut self, announcement: &StatusAnnouncement) {
+        let Some(status) = self.el("yejian_a11y_status") else {
+            return;
+        };
+        let (role, live) = if announcement.assertive {
+            ("alert", "assertive")
+        } else {
+            ("status", "polite")
+        };
+        let _ = status.set_attribute("role", role);
+        let _ = status.set_attribute("aria-live", live);
+
+        let rendered =
+            format_live_region_text(&announcement.text, self.last_status_rendered.as_deref());
+        if status.text_content().as_deref() == Some(announcement.text.as_str()) {
+            status.set_text_content(Some(""));
         }
+        status.set_text_content(Some(&rendered));
+        self.last_status_rendered = Some(rendered);
+    }
+
+    fn set_inert_siblings(&self, modal_open: bool) {
+        for id in [
+            "yejian_a11y_header",
+            "yejian_a11y_nav",
+            "yejian_a11y_main",
+            "yejian_a11y_drawer",
+            "yejian_a11y_ink_toolbar",
+            "yejian_a11y_alerts",
+        ] {
+            if let Some(el) = self.el(id) {
+                if modal_open {
+                    let _ = el.set_attribute("inert", "");
+                    let _ = el.set_attribute("aria-hidden", "true");
+                } else {
+                    let _ = el.remove_attribute("inert");
+                    let _ = el.remove_attribute("aria-hidden");
+                }
+            }
+        }
+    }
+
+    fn focus_in_overlay(&self) -> bool {
+        self.document
+            .active_element()
+            .is_some_and(|el| matches!(el.closest("#yejian_a11y_root"), Ok(Some(_))))
+    }
+
+    fn focus_el(&self, id: &str) {
+        if let Some(el) = self.el(id)
+            && let Ok(html_el) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el)
+        {
+            let _ = html_el.focus();
+        }
+    }
+
+    fn focus_el_if_focusable(&self, id: &str) -> bool {
+        let Some(el) = self.el(id) else {
+            return false;
+        };
+        if el.has_attribute("hidden") || el.has_attribute("disabled") {
+            return false;
+        }
+        if let Ok(html_el) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el) {
+            let _ = html_el.focus();
+            return true;
+        }
+        false
+    }
+
+    fn attach_drawer_escape(&self, drawer: &web_sys::Element) {
+        let inbox = self.inbox.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+            move |ev: web_sys::KeyboardEvent| {
+                if ev.key() == "Escape" && !ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() {
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    inbox.push(A11yAction::CloseDrawer);
+                }
+            },
+        );
+        let _ = drawer.add_event_listener_with_callback(
+            "keydown",
+            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+        );
+        cb.forget();
+    }
+
+    fn attach_roving_keydown(&self, container: &web_sys::Element, items: Vec<(String, A11yAction)>) {
+        let document = self.document.clone();
+        let inbox = self.inbox.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+            move |ev: web_sys::KeyboardEvent| {
+                if ev.alt_key() || ev.ctrl_key() || ev.meta_key() {
+                    return;
+                }
+                let Some(roving_key) = parse_roving_key(&ev.key()) else {
+                    return;
+                };
+                let Some(target) = ev.target() else {
+                    return;
+                };
+                let Ok(target_el) = wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                else {
+                    return;
+                };
+                let target_id = target_el.id();
+                let Some(current_idx) = items.iter().position(|(id, _)| *id == target_id) else {
+                    return;
+                };
+                let Some(next_idx) = next_roving_index(current_idx, items.len(), roving_key) else {
+                    return;
+                };
+                ev.prevent_default();
+                ev.stop_propagation();
+                for (idx, (id, _)) in items.iter().enumerate() {
+                    if let Some(el) = document.get_element_by_id(id) {
+                        let _ = el.set_attribute("tabindex", roving_tabindex(idx, next_idx));
+                        if idx == next_idx
+                            && let Ok(html_el) =
+                                wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(el)
+                        {
+                            let _ = html_el.focus();
+                        }
+                    }
+                }
+                inbox.push(items[next_idx].1.clone());
+            },
+        );
+        let _ = container.add_event_listener_with_callback(
+            "keydown",
+            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+        );
+        cb.forget();
     }
 
     fn el(&self, id: &str) -> Option<web_sys::Element> {
@@ -919,6 +2189,75 @@ impl A11yBridge {
         if let Some(cls) = class_name {
             let _ = el.set_attribute("class", cls);
         }
+        let _ = parent.append_child(&el);
+        Some(el)
+    }
+
+    fn ensure_dialog(
+        &self,
+        parent: &web_sys::Element,
+        id: &str,
+        labelledby: &str,
+        on_cancel: A11yAction,
+    ) -> Option<web_sys::Element> {
+        if let Some(existing) = self.el(id) {
+            return Some(existing);
+        }
+        let el = self.document.create_element("dialog").ok()?;
+        let _ = el.set_attribute("id", id);
+        let _ = el.set_attribute("aria-modal", "true");
+        let _ = el.set_attribute("aria-labelledby", labelledby);
+        set_hidden(&el, true);
+        let doc = self.document.clone();
+        let inbox = self.inbox.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+            move |ev: web_sys::KeyboardEvent| {
+                if ev.key() != "Escape" {
+                    return;
+                }
+                ev.prevent_default();
+                ev.stop_propagation();
+                if matches!(on_cancel, A11yAction::CancelPassword) {
+                    clear_input_value(&doc, "yejian_a11y_password_input");
+                }
+                inbox.push(on_cancel.clone());
+            },
+        );
+        let _ = el.add_event_listener_with_callback(
+            "keydown",
+            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+        );
+        cb.forget();
+        let _ = parent.append_child(&el);
+        Some(el)
+    }
+
+    fn ensure_alert(&self, parent: &web_sys::Element, id: &str) -> Option<web_sys::Element> {
+        if let Some(existing) = self.el(id) {
+            return Some(existing);
+        }
+        let el = self.document.create_element("div").ok()?;
+        let _ = el.set_attribute("id", id);
+        let _ = el.set_attribute("role", "alert");
+        let _ = el.set_attribute("aria-live", "assertive");
+        let _ = el.set_attribute("aria-atomic", "true");
+        let _ = parent.append_child(&el);
+        Some(el)
+    }
+
+    fn ensure_text_input(
+        &self,
+        parent: &web_sys::Element,
+        id: &str,
+        input_type: &str,
+    ) -> Option<web_sys::Element> {
+        if let Some(existing) = self.el(id) {
+            return Some(existing);
+        }
+        let el = self.document.create_element("input").ok()?;
+        let _ = el.set_attribute("id", id);
+        let _ = el.set_attribute("type", input_type);
+        let _ = el.set_attribute("class", "a11y-sr");
         let _ = parent.append_child(&el);
         Some(el)
     }
@@ -1045,6 +2384,27 @@ fn set_disabled(el: &web_sys::Element, disabled: bool) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn set_dialog_open(el: &web_sys::Element, open: bool) {
+    // Never `showModal()`: it would make the canvas inert, and the visible dialog is drawn there.
+    // The landmarks beside this one are made inert by `set_inert_siblings` instead.
+    set_hidden(el, !open);
+    if open {
+        let _ = el.set_attribute("open", "");
+    } else {
+        let _ = el.remove_attribute("open");
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn clear_input_value(doc: &web_sys::Document, id: &str) {
+    if let Some(el) = doc.get_element_by_id(id)
+        && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el)
+    {
+        inp.set_value("");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1060,6 +2420,13 @@ mod tests {
             current_page: 1,
             zoom_percent: 100,
             ink_active: false,
+            nav_drawer_open: false,
+            nav_tab: A11yNavTab::Outline,
+            search_open: false,
+            current_page_bookmarked: false,
+            rotation_degrees: 0,
+            ink_toolbar: InkToolbarSnapshot::default(),
+            clear_page_confirm: None,
             drawer_open: false,
             drawer_tab: A11yDrawerTab::Backdrop,
             background_id: "sea_salt".into(),
@@ -1067,10 +2434,16 @@ mod tests {
             ui_scale_percent: 100,
             script_subtitle: true,
             pencil_writes: true,
+            single_key_shortcuts: true,
+            backup_stroke_count: 0,
             flight_open: false,
             flight_flying: false,
+            flight_modal: FlightModalSnapshot::default(),
+            password_modal: None,
+            storage_error: None,
+            failed_pages: Vec::new(),
             loading: false,
-            status_announcement: String::new(),
+            status_announcement: StatusAnnouncement::default(),
             visible_pages: vec![PageTextSection {
                 page: 1,
                 text: "Hello world".into(),
@@ -1152,5 +2525,252 @@ mod tests {
             text: normalized,
         };
         assert!(!resolved_page_text(&sec, Lang::Zh).is_empty());
+    }
+
+    #[test]
+    fn inbox_preserves_order_for_all_new_overlay_and_modal_actions() {
+        let inbox = A11yInbox::default();
+        let expected = vec![
+            A11yAction::SubmitPassword("secret".into()),
+            A11yAction::CancelPassword,
+            A11yAction::SelectInkBrush(2),
+            A11yAction::ToggleInkEraser,
+            A11yAction::SelectInkSize(0),
+            A11yAction::InkUndo,
+            A11yAction::InkRedo,
+            A11yAction::RequestClearPage,
+            A11yAction::ConfirmClearPage,
+            A11yAction::CancelClearPage,
+            A11yAction::CloseInk,
+            A11yAction::RetryStorageSave,
+            A11yAction::ExportInkBackup,
+            A11yAction::ImportInkBackup,
+            A11yAction::DismissStorageError,
+            A11yAction::RetryPageRender(3),
+            A11yAction::JumpToPage(4),
+            A11yAction::CloseDocument,
+            A11yAction::SetSingleKeyShortcuts(false),
+            A11yAction::SelectFlightTab(A11yFlightTab::Log),
+            A11yAction::FlightTakeoff,
+            A11yAction::FlightTogglePause,
+            A11yAction::FlightEnd,
+            A11yAction::FlightExportMarkdown,
+            A11yAction::CloseFlight,
+        ];
+        for act in &expected {
+            inbox.push(act.clone());
+        }
+        assert_eq!(inbox.drain(), expected);
+        assert!(inbox.drain().is_empty());
+    }
+
+    #[test]
+    fn noop_bridge_diffs_every_new_overlay_and_setting_field() {
+        let mut bridge = A11yBridge::noop();
+        let mut snap = sample_snapshot();
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 1);
+
+        // Password modal open + error update
+        snap.password_modal = Some(PasswordModalSnapshot {
+            file_name: "locked.pdf".into(),
+            error_message: None,
+        });
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 2);
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 2);
+
+        snap.password_modal.as_mut().unwrap().error_message = Some("Wrong password".into());
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 3);
+        snap.password_modal = None;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 4);
+
+        // Ink toolbar & Clear Page confirmation
+        snap.ink_active = true;
+        snap.ink_toolbar = InkToolbarSnapshot {
+            brush: 4,
+            erasing: false,
+            size: 2,
+            can_undo: true,
+            can_redo: false,
+            page_stroke_count: 3,
+        };
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 5);
+
+        snap.clear_page_confirm = Some(ClearPageConfirmSnapshot {
+            page: 1,
+            stroke_count: 3,
+        });
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 6);
+        snap.clear_page_confirm = None;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 7);
+
+        // Storage error banner
+        snap.storage_error = Some(StorageErrorSnapshot {
+            idb_unavailable: false,
+            detail: "QuotaExceededError".into(),
+        });
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 8);
+        snap.storage_error = None;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 9);
+
+        // Failed page render
+        snap.failed_pages = vec![FailedPageSnapshot {
+            page: 2,
+            error: "decode error".into(),
+        }];
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 10);
+
+        // Single-key shortcuts & backup stroke count
+        snap.single_key_shortcuts = false;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 11);
+        snap.backup_stroke_count = 12;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 12);
+
+        // Focus Flight modal
+        snap.flight_open = true;
+        snap.flight_modal = FlightModalSnapshot {
+            tab: A11yFlightTab::Flight,
+            from_iata: "PVG".into(),
+            to_iata: "NRT".into(),
+            duration_mins: 45,
+            paused: false,
+            remaining_secs: 2700,
+            has_landed: false,
+            record_count: 2,
+        };
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 13);
+    }
+
+    #[test]
+    fn modal_state_transitions_prioritize_and_restore_focus() {
+        let mut snap = sample_snapshot();
+        assert_eq!(snap.active_modal(), None);
+
+        // Opening Focus Flight moves focus to Flight dialog.
+        snap.flight_open = true;
+        assert_eq!(snap.active_modal(), Some(A11yModalKind::Flight));
+        assert_eq!(
+            modal_focus_transition(None, snap.active_modal()),
+            ModalFocusTransition::FocusDialog(A11yModalKind::Flight)
+        );
+        // Same modal staying open produces no focus transition.
+        assert_eq!(
+            modal_focus_transition(Some(A11yModalKind::Flight), snap.active_modal()),
+            ModalFocusTransition::None
+        );
+
+        // Clear Page takes precedence over Flight; Password takes precedence over both.
+        snap.clear_page_confirm = Some(ClearPageConfirmSnapshot {
+            page: 1,
+            stroke_count: 2,
+        });
+        assert_eq!(snap.active_modal(), Some(A11yModalKind::ClearPage));
+        assert_eq!(
+            modal_focus_transition(Some(A11yModalKind::Flight), snap.active_modal()),
+            ModalFocusTransition::FocusDialog(A11yModalKind::ClearPage)
+        );
+
+        snap.password_modal = Some(PasswordModalSnapshot {
+            file_name: "secret.pdf".into(),
+            error_message: None,
+        });
+        assert_eq!(snap.active_modal(), Some(A11yModalKind::Password));
+        assert_eq!(
+            modal_focus_transition(Some(A11yModalKind::ClearPage), snap.active_modal()),
+            ModalFocusTransition::FocusDialog(A11yModalKind::Password)
+        );
+
+        // Closing all modals restores focus to the closed modal's trigger.
+        snap.password_modal = None;
+        snap.clear_page_confirm = None;
+        snap.flight_open = false;
+        assert_eq!(snap.active_modal(), None);
+        assert_eq!(
+            modal_focus_transition(Some(A11yModalKind::Password), snap.active_modal()),
+            ModalFocusTransition::RestoreFocus {
+                closed: A11yModalKind::Password
+            }
+        );
+
+        assert_eq!(
+            fallback_focus_target(A11yModalKind::Password, false),
+            "yejian_a11y_open_btn"
+        );
+        assert_eq!(
+            fallback_focus_target(A11yModalKind::ClearPage, true),
+            "yejian_a11y_ink_clear"
+        );
+        assert_eq!(
+            fallback_focus_target(A11yModalKind::ClearPage, false),
+            "yejian_a11y_ink_toggle"
+        );
+        assert_eq!(
+            fallback_focus_target(A11yModalKind::Flight, false),
+            "yejian_a11y_flight_btn"
+        );
+    }
+
+    #[test]
+    fn roving_keyboard_navigation_wraps_and_jumps_endpoints() {
+        assert_eq!(parse_roving_key("ArrowLeft"), Some(RovingKey::Prev));
+        assert_eq!(parse_roving_key("ArrowUp"), Some(RovingKey::Prev));
+        assert_eq!(parse_roving_key("ArrowRight"), Some(RovingKey::Next));
+        assert_eq!(parse_roving_key("ArrowDown"), Some(RovingKey::Next));
+        assert_eq!(parse_roving_key("Home"), Some(RovingKey::First));
+        assert_eq!(parse_roving_key("End"), Some(RovingKey::Last));
+        assert_eq!(parse_roving_key("Tab"), None);
+
+        assert_eq!(next_roving_index(0, 3, RovingKey::Prev), Some(2));
+        assert_eq!(next_roving_index(2, 3, RovingKey::Next), Some(0));
+        assert_eq!(next_roving_index(1, 4, RovingKey::First), Some(0));
+        assert_eq!(next_roving_index(1, 4, RovingKey::Last), Some(3));
+        assert_eq!(next_roving_index(0, 0, RovingKey::Next), None);
+
+        assert_eq!(roving_tabindex(1, 1), "0");
+        assert_eq!(roving_tabindex(0, 1), "-1");
+    }
+
+    #[test]
+    fn status_announcement_increments_seq_for_repeated_messages_and_alternates_zwsp() {
+        let mut ann = StatusAnnouncement::default();
+        assert_eq!(ann.seq, 0);
+
+        // Blank messages do not advance the sequence.
+        ann.enqueue("   ", false);
+        assert_eq!(ann.seq, 0);
+
+        ann.enqueue("Zoom 120%", false);
+        assert_eq!(ann.seq, 1);
+        assert_eq!(ann.text, "Zoom 120%");
+        assert!(!ann.assertive);
+
+        // Repeating the exact same text still increments `seq`.
+        ann.enqueue("Zoom 120%", false);
+        assert_eq!(ann.seq, 2);
+        assert_eq!(ann.text, "Zoom 120%");
+
+        ann.enqueue("Wrong password.", true);
+        assert_eq!(ann.seq, 3);
+        assert!(ann.assertive);
+
+        let first = format_live_region_text("Zoom 120%", None);
+        assert_eq!(first, "Zoom 120%");
+        let second = format_live_region_text("Zoom 120%", Some(&first));
+        assert_eq!(second, "Zoom 120%\u{200B}");
+        let third = format_live_region_text("Zoom 120%", Some(&second));
+        assert_eq!(third, "Zoom 120%");
     }
 }

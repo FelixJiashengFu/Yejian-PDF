@@ -1,7 +1,7 @@
 {
   "name": "页间 PDF · Yejian PDF",
   "short_name": "页间",
-  "description": "在 iPad 与浏览器里静心阅读 PDF。Quiet PDF reading on iPad and the web.",
+  "description": "在 iPad 与浏览器里静心阅读 PDF、EPUB、Word、Markdown 与漫画。Quiet reading on iPad and the web: PDF, EPUB, Word, Markdown and comics.",
   "lang": "zh-CN",
   "start_url": "./",
   "scope": "./",

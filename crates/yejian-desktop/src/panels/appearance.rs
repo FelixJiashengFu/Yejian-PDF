@@ -346,7 +346,6 @@ fn show_backgrounds_tab(
     section_header(
         ui,
         crate::i18n::tr("场景推荐搭配", "Curated pairings"),
-        "CURATED",
         palette,
     );
     ui.add_space(5.0);
@@ -380,7 +379,6 @@ fn show_backgrounds_tab(
     section_header(
         ui,
         crate::i18n::tr("自定义本地背景", "Custom local backdrop"),
-        "CUSTOM IMAGE",
         palette,
     );
     ui.add_space(6.0);
@@ -541,8 +539,30 @@ fn show_interface_tab(
             palette,
         )
         .on_hover_text(crate::i18n::tr(
-            "左上角「页间」下方的花体 PDF Reader",
-            "The script “PDF Reader” under 页间 in the top-left capsule",
+            "左上角「页间」旁的花体 Yejian",
+            "The script “Yejian” beside 页间 in the top-left capsule",
+        ))
+        .changed()
+        {
+            actions.push(AppearanceAction::InterfaceChanged);
+        }
+    });
+
+    ui.add_space(10.0);
+
+    // 4. Single-key shortcuts (WCAG 2.2 SC 2.1.4)
+    crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
+        if glass_ui::switch_row(
+            ui,
+            &mut interface.single_key_shortcuts,
+            RichText::new(crate::i18n::tr("单键快捷键", "Single-key shortcuts"))
+                .size(12.5)
+                .color(palette.text_primary),
+            palette,
+        )
+        .on_hover_text(crate::i18n::tr(
+            "关闭后停用单字符快捷键（P / B / T / D / F / R / G / + / - / 0），改用 Alt+Shift 组合键，避免语音输入误触",
+            "When off, bare character shortcuts (P / B / T / D / F / R / G / + / - / 0) are disabled; use Alt+Shift chords instead",
         ))
         .changed()
         {
@@ -591,7 +611,6 @@ fn show_paper_inks_tab(
     section_header(
         ui,
         crate::i18n::tr("页面纸墨", "Page inks"),
-        "15 PRESETS",
         palette,
     );
     ui.add_space(6.0);
@@ -692,7 +711,6 @@ fn show_paper_inks_tab(
     section_header(
         ui,
         crate::i18n::tr("自定义纸墨", "Custom ink"),
-        "CUSTOM",
         palette,
     );
     ui.add_space(6.0);
@@ -875,53 +893,79 @@ fn show_clarity_tab(
 ) {
     section_header(
         ui,
-        crate::i18n::tr("超清渲染状态", "High-DPI rendering"),
-        "RETINA PIPELINE",
+        crate::i18n::tr("画面清晰度", "Display clarity"),
         palette,
     );
     ui.add_space(6.0);
 
     crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
         ui.label(
-            RichText::new(crate::trf!(
-                "渲染引擎：{} · DPR {:.2}×",
-                "Engine: {} · DPR {:.2}×",
-                backend_name,
-                ppp
-            ))
-            .size(12.0)
-            .strong()
-            .color(palette.text_primary),
+            RichText::new(crate::i18n::tr("高清晰度本机渲染", "Crisp local rendering"))
+                .size(12.0)
+                .strong()
+                .color(palette.text_primary),
         );
         ui.add_space(2.0);
-        let mode_str = if tiled_active {
-            crate::i18n::tr("渲染模式 · 1024×1024 分块", "Mode · 1024×1024 tiles")
+        let summary = if tiled_active {
+            crate::i18n::tr(
+                "高倍率放大中，画面按区域清晰加载",
+                "Zoomed in closely — rendering crisp regions on demand",
+            )
         } else {
             crate::i18n::tr(
-                "模式：1:1 物理像素直出（零二次缩放模糊）",
-                "Mode: 1:1 physical pixels (no resampling blur)",
+                "页面按屏幕原生清晰度本机渲染",
+                "Pages render locally at native display sharpness",
             )
         };
-        ui.label(RichText::new(mode_str).size(11.5).color(palette.success));
-        if page_phys_px[0] > 0 {
+        ui.label(RichText::new(summary).size(11.5).color(palette.success));
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(
+            RichText::new(crate::i18n::tr("技术详情", "Technical details"))
+                .size(11.0)
+                .color(palette.text_secondary),
+        )
+        .id_salt("yejian_clarity_technical_details")
+        .default_open(false)
+        .show(ui, |ui| {
             ui.label(
                 RichText::new(crate::trf!(
-                    "当前页物理分辨率：{} × {} px",
-                    "Current page resolution: {} × {} px",
-                    page_phys_px[0],
-                    page_phys_px[1]
+                    "渲染引擎：{} · 显示缩放 {:.2}×",
+                    "Engine: {} · Display scale {:.2}×",
+                    backend_name,
+                    ppp
                 ))
                 .size(11.0)
                 .color(palette.text_secondary),
             );
-        }
+            let mode_detail = if tiled_active {
+                crate::i18n::tr("渲染模式：1024×1024 分块", "Mode: 1024×1024 tiled")
+            } else {
+                crate::i18n::tr("渲染模式：1:1 物理像素", "Mode: 1:1 physical pixels")
+            };
+            ui.label(
+                RichText::new(mode_detail)
+                    .size(11.0)
+                    .color(palette.text_secondary),
+            );
+            if page_phys_px[0] > 0 {
+                ui.label(
+                    RichText::new(crate::trf!(
+                        "当前页像素尺寸：{} × {} px",
+                        "Page dimensions: {} × {} px",
+                        page_phys_px[0],
+                        page_phys_px[1]
+                    ))
+                    .size(11.0)
+                    .color(palette.text_secondary),
+                );
+            }
+        });
     });
 
     ui.add_space(12.0);
     section_header(
         ui,
         crate::i18n::tr("智能保图与图表护眼", "Smart images & gentle charts"),
-        "SMART IMAGES",
         palette,
     );
     ui.add_space(6.0);
@@ -969,7 +1013,6 @@ fn show_clarity_tab(
     section_header(
         ui,
         crate::i18n::tr("字迹锐度与对比调节", "Text sharpness & contrast"),
-        "CLARITY TUNING",
         palette,
     );
     ui.add_space(6.0);
@@ -977,7 +1020,7 @@ fn show_clarity_tab(
     crate::glass_ui::section(ui, palette, Margin::same(10), |ui| {
         if clarity_slider(
             ui,
-            crate::i18n::tr("对比度 (Contrast)", "Contrast"),
+            crate::i18n::tr("对比度", "Contrast"),
             &mut appearance.contrast,
             0.70..=1.50,
             palette,
@@ -987,7 +1030,7 @@ fn show_clarity_tab(
         ui.add_space(6.0);
         if clarity_slider(
             ui,
-            crate::i18n::tr("伽马曲线 (Gamma)", "Gamma"),
+            crate::i18n::tr("伽马曲线", "Gamma"),
             &mut appearance.gamma,
             0.70..=1.40,
             palette,
@@ -997,7 +1040,7 @@ fn show_clarity_tab(
         ui.add_space(6.0);
         if clarity_slider(
             ui,
-            crate::i18n::tr("边缘锐化 (Sharpen)", "Sharpen"),
+            crate::i18n::tr("边缘锐化", "Sharpen"),
             &mut appearance.sharpen,
             0.00..=1.00,
             palette,
@@ -1055,21 +1098,15 @@ fn clarity_slider(
     }
 }
 
-fn section_header(ui: &mut Ui, zh: &str, en: &str, palette: &YejianPalette) {
+fn section_header(ui: &mut Ui, title: &str, palette: &YejianPalette) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(zh)
+            RichText::new(title)
                 .size(12.5)
                 .strong()
                 .color(palette.text_primary),
         );
-        if !crate::i18n::is_en() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(en).size(9.5).color(palette.text_muted));
-            });
-        } else {
-            glass_ui::hdivider(ui, palette);
-        }
+        glass_ui::hdivider(ui, palette);
     });
 }
 

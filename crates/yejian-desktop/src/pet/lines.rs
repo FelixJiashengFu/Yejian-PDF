@@ -120,5 +120,9 @@ pub(super) fn why(reason: Refusal) -> &'static str {
             "Too hungry to play. Feed it first.",
         ),
         Refusal::Awake => tr("它本来就醒着。", "It’s already awake."),
+        Refusal::Poor => tr(
+            "露珠还不够，多读几页就有了。",
+            "Not enough dew yet. A few more pages will do.",
+        ),
     }
 }

@@ -17,6 +17,14 @@ pub enum YejianError {
     #[error("Invalid PDF data: {0}")]
     InvalidPdf(String),
 
+    #[error("{0} / 文件可能已损坏、为空，或者格式不受支持")]
+    Import(String),
+
+    #[error(
+        "This book is protected by DRM and only opens in its store's app / 这本书有 DRM 加密，只能在购买它的应用里打开"
+    )]
+    ProtectedBook,
+
     #[error("PDF exceeds maximum allowed size ({actual_bytes} > {max_bytes} bytes)")]
     FileTooLarge { actual_bytes: u64, max_bytes: u64 },
 

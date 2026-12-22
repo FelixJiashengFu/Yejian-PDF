@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::TextureHandle;
 use image::RgbaImage;
 use yejian_core::{
-    BACKGROUNDS, BookmarkEntry, DetailedPdfInfo, DocumentAnnotations, HighlightColor,
-    HighlightEntry, ImageOutputFormat, InkHistory, InkStroke, NormRect, OutlineNode, PageLink,
+    AnnotationMutation, BACKGROUNDS, BookmarkEntry, DetailedPdfInfo, DocumentAnnotations,
+    HighlightColor, HighlightEntry, ImageOutputFormat, InkHistory, NormRect, OutlineNode, PageLink,
     PageNoteEntry, PageRotation, PageSizePt, PageTextData, Polarity, ResolvedPaperInk,
     SearchPdfResult, ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
 };
@@ -226,6 +226,9 @@ pub struct InterfacePreferences {
     pub script_subtitle: bool,
     /// Brand capsule folded down to the seal (click the seal to unfold).
     pub brand_collapsed: bool,
+    /// Allow bare single-key shortcuts (`P`, `B`, `T`, `D`, `F`, `R`, `G`, `+`, `-`, `0`).
+    /// When false, `Alt+Shift+<key>` chords remain active (WCAG 2.2 SC 2.1.4).
+    pub single_key_shortcuts: bool,
 }
 
 impl Default for InterfacePreferences {
@@ -235,6 +238,7 @@ impl Default for InterfacePreferences {
             language: crate::i18n::Lang::Zh,
             script_subtitle: true,
             brand_collapsed: false,
+            single_key_shortcuts: true,
         }
     }
 }
@@ -349,6 +353,8 @@ pub struct DocumentTab {
     pub appearance: AppearanceState,
     /// Handwriting tool state for this tab.
     pub ink: crate::ink::InkState,
+    /// Per-page index of `annotations.ink` with cached colors and normalized bounds.
+    pub ink_index: crate::ink::InkPageIndex,
     /// Bounded page-scoped handwriting undo/redo command stack.
     pub ink_history: InkHistory,
 
@@ -434,6 +440,7 @@ impl DocumentTab {
             annotations,
             appearance,
             ink: crate::ink::InkState::default(),
+            ink_index: crate::ink::InkPageIndex::default(),
             ink_history: InkHistory::default(),
             current_page: 1,
             scroll_ratio: 0.0,
@@ -677,56 +684,8 @@ pub struct PendingAnnotationUndo {
     pub deleted_at: Instant,
 }
 
-/// A failed `AnnotationStore` persistence operation queued for Retry.
-#[derive(Debug, Clone)]
-pub enum PendingAnnotationOp {
-    AddInk {
-        doc_key: String,
-        stroke: InkStroke,
-    },
-    AddInkBatch {
-        doc_key: String,
-        strokes: Vec<InkStroke>,
-    },
-    RemoveInk {
-        doc_key: String,
-        ids: Vec<String>,
-    },
-    SaveBookmark {
-        doc_key: String,
-        entry: BookmarkEntry,
-    },
-    RemoveBookmark {
-        doc_key: String,
-        bookmark_id: String,
-    },
-    SaveHighlight {
-        doc_key: String,
-        entry: HighlightEntry,
-    },
-    UpdateHighlightNote {
-        doc_key: String,
-        highlight_id: String,
-        note: Option<String>,
-    },
-    RemoveHighlight {
-        doc_key: String,
-        highlight_id: String,
-    },
-    SaveNote {
-        doc_key: String,
-        entry: PageNoteEntry,
-    },
-    UpdateNote {
-        doc_key: String,
-        note_id: String,
-        content: String,
-    },
-    RemoveNote {
-        doc_key: String,
-        note_id: String,
-    },
-}
+/// An `AnnotationStore` persistence operation queued for debounced background saving or Retry.
+pub type PendingAnnotationOp = AnnotationMutation;
 
 /// Persistent top-right error notice shown whenever `AnnotationStore` fails to write or delete.
 #[derive(Debug, Clone, Default)]
@@ -801,6 +760,51 @@ impl PersistenceDebouncer {
     }
 }
 
+/// Coalesces rapid annotation mutations (handwriting strokes, eraser drags, bookmarks,
+/// highlights, and notes) into a single FIFO batch flushed to the background worker after
+/// [`PERSIST_DEBOUNCE`] of inactivity, while supporting immediate synchronous drains on
+/// tab close, document reload, or application exit.
+#[derive(Debug, Default, Clone)]
+pub struct AnnotationPersistenceDebouncer {
+    pending_ops: Vec<PendingAnnotationOp>,
+    deadline: Option<Instant>,
+}
+
+impl AnnotationPersistenceDebouncer {
+    pub fn enqueue(&mut self, op: PendingAnnotationOp, now: Instant) {
+        self.pending_ops.push(op);
+        self.deadline = Some(now + PERSIST_DEBOUNCE);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending_ops.is_empty()
+    }
+
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        if self.pending_ops.is_empty() {
+            return None;
+        }
+        self.deadline.map(|d| d.saturating_duration_since(now))
+    }
+
+    /// If the debounce window has elapsed, returns `Some(ops)` in FIFO order and clears the queue.
+    pub fn take_if_due(&mut self, now: Instant) -> Option<Vec<PendingAnnotationOp>> {
+        if self.pending_ops.is_empty() {
+            return None;
+        }
+        if self.deadline.is_some_and(|d| now >= d) {
+            return Some(self.take_all());
+        }
+        None
+    }
+
+    /// Immediately takes all queued operations in FIFO order (for synchronous flush or retry).
+    pub fn take_all(&mut self) -> Vec<PendingAnnotationOp> {
+        self.deadline = None;
+        std::mem::take(&mut self.pending_ops)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,5 +857,46 @@ mod tests {
         assert_eq!(debouncer.take_all(), Some((true, false)));
         assert!(!debouncer.is_dirty());
         assert_eq!(debouncer.take_all(), None);
+    }
+
+    #[test]
+    fn annotation_debouncer_coalesces_burst_and_preserves_fifo_order() {
+        use yejian_core::{InkStroke, InkTool};
+
+        let mut debouncer = AnnotationPersistenceDebouncer::default();
+        let t0 = Instant::now();
+        assert!(debouncer.is_empty());
+        assert_eq!(debouncer.take_if_due(t0), None);
+
+        let mut expected_ids = Vec::new();
+        for i in 0..20u64 {
+            let now = t0 + Duration::from_millis(i * 16);
+            let stroke = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+            expected_ids.push(stroke.id.clone());
+            debouncer.enqueue(
+                PendingAnnotationOp::AddInk {
+                    doc_key: "doc.pdf::100".to_string(),
+                    stroke,
+                },
+                now,
+            );
+            assert!(debouncer.take_if_due(now).is_none());
+        }
+
+        let last = t0 + Duration::from_millis(19 * 16);
+        assert!(debouncer.take_if_due(last + Duration::from_millis(299)).is_none());
+        let batch = debouncer
+            .take_if_due(last + PERSIST_DEBOUNCE)
+            .expect("batch should flush after debounce");
+        assert_eq!(batch.len(), 20);
+        let actual_ids: Vec<String> = batch
+            .into_iter()
+            .map(|op| match op {
+                PendingAnnotationOp::AddInk { stroke, .. } => stroke.id,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(actual_ids, expected_ids);
+        assert!(debouncer.is_empty());
     }
 }

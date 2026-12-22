@@ -1374,13 +1374,6 @@ impl FlightLogStore {
         self.store.save(state)
     }
 
-    pub fn record_flight(&self, input: NewFlightRecord) -> Result<FlightRecord> {
-        self.store.update(|state| {
-            state.version = 1;
-            state.push_record(input)
-        })
-    }
-
     pub fn remove_record(&self, id: &str) -> Result<bool> {
         self.store.update_if(|state| {
             state.version = 1;
@@ -1480,26 +1473,26 @@ mod tests {
         let store = FlightLogStore::new(tmp.path());
         assert!(store.load_state().records.is_empty());
 
-        let rec = store
-            .record_flight(NewFlightRecord {
-                flight_number: "YJ 204".into(),
-                from_iata: "PVG".into(),
-                to_iata: "LHR".into(),
-                seat: "1A".into(),
-                cabin: CabinClass::First,
-                tag: FocusTag::Research,
-                doc_key: Some("paper.pdf::12345".into()),
-                doc_title: Some("paper.pdf".into()),
-                started_at: "2026-12-07T10:00:00Z".into(),
-                ended_at: "2026-12-07T11:00:00Z".into(),
-                planned_secs: 3600,
-                actual_secs: 3600,
-                distance_km: 9250.0,
-                pages_read: 14,
-                completed: true,
-                mystery: false,
-            })
-            .unwrap();
+        let mut state = store.load_state();
+        let rec = state.push_record(NewFlightRecord {
+            flight_number: "YJ 204".into(),
+            from_iata: "PVG".into(),
+            to_iata: "LHR".into(),
+            seat: "1A".into(),
+            cabin: CabinClass::First,
+            tag: FocusTag::Research,
+            doc_key: Some("paper.pdf::12345".into()),
+            doc_title: Some("paper.pdf".into()),
+            started_at: "2026-12-07T10:00:00Z".into(),
+            ended_at: "2026-12-07T11:00:00Z".into(),
+            planned_secs: 3600,
+            actual_secs: 3600,
+            distance_km: 9250.0,
+            pages_read: 14,
+            completed: true,
+            mystery: false,
+        });
+        store.save_state(&state).unwrap();
 
         let loaded = store.load_state();
         assert_eq!(loaded.records.len(), 1);

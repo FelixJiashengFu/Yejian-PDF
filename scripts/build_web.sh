@@ -56,6 +56,8 @@ full.resize((512, 512), Image.LANCZOS).save(f"{out}/icon-maskable-512.png")
 PY
 cp "$ROOT/crates/yejian-desktop/assets/pet/LICENSE" "$OUT/MolAstria-LICENSE.txt"
 cp "$ROOT/crates/yejian-desktop/assets/pet/TRADEMARKS.md" "$OUT/MolAstria-TRADEMARKS.md"
+mkdir -p "$OUT/licenses"
+cp "$ROOT"/crates/yejian-desktop/assets/fonts/Yejian*.txt "$OUT/licenses/"
 touch "$OUT/.nojekyll"
 echo "web reader ${VERSION} -> $OUT"
 ls -la "$OUT"

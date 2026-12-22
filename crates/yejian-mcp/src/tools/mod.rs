@@ -5,9 +5,11 @@ pub mod core_tools;
 pub mod schemas;
 
 use serde_json::{Map, Value, json};
-use yejian_core::{OutlineNode, YejianError};
+use yejian_core::{
+    OutlineNode, ThemeRenderOptions, YejianDocument, YejianError, resolve_paper_ink,
+};
 
-use crate::pdf_loader::PdfSourceArgs;
+use crate::pdf_loader::{LoadedPdf, PdfSourceArgs, load_pdf_source};
 use crate::protocol::McpServer;
 
 pub use schemas::TOOL_COUNT;
@@ -124,6 +126,8 @@ pub fn yejian_error_to_code_and_params(err: &YejianError) -> (&'static str, Valu
             )
         }
         YejianError::InvalidPdf(_) => ("INVALID_PDF", json!({})),
+        YejianError::Import(_) => ("IMPORT_FAILED", json!({})),
+        YejianError::ProtectedBook => ("PROTECTED_BOOK", json!({})),
         YejianError::PageOutOfRange { page, total_pages } => (
             "PAGE_OUT_OF_RANGE",
             json!({
@@ -229,6 +233,94 @@ pub fn extract_pdf_source_args(args: &Map<String, Value>) -> PdfSourceArgs {
         use_sample: get_opt_bool(args, "use_sample").unwrap_or(false),
         password: get_opt_str_raw(args, "password").filter(|s| !s.is_empty()),
     }
+}
+
+pub(crate) async fn load_pdf_for_tool(
+    server: &McpServer,
+    args: &Map<String, Value>,
+) -> std::result::Result<LoadedPdf, YejianError> {
+    let source_args = extract_pdf_source_args(args);
+    load_pdf_source(
+        &source_args,
+        &server.config,
+        &server.engine,
+        &server.http_client,
+        Some(&server.open_doc_cache),
+    )
+    .await
+}
+
+pub(crate) struct ParsedThemeRenderOptions {
+    pub theme_opts: ThemeRenderOptions,
+    pub custom_paper_color: Option<String>,
+    pub custom_ink_color: Option<String>,
+}
+
+pub(crate) fn parse_theme_render_options(
+    args: &Map<String, Value>,
+) -> std::result::Result<ParsedThemeRenderOptions, YejianError> {
+    let custom_paper_color = get_opt_str(args, "custom_paper_color");
+    let custom_ink_color = get_opt_str(args, "custom_ink_color");
+    let resolved_ink = resolve_paper_ink(
+        get_opt_str(args, "paper_ink").as_deref(),
+        custom_paper_color.as_deref(),
+        custom_ink_color.as_deref(),
+    )?;
+
+    let mut theme_opts = ThemeRenderOptions::new(resolved_ink);
+    theme_opts.preserve_images = get_opt_bool(args, "preserve_images").unwrap_or(true);
+    if let Some(c) = get_opt_f32(args, "contrast") {
+        theme_opts.contrast = c;
+    }
+    if let Some(g) = get_opt_f32(args, "gamma") {
+        theme_opts.gamma = g;
+    }
+    if let Some(s) = get_opt_f32(args, "sharpen") {
+        theme_opts.sharpen = s;
+    }
+
+    Ok(ParsedThemeRenderOptions {
+        theme_opts: theme_opts.clamped(),
+        custom_paper_color,
+        custom_ink_color,
+    })
+}
+
+pub(crate) async fn extract_page_text_range(
+    doc: YejianDocument,
+    start_page: u32,
+    end_page: u32,
+    max_chars: usize,
+    trim_before_count: bool,
+) -> anyhow::Result<(Vec<(u32, String)>, bool)> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<(u32, String)>, bool)> {
+        let mut results = Vec::new();
+        let mut used = 0usize;
+        let mut was_truncated = false;
+        for p in start_page..=end_page {
+            let raw = doc.extract_plain_text(p)?;
+            let text = if trim_before_count {
+                raw.trim().to_string()
+            } else {
+                raw
+            };
+            let char_len = text.chars().count();
+            if used + char_len > max_chars && !results.is_empty() {
+                was_truncated = true;
+                break;
+            }
+            if char_len > max_chars {
+                let clipped: String = text.chars().take(max_chars).collect();
+                results.push((p, clipped));
+                was_truncated = true;
+                break;
+            }
+            used += char_len;
+            results.push((p, text));
+        }
+        Ok((results, was_truncated))
+    })
+    .await?
 }
 
 pub fn count_outline_nodes(nodes: &[OutlineNode]) -> usize {
@@ -344,5 +436,153 @@ mod tests {
             generic["structuredContent"]["errorCode"],
             json!("INTERNAL_ERROR")
         );
+    }
+
+    #[test]
+    fn parse_theme_render_options_defaults_overrides_and_clamps() {
+        let empty = Map::new();
+        let defaults = parse_theme_render_options(&empty).expect("default options should parse");
+        assert_eq!(defaults.theme_opts.paper_ink.id, "original");
+        assert!(defaults.theme_opts.preserve_images);
+        assert_eq!(defaults.theme_opts.contrast, 1.0);
+        assert_eq!(defaults.theme_opts.gamma, 1.0);
+        assert_eq!(defaults.theme_opts.sharpen, 0.0);
+        assert!(defaults.custom_paper_color.is_none());
+        assert!(defaults.custom_ink_color.is_none());
+
+        let mut custom = Map::new();
+        custom.insert("paper_ink".into(), json!("custom"));
+        custom.insert("custom_paper_color".into(), json!("#112233"));
+        custom.insert("custom_ink_color".into(), json!("#ddeeff"));
+        custom.insert("preserve_images".into(), json!(false));
+        custom.insert("contrast".into(), json!(9.0));
+        custom.insert("gamma".into(), json!(0.1));
+        custom.insert("sharpen".into(), json!(5.0));
+
+        let parsed = parse_theme_render_options(&custom).expect("custom options should parse");
+        assert_eq!(parsed.theme_opts.paper_ink.id, "custom");
+        assert_eq!(parsed.custom_paper_color.as_deref(), Some("#112233"));
+        assert_eq!(parsed.custom_ink_color.as_deref(), Some("#ddeeff"));
+        assert!(!parsed.theme_opts.preserve_images);
+        let mut expected = ThemeRenderOptions::new(parsed.theme_opts.paper_ink.clone());
+        expected.preserve_images = false;
+        expected.contrast = 9.0;
+        expected.gamma = 0.1;
+        expected.sharpen = 5.0;
+        let expected = expected.clamped();
+        assert_eq!(parsed.theme_opts.contrast, expected.contrast);
+        assert_eq!(parsed.theme_opts.gamma, expected.gamma);
+        assert_eq!(parsed.theme_opts.sharpen, expected.sharpen);
+
+        let mut invalid = Map::new();
+        invalid.insert("paper_ink".into(), json!("nonexistent_ink_preset"));
+        assert!(matches!(
+            parse_theme_render_options(&invalid),
+            Err(YejianError::UnknownPaperInk { .. })
+        ));
+    }
+
+    fn build_two_page_padded_pdf() -> Vec<u8> {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! {
+                "F1" => font_id,
+            },
+        });
+
+        let mut kids = Vec::new();
+        for text in ["        Hello        ", "        World        "] {
+            let content = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+            let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => resources_id,
+                "Contents" => content_id,
+            });
+            kids.push(Object::Reference(page_id));
+        }
+
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => kids,
+                "Count" => 2,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut out = Vec::new();
+        doc.save_to(&mut out).expect("save synthetic pdf");
+        out
+    }
+
+    #[tokio::test]
+    async fn extract_page_text_range_respects_trim_before_count_modes() {
+        let engine = yejian_core::PdfEngine::auto();
+        let pdf_bytes = build_two_page_padded_pdf();
+        let doc = engine
+            .open_bytes(pdf_bytes, "padded.pdf", None)
+            .expect("open synthetic pdf");
+
+        let raw_p1 = doc.extract_plain_text(1).expect("extract page 1");
+        let raw_p2 = doc.extract_plain_text(2).expect("extract page 2");
+        let trimmed_p1_len = raw_p1.trim().chars().count();
+        let trimmed_p2_len = raw_p2.trim().chars().count();
+        let raw_p1_len = raw_p1.chars().count();
+        let raw_p2_len = raw_p2.chars().count();
+        let trimmed_total = trimmed_p1_len + trimmed_p2_len;
+        assert!(
+            raw_p1_len + raw_p2_len > trimmed_total,
+            "expected padded synthetic PDF to have untrimmed whitespace: p1={raw_p1:?}, p2={raw_p2:?}"
+        );
+
+        // Budget fits both trimmed pages, even though untrimmed text is longer.
+        let (trimmed_pages, trimmed_truncated) =
+            extract_page_text_range(doc.clone(), 1, 2, trimmed_total, true)
+                .await
+                .expect("trim_before_count=true");
+        assert!(!trimmed_truncated);
+        assert_eq!(trimmed_pages.len(), 2);
+        assert_eq!(trimmed_pages[0], (1, raw_p1.trim().to_string()));
+        assert_eq!(trimmed_pages[1], (2, raw_p2.trim().to_string()));
+
+        // Verify trim_before_count=false counts raw characters before trimming.
+        let (raw_pages, raw_truncated) =
+            extract_page_text_range(doc.clone(), 1, 2, trimmed_total, false)
+                .await
+                .expect("trim_before_count=false");
+        assert!(raw_truncated);
+        assert_eq!(raw_pages.len(), 1);
+        assert_eq!(raw_pages[0].0, 1);
+
+        // Single-page clipping works in both modes.
+        let (clipped_raw, was_clipped_raw) = extract_page_text_range(doc.clone(), 1, 2, 3, false)
+            .await
+            .expect("clip raw");
+        assert!(was_clipped_raw);
+        assert_eq!(clipped_raw.len(), 1);
+        assert_eq!(clipped_raw[0].1.chars().count(), 3);
+
+        let (clipped_trim, was_clipped_trim) = extract_page_text_range(doc, 1, 2, 3, true)
+            .await
+            .expect("clip trimmed");
+        assert!(was_clipped_trim);
+        assert_eq!(clipped_trim.len(), 1);
+        assert_eq!(clipped_trim[0], (1, "Hel".to_string()));
     }
 }

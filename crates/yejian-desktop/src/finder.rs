@@ -20,16 +20,14 @@ struct Inbox {
     context: OnceCell<egui::Context>,
 }
 
-fn pdf_path(item: &Descriptor) -> Option<PathBuf> {
+fn document_path(item: &Descriptor) -> Option<PathBuf> {
     // Foundation also coerces Finder aliases to file URLs. Never parse URL strings by hand.
     let url = item.fileURLValue()?;
     if !url.isFileURL() {
         return None;
     }
     let path = url.to_file_path()?;
-    path.extension()?
-        .eq_ignore_ascii_case("pdf")
-        .then_some(path)
+    yejian_core::is_supported_path(&path).then_some(path)
 }
 
 impl Inbox {
@@ -41,12 +39,12 @@ impl Inbox {
             // Apple event lists are one-based.
             for index in 1..=files.numberOfItems() {
                 if let Some(item) = files.descriptorAtIndex(index)
-                    && let Some(path) = pdf_path(&item)
+                    && let Some(path) = document_path(&item)
                 {
                     self.paths.borrow_mut().push_back(path);
                 }
             }
-        } else if let Some(path) = pdf_path(&files) {
+        } else if let Some(path) = document_path(&files) {
             self.paths.borrow_mut().push_back(path);
         }
         // On cold launch there is no window yet. The first frame drains the queue.
@@ -153,10 +151,10 @@ mod tests {
         autoreleasepool(|_| {
             let inbox = Inbox::default();
             let first = "/Users/Shared/页间 #1 %.pdf";
-            let second = "/Users/Shared/第二份.PDF";
+            let second = "/Users/Shared/第二份.EPUB";
             let list = Descriptor::listDescriptor();
             list.insertDescriptor_atIndex(&file(first), 1);
-            list.insertDescriptor_atIndex(&file("/Users/Shared/test.txt"), 2);
+            list.insertDescriptor_atIndex(&file("/Users/Shared/test.app"), 2);
             list.insertDescriptor_atIndex(&file(second), 3);
             inbox.receive(&open_event(&list));
             inbox.context.get_or_init(egui::Context::default);

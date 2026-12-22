@@ -88,17 +88,6 @@ impl ThemeRenderOptions {
         }
     }
 
-    pub fn classic(paper_ink: ResolvedPaperInk) -> Self {
-        Self {
-            paper_ink,
-            preserve_images: false,
-            smart_diagram_adaptive: false,
-            contrast: 1.0,
-            gamma: 1.0,
-            sharpen: 0.0,
-        }
-    }
-
     pub fn clamped(&self) -> Self {
         Self {
             paper_ink: self.paper_ink.clone(),
@@ -432,42 +421,18 @@ fn build_feathered_image_mask(w: u32, h: u32, image_rects: &[PixelRect]) -> Vec<
 // Precomputed Theme LUTs & Specialized Row Kernels
 // ============================================================================
 
-fn build_dark_duotone_lut(
+fn build_duotone_lut(
     paper_lin: [f32; 3],
     ink_lin: [f32; 3],
     luts: &ColorLuts,
+    blend_at: impl Fn(usize) -> f32,
 ) -> [[u8; 3]; 256] {
     let mut table = [[0u8; 3]; 256];
     let dr = ink_lin[0] - paper_lin[0];
     let dg = ink_lin[1] - paper_lin[1];
     let db = ink_lin[2] - paper_lin[2];
-    for (inv_idx, slot) in table.iter_mut().enumerate() {
-        let t = luts.s2l[inv_idx];
-        let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
-        let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
-        let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
-        *slot = [
-            luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
-            luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
-            luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
-        ];
-    }
-    table
-}
-
-fn build_light_duotone_gray_lut(
-    paper_lin: [f32; 3],
-    ink_lin: [f32; 3],
-    luts: &ColorLuts,
-) -> [[u8; 3]; 256] {
-    let mut table = [[0u8; 3]; 256];
-    let dr = ink_lin[0] - paper_lin[0];
-    let dg = ink_lin[1] - paper_lin[1];
-    let db = ink_lin[2] - paper_lin[2];
-    for (v, slot) in table.iter_mut().enumerate() {
-        let s = luts.s2l[v];
-        let lum_lin = 0.2126 * s + 0.7152 * s + 0.0722 * s;
-        let t = (1.0 - lum_lin).clamp(0.0, 1.0);
+    for (idx, slot) in table.iter_mut().enumerate() {
+        let t = blend_at(idx);
         let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
         let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
         let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
@@ -894,7 +859,8 @@ pub fn apply_theme_to_image(
                 );
             }
             PaperInkMode::Duotone if is_dark => {
-                let dark_lut = build_dark_duotone_lut(paper_lin, ink_lin, luts);
+                let dark_lut =
+                    build_duotone_lut(paper_lin, ink_lin, luts, |inv_idx| luts.s2l[inv_idx]);
                 if opts.preserve_images {
                     dispatch_themed_rows(
                         src_raw,
@@ -952,7 +918,11 @@ pub fn apply_theme_to_image(
                 }
             }
             PaperInkMode::Duotone => {
-                let light_gray_lut = build_light_duotone_gray_lut(paper_lin, ink_lin, luts);
+                let light_gray_lut = build_duotone_lut(paper_lin, ink_lin, luts, |v| {
+                    let s = luts.s2l[v];
+                    let lum_lin = 0.2126 * s + 0.7152 * s + 0.0722 * s;
+                    (1.0 - lum_lin).clamp(0.0, 1.0)
+                });
                 let dr = ink_lin[0] - paper_lin[0];
                 let dg = ink_lin[1] - paper_lin[1];
                 let db = ink_lin[2] - paper_lin[2];
@@ -2175,19 +2145,87 @@ pub fn encode_image(img: &RgbaImage, format: ImageOutputFormat) -> Result<Encode
     })
 }
 
-/// Resize an `RgbaImage` cleanly using SIMD `fast_image_resize` Lanczos3.
-pub fn resize_rgba_lanczos(src: &RgbaImage, target_w: u32, target_h: u32) -> Result<RgbaImage> {
-    let tw = target_w.max(1);
-    let th = target_h.max(1);
-    if src.width() == tw && src.height() == th {
-        return Ok(src.clone());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_duotone_lut_matches_reference_dark_and_light_tables() {
+        let luts = color_luts();
+        let cases = [
+            // Dark theme paper/ink linear RGB
+            ([0.015_f32, 0.018, 0.025], [0.78_f32, 0.75, 0.68]),
+            // Light sepia paper/ink linear RGB
+            ([0.89_f32, 0.82, 0.67], [0.04_f32, 0.03, 0.02]),
+            // Extreme black/white endpoints
+            ([0.0_f32, 0.0, 0.0], [1.0_f32, 1.0, 1.0]),
+        ];
+
+        for (paper_lin, ink_lin) in cases {
+            let dr = ink_lin[0] - paper_lin[0];
+            let dg = ink_lin[1] - paper_lin[1];
+            let db = ink_lin[2] - paper_lin[2];
+
+            // Reference dark LUT
+            let mut expected_dark = [[0u8; 3]; 256];
+            for (inv_idx, slot) in expected_dark.iter_mut().enumerate() {
+                let t = luts.s2l[inv_idx];
+                let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
+                let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
+                let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
+                *slot = [
+                    luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
+                    luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
+                    luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
+                ];
+            }
+            let actual_dark =
+                build_duotone_lut(paper_lin, ink_lin, luts, |inv_idx| luts.s2l[inv_idx]);
+            assert_eq!(actual_dark, expected_dark);
+
+            // Reference light gray LUT
+            let mut expected_light = [[0u8; 3]; 256];
+            for (v, slot) in expected_light.iter_mut().enumerate() {
+                let s = luts.s2l[v];
+                let lum_lin = 0.2126 * s + 0.7152 * s + 0.0722 * s;
+                let t = (1.0 - lum_lin).clamp(0.0, 1.0);
+                let lr = (paper_lin[0] + dr * t).clamp(0.0, 1.0);
+                let lg = (paper_lin[1] + dg * t).clamp(0.0, 1.0);
+                let lb = (paper_lin[2] + db * t).clamp(0.0, 1.0);
+                *slot = [
+                    luts.l2s[((lr * 4095.0).round() as usize).min(4095)],
+                    luts.l2s[((lg * 4095.0).round() as usize).min(4095)],
+                    luts.l2s[((lb * 4095.0).round() as usize).min(4095)],
+                ];
+            }
+            let actual_light = build_duotone_lut(paper_lin, ink_lin, luts, |v| {
+                let s = luts.s2l[v];
+                let lum_lin = 0.2126 * s + 0.7152 * s + 0.0722 * s;
+                (1.0 - lum_lin).clamp(0.0, 1.0)
+            });
+            assert_eq!(actual_light, expected_light);
+        }
     }
-    let src_dyn = DynamicImage::ImageRgba8(src.clone());
-    let mut dst_dyn = DynamicImage::new_rgba8(tw, th);
-    let mut resizer = Resizer::new();
-    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3));
-    resizer
-        .resize(&src_dyn, &mut dst_dyn, &opts)
-        .map_err(|e| YejianError::Image(format!("Lanczos resize failed: {e}")))?;
-    Ok(dst_dyn.to_rgba8())
+}
+
+/// Width of the frosted backdrop copy that glass samples (upscaled bilinearly on the GPU).
+pub const FROST_BACKDROP_WIDTH: u32 = 240;
+
+/// Build the frosted copy of the scene backdrop that Liquid Glass samples: shrunk to
+/// [`FROST_BACKDROP_WIDTH`], blurred (σ ≈ 3.2 px there, ~20 pt on screen) and saturated
+/// ×1.35 like a CSS `backdrop-filter: blur() saturate()`.
+pub fn make_frost_backdrop(src: &RgbaImage) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let tw = FROST_BACKDROP_WIDTH.min(w.max(1));
+    let th = ((h as f32 / w.max(1) as f32) * tw as f32).round().max(1.0) as u32;
+    let small = image::imageops::thumbnail(src, tw, th);
+    let mut out = image::imageops::blur(&small, 3.2);
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+        let grey = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        let sat = |c: f32| (grey + (c - grey) * 1.35).clamp(0.0, 255.0) as u8;
+        px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
+    }
+    out
 }

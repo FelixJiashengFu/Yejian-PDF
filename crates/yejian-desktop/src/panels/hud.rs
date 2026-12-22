@@ -11,8 +11,9 @@ use crate::glass::{self, Surface};
 use crate::glass_ui;
 use crate::icons::{IconKind, draw_yejian_seal, icon_button, paint_icon, pill_button};
 use crate::panels::flight::FocusFlightController;
+use crate::shared_ui::truncate_label;
 use crate::state::{DocumentTab, FocusModeChoice, FocusTimerState, PointerTool, ZoomMode};
-use crate::style::{YejianPalette, floating_glass, kai};
+use crate::style::{YejianPalette, floating_glass};
 
 /// Screen rectangles of top-bar buttons that anchor floating popovers.
 #[derive(Debug, Clone, Copy, Default)]
@@ -102,7 +103,7 @@ pub fn show_top_bar(
                 ui,
                 &seal_resp,
                 seal_rect,
-                (seal_rect.width() * 0.3).clamp(3.0, 10.0),
+                seal_rect.width() * 0.21,
                 palette,
             );
             let fold_tip = if brand_collapsed {
@@ -134,20 +135,13 @@ pub fn show_top_bar(
                 ui.add_space(6.0);
                 glass_ui::vdivider(ui, palette, 18.0);
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(truncate_label(
-                        &t.title(),
-                        ((display_width - if script_subtitle { 826.0 } else { 740.0 }) / 14.5)
-                            .clamp(5.0, 42.0) as usize,
-                    ))
-                    .font(kai(14.5))
-                    .color(palette.text_primary),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(crate::trf!("{} 页", "{} pages", t.page_count()))
-                        .font(kai(12.0))
-                        .color(palette.text_muted),
+                let room = display_width - if script_subtitle { 846.0 } else { 780.0 };
+                crate::icons::document_label(
+                    ui,
+                    palette,
+                    &truncate_label(&t.doc.title(), (room / 14.5).clamp(5.0, 42.0) as usize),
+                    t.doc.source_format(),
+                    t.page_count(),
                 );
                 if t.tiled_mode_active && display_width >= 940.0 {
                     egui::Frame::new()
@@ -299,6 +293,11 @@ pub fn show_top_bar(
             glass_ui::capsule(ui, palette, true, |ui| {
                 if active_tab.is_some() {
                     let is_bm = active_tab.is_some_and(|t| t.is_page_bookmarked(t.current_page));
+                    let bm_tip = crate::trf!(
+                        "收藏/取消当前页书签 ({})",
+                        "Toggle bookmark on this page ({})",
+                        crate::i18n::shortcut("D")
+                    );
                     if icon_button(
                         ui,
                         if is_bm {
@@ -306,10 +305,7 @@ pub fn show_top_bar(
                         } else {
                             IconKind::Bookmark
                         },
-                        crate::i18n::tr(
-                            "收藏/取消当前页书签 (⌘D)",
-                            "Toggle bookmark on this page (⌘D)",
-                        ),
+                        &bm_tip,
                         is_bm,
                         palette,
                     )
@@ -318,10 +314,15 @@ pub fn show_top_bar(
                         actions.push(ChromeAction::ToggleBookmark);
                     }
 
+                    let search_tip = crate::trf!(
+                        "全文搜索 ({})",
+                        "Search full text ({})",
+                        crate::i18n::shortcut("F")
+                    );
                     if icon_button(
                         ui,
                         IconKind::Search,
-                        crate::i18n::tr("全文搜索 (⌘F)", "Search full text (⌘F)"),
+                        &search_tip,
                         search_open,
                         palette,
                     )
@@ -346,10 +347,15 @@ pub fn show_top_bar(
                     }
                 }
 
+                let open_tip = crate::trf!(
+                    "打开文件 ({})",
+                    "Open file ({})",
+                    crate::i18n::shortcut("O")
+                );
                 if icon_button(
                     ui,
                     IconKind::OpenFolder,
-                    crate::i18n::tr("打开 PDF 文件 (⌘O)", "Open PDF file (⌘O)"),
+                    &open_tip,
                     false,
                     palette,
                 )
@@ -442,8 +448,8 @@ pub fn show_focus_popover(
                         if !has_doc {
                             ui.label(
                                 RichText::new(crate::i18n::tr(
-                                    "打开 PDF 文档后即可启用番茄钟计时。",
-                                    "Open a PDF document to start a Pomodoro timer.",
+                                    "打开文档后即可启用番茄钟计时。",
+                                    "Open a document to start a Pomodoro timer.",
                                 ))
                                 .size(11.5)
                                 .color(palette.text_secondary),
@@ -623,11 +629,7 @@ pub fn show_more_tools_popover(
         (anchor_rect.bottom() + 10.0).min(screen.bottom() - 200.0),
     );
 
-    let toolkit_shortcut = if cfg!(target_os = "macos") {
-        "⌘K"
-    } else {
-        "Ctrl+K"
-    };
+    let toolkit_shortcut = crate::i18n::shortcut("K");
 
     let area = egui::Area::new(egui::Id::unique("yejian_more_tools_popover"))
         .fixed_pos(pos)
@@ -641,7 +643,7 @@ pub fn show_more_tools_popover(
                     ui,
                     IconKind::Toolkit,
                     crate::i18n::tr("PDF 工具箱", "PDF Toolbox"),
-                    toolkit_shortcut,
+                    &toolkit_shortcut,
                     toolkit_open,
                     true,
                     palette,
@@ -838,6 +840,7 @@ pub fn show_bottom_floating_pill(
     viewport_rect: Rect,
     page_jump_editing: &mut bool,
     page_jump_buf: &mut String,
+    page_jump_focus_requested: &mut bool,
     palette: &YejianPalette,
 ) -> Vec<ChromeAction> {
     let mut actions = Vec::new();
@@ -870,6 +873,10 @@ pub fn show_bottom_floating_pill(
                                 .desired_width(36.0)
                                 .font(egui::TextStyle::Monospace),
                         );
+                        if *page_jump_focus_requested {
+                            resp.request_focus();
+                            *page_jump_focus_requested = false;
+                        }
                         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
                         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                         if esc {
@@ -881,13 +888,13 @@ pub fn show_bottom_floating_pill(
                             *page_jump_editing = false;
                         }
                     } else {
-                        let page_label = format!("{:02}", tab.current_page);
+                        let page_label = tab.current_page.to_string();
+                        ui.spacing_mut().button_padding.x = 0.0;
                         if ui
                             .add(
                                 egui::Button::new(
                                     RichText::new(page_label)
-                                        .size(12.5)
-                                        .monospace()
+                                        .size(13.5)
                                         .strong()
                                         .color(palette.text_primary),
                                 )
@@ -898,12 +905,12 @@ pub fn show_bottom_floating_pill(
                         {
                             *page_jump_buf = tab.current_page.to_string();
                             *page_jump_editing = true;
+                            *page_jump_focus_requested = true;
                         }
                     }
                     ui.label(
-                        RichText::new(format!("/ {:02}", total))
-                            .size(12.0)
-                            .monospace()
+                        RichText::new(format!("/ {total}"))
+                            .size(13.5)
                             .color(palette.text_muted),
                     );
 
@@ -924,6 +931,11 @@ pub fn show_bottom_floating_pill(
 
                     // Zoom menu dropdown
                     let zoom_text = format!("{:.0}%", tab.effective_zoom_pct);
+                    // The label sits on the glass like the icons around it.
+                    let idle = &mut ui.visuals_mut().widgets.inactive;
+                    idle.weak_bg_fill = egui::Color32::TRANSPARENT;
+                    idle.bg_stroke = egui::Stroke::NONE;
+                    ui.spacing_mut().button_padding.x = 4.0;
                     ui.menu_button(
                         RichText::new(zoom_text)
                             .size(12.0)
@@ -1429,16 +1441,6 @@ fn pill_divider(ui: &mut Ui, palette: &YejianPalette) {
     ui.add_space(3.0);
     glass_ui::vdivider(ui, palette, 16.0);
     ui.add_space(3.0);
-}
-
-fn truncate_label(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
 }
 
 /// Floating ink toolbar above the bottom pill while handwriting is on.

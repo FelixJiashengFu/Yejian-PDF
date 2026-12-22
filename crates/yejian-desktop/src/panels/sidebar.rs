@@ -568,15 +568,21 @@ fn show_bookmarks_and_notes_tab(
         } else {
             tr("加书签", "Bookmark")
         };
+        let bm_tip = if bookmarked {
+            crate::trf!(
+                "移除本页书签 ({})",
+                "Remove bookmark ({})",
+                crate::i18n::shortcut("D")
+            )
+        } else {
+            crate::trf!(
+                "收藏本页 ({})",
+                "Bookmark this page ({})",
+                crate::i18n::shortcut("D")
+            )
+        };
         if glass_ui::chip(ui, Some(bookmark), label, bookmarked, palette, 27.0)
-            .on_hover_text(if bookmarked {
-                tr(
-                    "移除本页书签 (⌘D / Ctrl+D)",
-                    "Remove bookmark (⌘D / Ctrl+D)",
-                )
-            } else {
-                tr("收藏本页 (⌘D / Ctrl+D)", "Bookmark this page (⌘D / Ctrl+D)")
-            })
+            .on_hover_text(bm_tip)
             .clicked()
         {
             actions.push(SidebarAction::ToggleBookmarkCurrentPage);

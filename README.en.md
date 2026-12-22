@@ -10,7 +10,7 @@
 
 Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad on the web · Files never leave your device · Bundled MCP server
 
-[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.6.0/Yejian-PDF-2.6.0-mac-arm64.zip)
+[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-mac-arm64.zip)
 
 [**Open on iPad / in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -20,21 +20,52 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 
 <br>
 
-**[2.6.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.6.0)** · Adopt one of five offline 3D companions. Drag your buddy anywhere in the reading area, scroll or pinch to resize it, and pick up where you left off when you reopen the reader.
+**[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · Open EPUB, Word, Markdown, pictures, comics and source code as well as PDF, with text set as vectors. A redrawn seal and brand capsule. The pet garden gains seasons, day and night, decorations, two games, daily wishes and 16 badges. The web reader gains a table of contents, full-text search, bookmarks and rotation.
+
+**2.6.0** · Adopt one of five offline 3D companions. Drag your buddy anywhere in the reading area, scroll or pinch to resize it, and pick up where you left off when you reopen the reader.
 
 **2.5.0** · Three-capsule Liquid Glass top bar with an Interface tab, per-tab appearance isolation and debounced persistence; page-scoped ink undo/redo, clear confirmation guards, render retry cards, Web password modal, and IndexedDB handwriting storage with JSON backup; HTTP `/reader` route, instant CSS preview, bilingual zh-CN/en UI, structured MCP error codes, and stronger security/accessibility/performance across the stack.
 
 **macOS 2.4.1+** · In Finder, select one or more PDFs and choose **Open With → 页间 PDF**. Reopening a document selects its existing tab. To make it the default, select a PDF and choose **Get Info → Open with → 页间 PDF → Change All**.
 
-## 2.6 · Pet garden
+## 2.7 · More than PDF
 
-Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra. Drag your buddy around the bookshelf or reading area and scroll or pinch to resize it. Its position and size are saved. In the garden, drag to rotate and tap to pat. Offer a snack or play together to unlock goggles, a graduation cap and a star halo. Your buddy steps aside while you write.
+Drop a file on the window or press `⌘O` / `Ctrl+O`. Yejian sets it as pages on your device and shows them with the same engine, so contents, search, two-page view, inks, handwriting and bookmarks all work. The original file is never changed.
 
-The desktop app and browser keep separate local saves. The 3D garden runs offline. [Original MolAstria project](https://github.com/FelixJiashengFu/chem-research-molastria/tree/48ffd60fc936205a5b9149eb16a9a0036085fb49/public/pet) · [Asset terms](crates/yejian-desktop/assets/pet/TRADEMARKS.md)
+| Kind | Formats |
+| --- | --- |
+| Books | EPUB, FB2, TXT |
+| Documents | Word (`.docx`), Markdown, HTML, CSV, TSV |
+| Pictures and comics | PNG, JPEG, WebP, GIF, BMP, TIFF, SVG, CBZ |
+| Source code | Rust, Python, JavaScript, C/C++, Java, Go, JSON, YAML and more, set in a monospaced font |
+
+Text, formulas, tables and SVG are vectors and stay sharp at 500%. JPEG files are embedded unchanged; other pictures are stored losslessly.
+
+![An EPUB edition of Call to Arms as a two-page spread, with the new seal and brand capsule at the top left](media/v2.7/epub.webp)
+
+![Markdown notes at 230% with crisp text and formulas](media/v2.7/sharp.webp)
+
+Not supported: PowerPoint, Excel, old `.doc`, CBR, HEIC, right-to-left text and books with DRM. In the browser, Markdown and HTML files can't load pictures that sit beside them.
+
+## 2.7 · Pet garden
+
+Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra.
+
+- **A lively buddy.** It breathes, looks around, naps, reads its own book and turns towards your pointer. Drag it anywhere in the reading area; scroll or pinch to resize it.
+- **Dew for reading.** Pages, finished documents, Pomodoros and Focus Flights bring dew. Spend it on a scarf, headphones and other outfits, or on a stone lantern, a pond, a windmill or a rainbow for the garden.
+- **Seasons, day and night.** The garden follows the date and time. In winter it snows and the pond freezes. After dark the lantern and campfire glow.
+- **Two games.** *Dew catch* lasts thirty seconds. *Element pairs* asks you to match eight element symbols with their names.
+- **Wishes and badges.** Three small wishes a day, and 16 badges for reading, focus and company.
+
+The desktop app and browser keep separate local saves. The garden runs offline. [Original MolAstria project](https://github.com/FelixJiashengFu/chem-research-molastria/tree/48ffd60fc936205a5b9149eb16a9a0036085fb49/public/pet) · [Asset terms](crates/yejian-desktop/assets/pet/TRADEMARKS.md)
 
 <p>
-  <img src="media/pets/mac-adopt.webp" width="49%" alt="Choosing a pet on the bookshelf">
-  <img src="media/pets/mac-night.webp" width="49%" alt="Budi Rose wearing a graduation cap at night">
+  <img src="media/v2.7/garden.webp" width="49%" alt="Budi in a scarf in the winter garden, beside the care page and today's wishes">
+  <img src="media/v2.7/night.webp" width="49%" alt="The garden at night with Astra wearing headphones, beside the decoration shop">
+</p>
+<p>
+  <img src="media/v2.7/catch.webp" width="49%" alt="The Dew catch game">
+  <img src="media/v2.7/memory.webp" width="49%" alt="The Element pairs game">
 </p>
 
 ## 2.4 · Focus Flight
@@ -133,10 +164,11 @@ Every image was produced by the desktop app's built-in screenshot mode at 2× pi
 
 Open [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/) in Safari on iPad and choose Share → Add to Home Screen: Yejian then starts from the Home Screen like an app and works offline. The web reader is the same Rust code as the desktop app — the same liquid-glass interface, Kaishu brand capsule, 24 backdrops and 15 inks — compiled to WebAssembly and running on your device.
 
-- **Opening files**: pick a PDF from the Files app, iCloud Drive or another app's storage, or drag one in from Split View. Files open on the device and are never uploaded.
+- **Opening files**: pick a PDF, EPUB, Word document, Markdown file or picture from the Files app, iCloud Drive or another app's storage, or drag one in from Split View. Files open on the device and are never uploaded.
+- **Contents, search and bookmarks**: new in 2.7. Open contents and bookmarks from the top bar, search with `Ctrl` / `⌘` + `F`, bookmark a page with `Ctrl` / `⌘` + `D` and rotate with `Shift` + `R`.
 - **Zoom**: pinch with two fingers; the page stays anchored under your fingers. With a keyboard or trackpad, ⌘ + wheel and trackpad pinch work too.
 - **Apple Pencil**: the pencil writes as soon as it touches the page while fingers keep scrolling; handwriting is kept in the browser.
-- **Reading position**: the last page of each book and your Focus Flight passport log are kept in the browser and restored next time.
+- **Reading position**: the last page of each book, bookmarks, rotation and your Focus Flight passport log are kept in the browser and restored next time.
 - **Engine**: browsers have no PDFium, so the web reader renders with the pure-Rust Hayro engine.
 
 The source lives in [`crates/yejian-web`](crates/yejian-web); build it locally with `scripts/build_web.sh`. GitHub Actions publishes it whenever main changes.

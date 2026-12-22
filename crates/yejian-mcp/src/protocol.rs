@@ -13,6 +13,7 @@ use yejian_core::{
 use crate::config::ServerConfig;
 use crate::pdf_loader::OpenDocCache;
 use crate::prompts;
+use crate::render_cache::RenderCache;
 use crate::resources;
 use crate::tools;
 
@@ -31,6 +32,7 @@ pub struct McpServer {
     pub annotation_store: AnnotationStore,
     pub stats_store: ReadingStatsStore,
     pub open_doc_cache: OpenDocCache,
+    pub render_cache: RenderCache,
 }
 
 impl McpServer {
@@ -60,6 +62,7 @@ impl McpServer {
             annotation_store,
             stats_store,
             open_doc_cache: OpenDocCache::new(6),
+            render_cache: RenderCache::default(),
         }
     }
 
