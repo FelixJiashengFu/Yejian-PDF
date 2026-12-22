@@ -187,25 +187,6 @@ pub fn sync_document_lang(lang: crate::i18n::Lang) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_document_lang(_lang: crate::i18n::Lang) {}
 
-/// Announce a polite status update to screen readers via `#yejian_a11y_status`.
-#[cfg(target_arch = "wasm32")]
-pub fn announce_status(msg: &str) {
-    let Some(el) = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id("yejian_a11y_status"))
-    else {
-        return;
-    };
-    // Clear first so repeated identical messages still trigger live-region announcements.
-    if el.text_content().as_deref() == Some(msg) {
-        el.set_text_content(Some(""));
-    }
-    el.set_text_content(Some(msg));
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn announce_status(_msg: &str) {}
-
 // Share one download path for GLB mascots and handwriting backups. Blob copies
 // the bytes synchronously before wasm-bindgen releases the borrowed slice.
 #[cfg(target_arch = "wasm32")]
