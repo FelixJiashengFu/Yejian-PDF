@@ -97,59 +97,88 @@ pub fn parse_allowed_dirs(raw: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Lexicographically clean `.` and `..` from a path without touching the filesystem.
-fn lexically_clean(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
-                    out.pop();
-                } else if !out.is_absolute() {
-                    out.push(comp);
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
+/// Maximum symlink resolution hops permitted while canonicalizing a local path.
+const MAX_SYMLINK_DEPTH: usize = 40;
+
+/// Resolve an absolute path with symlink-aware canonicalization across existing and
+/// dangling symlink components so symlinks cannot escape `allowed_dirs` even for
+/// not-yet-created output paths.
+pub(crate) fn canonicalize_deepest(path: &Path) -> Result<PathBuf> {
+    canonicalize_deepest_inner(path, 0)
 }
 
-/// Resolve an absolute path with realpath canonicalization on the deepest existing ancestor
-/// so symlinks cannot escape `allowed_dirs` even for not-yet-created output paths.
-fn canonicalize_deepest(path: &Path) -> Result<PathBuf> {
+fn canonicalize_deepest_inner(path: &Path, depth: usize) -> Result<PathBuf> {
+    if depth > MAX_SYMLINK_DEPTH {
+        return Err(YejianError::InvalidPath(
+            "Too many levels of symbolic links / 符号链接层级过多或存在循环".to_string(),
+        ));
+    }
+
     let abs = if path.is_absolute() {
-        lexically_clean(path)
+        path.to_path_buf()
     } else {
-        let cwd = std::env::current_dir()?;
-        lexically_clean(&cwd.join(path))
+        std::env::current_dir()?.join(path)
     };
 
     if let Ok(real) = fs::canonicalize(&abs) {
         return Ok(real);
     }
 
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut cursor = abs.as_path();
-    while let Some(name) = cursor.file_name() {
-        tail.push(name.to_os_string());
-        match cursor.parent() {
-            Some(parent) => {
-                cursor = parent;
-                if let Ok(real_ancestor) = fs::canonicalize(cursor) {
-                    let mut resolved = real_ancestor;
-                    for seg in tail.into_iter().rev() {
-                        resolved.push(seg);
-                    }
-                    return Ok(lexically_clean(&resolved));
+    let components: Vec<Component<'_>> = abs.components().collect();
+    let mut current = PathBuf::new();
+
+    for (idx, comp) in components.iter().enumerate() {
+        match comp {
+            Component::Prefix(prefix) => current.push(prefix.as_os_str()),
+            Component::RootDir => current.push(Component::RootDir),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(current.components().next_back(), Some(Component::Normal(_))) {
+                    current.pop();
+                } else if !current.is_absolute() {
+                    current.push(comp);
                 }
             }
-            None => break,
+            Component::Normal(seg) => {
+                let candidate = current.join(seg);
+                match fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        let target = fs::read_link(&candidate)?;
+                        let mut next_path = if target.is_absolute() {
+                            target
+                        } else {
+                            current.join(target)
+                        };
+                        for rem in &components[idx + 1..] {
+                            next_path.push(rem);
+                        }
+                        return canonicalize_deepest_inner(&next_path, depth + 1);
+                    }
+                    Ok(_) => {
+                        current = fs::canonicalize(&candidate).unwrap_or(candidate);
+                    }
+                    Err(_) => {
+                        current = candidate;
+                    }
+                }
+            }
         }
     }
 
-    Ok(abs)
+    Ok(current)
+}
+
+pub(crate) fn ensure_path_inside_canonical_dir(
+    path: &Path,
+    canonical_base_dir: &Path,
+) -> Result<PathBuf> {
+    let resolved = canonicalize_deepest(path)?;
+    if !is_path_inside_dir(&resolved, canonical_base_dir) {
+        return Err(YejianError::PathDenied {
+            path: path.display().to_string(),
+        });
+    }
+    Ok(resolved)
 }
 
 fn is_path_inside_dir(target: &Path, base_dir: &Path) -> bool {
@@ -512,7 +541,10 @@ pub fn timing_safe_equal_strings(a: &str, b: &str) -> bool {
 
 /// Atomically persist bytes to `path` via a same-directory temporary file + rename.
 pub fn atomic_write_file(path: &Path, data: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(parent)?;
 
     let file_name = path
@@ -526,10 +558,18 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> Result<()> {
     );
     let tmp_path = parent.join(tmp_name);
 
-    {
-        let mut f = fs::File::create(&tmp_path)?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         f.write_all(data)?;
         f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
     }
 
     if let Err(err) = fs::rename(&tmp_path, path) {

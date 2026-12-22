@@ -2452,3 +2452,155 @@ fn page_range_and_reading_stats_limits_enforced() {
     let book = stats.get_book_stats(&doc_key).unwrap();
     assert_eq!(book.pages_visited.len(), MAX_TRACKED_VISITED_PAGES);
 }
+
+#[cfg(unix)]
+#[test]
+fn dangling_symlinks_and_loops_blocked_by_resolve_safe_local_path() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let allowed_slice = std::slice::from_ref(&allowed);
+
+    // 1. Dangling absolute file symlink escaping allowed_dirs
+    let abs_escape = allowed.join("dangling-abs.pdf");
+    symlink(outside.join("new-abs.pdf"), &abs_escape).unwrap();
+    assert!(matches!(
+        resolve_safe_local_path(abs_escape.to_str().unwrap(), allowed_slice),
+        Err(YejianError::PathDenied { .. })
+    ));
+
+    // 2. Dangling relative file symlink escaping allowed_dirs
+    let rel_escape = allowed.join("dangling-rel.pdf");
+    symlink("../outside/new-rel.pdf", &rel_escape).unwrap();
+    assert!(matches!(
+        resolve_safe_local_path(rel_escape.to_str().unwrap(), allowed_slice),
+        Err(YejianError::PathDenied { .. })
+    ));
+
+    // 3. Dangling intermediate directory symlink escaping allowed_dirs
+    let dir_escape = allowed.join("dangling-dir");
+    symlink(outside.join("missing-dir"), &dir_escape).unwrap();
+    let nested_under_dir_escape = dir_escape.join("sub").join("out.pdf");
+    assert!(matches!(
+        resolve_safe_local_path(nested_under_dir_escape.to_str().unwrap(), allowed_slice),
+        Err(YejianError::PathDenied { .. })
+    ));
+
+    // 4. Symlink chain ending outside allowed_dirs
+    let chain_b = allowed.join("chain-b.pdf");
+    let chain_a = allowed.join("chain-a.pdf");
+    symlink("../outside/chained.pdf", &chain_b).unwrap();
+    symlink(&chain_b, &chain_a).unwrap();
+    assert!(matches!(
+        resolve_safe_local_path(chain_a.to_str().unwrap(), allowed_slice),
+        Err(YejianError::PathDenied { .. })
+    ));
+
+    // 5. Symlink + `..` traversal escaping allowed_dirs
+    let sub_link = allowed.join("sub-link");
+    symlink(outside.join("sub"), &sub_link).unwrap();
+    let dotdot_escape = sub_link.join("..").join("escaped.pdf");
+    assert!(matches!(
+        resolve_safe_local_path(dotdot_escape.to_str().unwrap(), allowed_slice),
+        Err(YejianError::PathDenied { .. })
+    ));
+
+    // 6. Self-referential and mutual symlink loops rejected cleanly with InvalidPath
+    let self_loop = allowed.join("self-loop.pdf");
+    symlink(&self_loop, &self_loop).unwrap();
+    assert!(matches!(
+        resolve_safe_local_path(self_loop.to_str().unwrap(), allowed_slice),
+        Err(YejianError::InvalidPath(_))
+    ));
+
+    let loop_a = allowed.join("loop-a.pdf");
+    let loop_b = allowed.join("loop-b.pdf");
+    symlink(&loop_b, &loop_a).unwrap();
+    symlink(&loop_a, &loop_b).unwrap();
+    assert!(matches!(
+        resolve_safe_local_path(loop_a.to_str().unwrap(), allowed_slice),
+        Err(YejianError::InvalidPath(_))
+    ));
+
+    // 7. Valid dangling symlink whose target stays inside allowed_dirs is permitted
+    let internal_dangling = allowed.join("internal-link.pdf");
+    symlink("nested/created.pdf", &internal_dangling).unwrap();
+    let resolved = resolve_safe_local_path(internal_dangling.to_str().unwrap(), allowed_slice)
+        .expect("dangling symlink staying inside allowed_dirs should be allowed");
+    assert!(resolved.ends_with(std::path::Path::new("nested").join("created.pdf")));
+}
+
+#[cfg(unix)]
+#[test]
+fn toolkit_writes_do_not_follow_dangling_symlinks_outside_allowed_dirs() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let sample = allowed.join("sample.pdf");
+    fs::copy(sample_pdf_path(), &sample).unwrap();
+
+    // 1. Direct extract_pages against a dangling symlink replaces the symlink atomically
+    //    without creating any file at the external target.
+    let extract_outside = outside.join("extract-canary.pdf");
+    let extract_link = allowed.join("extract-link.pdf");
+    symlink(&extract_outside, &extract_link).unwrap();
+    extract_pages(&sample, &extract_link, "1").unwrap();
+    assert!(
+        !extract_outside.exists(),
+        "extract_pages must not create a file at the external symlink target"
+    );
+    assert!(
+        !fs::symlink_metadata(&extract_link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "atomic rename should replace the symlink with a regular file"
+    );
+
+    // 2. Direct merge_pdfs against a dangling symlink never writes to the external target.
+    let merge_outside = outside.join("merge-canary.pdf");
+    let merge_link = allowed.join("merge-link.pdf");
+    symlink(&merge_outside, &merge_link).unwrap();
+    merge_pdfs(&[sample.as_path(), sample.as_path()], &merge_link, false).unwrap();
+    assert!(
+        !merge_outside.exists(),
+        "merge_pdfs must not create a file at the external symlink target"
+    );
+
+    // 3. Direct rotate_pages_and_save against a dangling symlink never writes to the external target.
+    let rotate_outside = outside.join("rotate-canary.pdf");
+    let rotate_link = allowed.join("rotate-link.pdf");
+    symlink(&rotate_outside, &rotate_link).unwrap();
+    rotate_pages_and_save(&sample, &rotate_link, Some("1"), 90).unwrap();
+    assert!(
+        !rotate_outside.exists(),
+        "rotate_pages_and_save must not create a file at the external symlink target"
+    );
+
+    // 4. split_pdf rejects a pre-existing dangling symlink matching `<stem>_part001.pdf`
+    //    escaping output_dir with PathDenied and creates no external file.
+    let split_dir = allowed.join("split-out");
+    fs::create_dir_all(&split_dir).unwrap();
+    let split_outside = outside.join("split-canary.pdf");
+    let part1_link = split_dir.join("sample_part001.pdf");
+    symlink(&split_outside, &part1_link).unwrap();
+    let err = split_pdf(&sample, &split_dir, SplitMode::SinglePages)
+        .expect_err("split_pdf must reject part filename symlink escaping output_dir");
+    assert!(
+        matches!(err, YejianError::PathDenied { .. }),
+        "expected PathDenied, got: {err:?}"
+    );
+    assert!(
+        !split_outside.exists(),
+        "split_pdf must not create a file at the external symlink target"
+    );
+}
