@@ -5347,6 +5347,7 @@ dependencies = [
  "regex",
  "roxmltree",
  "rustybuzz",
+ "self_cell",
  "serde",
  "serde_json",
  "sha2",
