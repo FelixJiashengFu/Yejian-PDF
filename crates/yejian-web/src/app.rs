@@ -2518,6 +2518,24 @@ impl eframe::App for WebReaderApp {
         ) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let no_alt = !i.modifiers.alt;
+            let redo = (cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                || (i.modifiers.ctrl
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::Y));
+            let zoom_in = (cmd
+                && no_alt
+                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Equals), allow_single_key)
+                || shortcut_pressed_allow_shift(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::Plus),
+                    allow_single_key,
+                );
+            let zoom_out = (cmd && no_alt && i.key_pressed(egui::Key::Minus))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Minus), allow_single_key);
+            let zoom_reset = (cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0))
+                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Num0), allow_single_key);
             (
                 i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
                 i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
@@ -2525,12 +2543,11 @@ impl eframe::App for WebReaderApp {
                 shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
                 i.key_pressed(egui::Key::Escape),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                redo,
                 cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::O),
-                cmd && no_alt
-                    && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
-                cmd && no_alt && i.key_pressed(egui::Key::Minus),
-                cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0),
+                zoom_in,
+                zoom_out,
+                zoom_reset,
             )
         });
         let typing = ctx.egui_wants_keyboard_input();
@@ -2629,6 +2646,22 @@ fn shortcut_pressed(
         return false;
     }
     let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
+    let alt_shift = modifiers.alt && modifiers.shift;
+    bare || alt_shift
+}
+
+/// Variant of [`shortcut_pressed`] for keys that may require `Shift` on standard keyboard layouts
+/// (such as `+` via `Shift+=`): bare or `Shift+<key>` when `single_key_shortcuts` is enabled,
+/// or `Alt+Shift+<key>` regardless of the bare-key toggle.
+fn shortcut_pressed_allow_shift(
+    modifiers: egui::Modifiers,
+    key_pressed: bool,
+    single_key_shortcuts: bool,
+) -> bool {
+    if !key_pressed || modifiers.command || modifiers.ctrl {
+        return false;
+    }
+    let bare = single_key_shortcuts && !modifiers.alt;
     let alt_shift = modifiers.alt && modifiers.shift;
     bare || alt_shift
 }
@@ -3300,5 +3333,32 @@ mod tests {
         assert_eq!(s.last_pages.len(), 200);
         assert!(!s.last_pages.contains_key("legacy-001.pdf::10"));
         assert!(s.last_pages.contains_key("legacy-210.pdf::10"));
+    }
+
+    #[test]
+    fn shortcut_pressed_allow_shift_handles_plus_and_alt_shift_fallback() {
+        let none = egui::Modifiers::NONE;
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        assert!(shortcut_pressed_allow_shift(none, true, true));
+        assert!(shortcut_pressed_allow_shift(shift, true, true));
+        assert!(shortcut_pressed_allow_shift(alt_shift, true, true));
+        assert!(!shortcut_pressed_allow_shift(ctrl, true, true));
+
+        assert!(!shortcut_pressed_allow_shift(none, true, false));
+        assert!(!shortcut_pressed_allow_shift(shift, true, false));
+        assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
     }
 }

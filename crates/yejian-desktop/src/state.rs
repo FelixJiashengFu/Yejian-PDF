@@ -226,6 +226,9 @@ pub struct InterfacePreferences {
     pub script_subtitle: bool,
     /// Brand capsule folded down to the seal (click the seal to unfold).
     pub brand_collapsed: bool,
+    /// Allow bare single-key shortcuts (`P`, `B`, `T`, `D`, `F`, `R`, `G`, `+`, `-`, `0`).
+    /// When false, `Alt+Shift+<key>` chords remain active (WCAG 2.2 SC 2.1.4).
+    pub single_key_shortcuts: bool,
 }
 
 impl Default for InterfacePreferences {
@@ -235,6 +238,7 @@ impl Default for InterfacePreferences {
             language: crate::i18n::Lang::Zh,
             script_subtitle: true,
             brand_collapsed: false,
+            single_key_shortcuts: true,
         }
     }
 }

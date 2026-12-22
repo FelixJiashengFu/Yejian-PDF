@@ -263,6 +263,9 @@ pub struct GlobalPreferences {
     /// The brand capsule is folded down to just the seal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand_collapsed: Option<bool>,
+    /// Whether bare single-key reader shortcuts are enabled (WCAG 2.2 SC 2.1.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_key_shortcuts: Option<bool>,
     /// Position and size of the focus timer window: [x, y, width, height] in points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer_rect: Option<[f32; 4]>,
@@ -309,6 +312,7 @@ impl Default for GlobalPreferences {
             language: None,
             script_subtitle: None,
             brand_collapsed: None,
+            single_key_shortcuts: None,
             timer_rect: None,
         }
     }
@@ -338,6 +342,7 @@ pub struct GlobalPreferencesPatch {
     pub language: Option<String>,
     pub script_subtitle: Option<bool>,
     pub brand_collapsed: Option<bool>,
+    pub single_key_shortcuts: Option<bool>,
     pub timer_rect: Option<[f32; 4]>,
 }
 
@@ -576,6 +581,9 @@ impl ReadingMemoryStore {
             }
             if let Some(v) = patch.brand_collapsed {
                 p.brand_collapsed = Some(v);
+            }
+            if let Some(v) = patch.single_key_shortcuts {
+                p.single_key_shortcuts = Some(v);
             }
             if let Some(v) = patch.timer_rect {
                 p.timer_rect = Some(v);

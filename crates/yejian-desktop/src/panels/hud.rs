@@ -839,6 +839,7 @@ pub fn show_bottom_floating_pill(
     viewport_rect: Rect,
     page_jump_editing: &mut bool,
     page_jump_buf: &mut String,
+    page_jump_focus_requested: &mut bool,
     palette: &YejianPalette,
 ) -> Vec<ChromeAction> {
     let mut actions = Vec::new();
@@ -871,6 +872,10 @@ pub fn show_bottom_floating_pill(
                                 .desired_width(36.0)
                                 .font(egui::TextStyle::Monospace),
                         );
+                        if *page_jump_focus_requested {
+                            resp.request_focus();
+                            *page_jump_focus_requested = false;
+                        }
                         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
                         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                         if esc {
@@ -899,6 +904,7 @@ pub fn show_bottom_floating_pill(
                         {
                             *page_jump_buf = tab.current_page.to_string();
                             *page_jump_editing = true;
+                            *page_jump_focus_requested = true;
                         }
                     }
                     ui.label(
