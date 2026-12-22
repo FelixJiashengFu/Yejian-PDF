@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use image::RgbaImage;
 use yejian_core::{
-    AnnotationStore, BACKGROUNDS, BackendKind, BookReadingStats, BookmarkEntry, DocumentMemory,
+    AnnotationStore, BACKGROUNDS, BookReadingStats, BookmarkEntry, DocumentMemory,
     DocumentMemoryPatch, FlightLogStore, GlobalPreferencesPatch, HighlightColor, HighlightEntry,
     NewReadingSession, NormRect, PageNoteEntry, PdfEngine, ReadingMemoryStore, ReadingStatsStore,
     SearchOptions, YejianError, clear_strokes_on_page, current_unix_secs_f64,
@@ -411,16 +411,6 @@ impl YejianDesktopApp {
             qa_mode,
             qa_state,
         };
-
-        if app.engine.backend_kind() == BackendKind::HayroFallback && !app.qa_mode {
-            app.push_toast(
-                crate::i18n::tr(
-                    "未检测到 libpdfium，已自动切换至纯 Rust Hayro 渲染引擎",
-                    "libpdfium not found; switched to the pure-Rust Hayro engine",
-                ),
-                false,
-            );
-        }
 
         // Open initial document from CLI synchronously so CLI overrides (--page, --zoom,
         // --layout, --search) and --qa-screenshot remain deterministic.
@@ -2999,7 +2989,6 @@ impl eframe::App for YejianDesktopApp {
                         &self.recent_books,
                         &self.recent_memories,
                         &palette,
-                        self.engine.backend_name(),
                     );
                 }
             });

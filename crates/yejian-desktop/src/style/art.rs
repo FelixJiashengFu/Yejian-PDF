@@ -149,7 +149,7 @@ pub fn frontispiece(ui: &mut Ui, width: f32, palette: &YejianPalette) -> Option<
                     palette,
                     h,
                 )
-                .on_hover_text("⌘O / Ctrl+O")
+                .on_hover_text(crate::i18n::shortcut("O"))
                 .clicked()
                 {
                     action = Some(StartAction::Open);

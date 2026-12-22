@@ -25,7 +25,6 @@ pub fn show_welcome_shelf(
     recent_books: &[BookReadingStats],
     recent_memories: &[DocumentMemory],
     palette: &YejianPalette,
-    backend_name: &str,
 ) -> Vec<WelcomeAction> {
     let mut actions = Vec::new();
     let full_rect = ui.available_rect_before_wrap();
@@ -48,8 +47,14 @@ pub fn show_welcome_shelf(
                     }
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new(crate::trf!("拖入文件即可阅读：PDF、EPUB、Word、Markdown、图片、漫画、代码   ·   本地渲染  {backend_name}", "Drop a file: PDF, EPUB, Word, Markdown, pictures, comics, code   ·   Rendered locally with {backend_name}"))
-                   .size(12.0).color(palette.text_secondary));
+                ui.label(
+                    RichText::new(crate::i18n::tr(
+                        "拖入文件即可阅读：PDF、EPUB、Word、Markdown、图片、漫画、代码   ·   本机离线渲染",
+                        "Drop a file: PDF, EPUB, Word, Markdown, pictures, comics, code   ·   Rendered on this device",
+                    ))
+                    .size(12.0)
+                    .color(palette.text_secondary),
+                );
                 ui.add_space(24.0);
 
                 // Recent Books Shelf (merges stats + memory entries with valid local file paths)
@@ -63,13 +68,6 @@ pub fn show_welcome_shelf(
                                     .strong()
                                     .color(palette.text_primary),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new("RECENTLY READ")
-                                        .size(10.0)
-                                        .color(palette.text_muted),
-                                );
-                            });
                         });
                         ui.add_space(8.0);
 
@@ -146,8 +144,15 @@ pub fn show_welcome_shelf(
                 }
 
                 ui.add_space(28.0);
+                let shortcut_hint = crate::trf!(
+                    "{} 打开    B 外观    T 侧栏    D 双页    {} 搜索    G 飞行    R 阅读尺    {} 工具箱    F 全屏",
+                    "{} Open    B Look    T Sidebar    D Spread    {} Find    G Flight    R Ruler    {} Tools    F Full screen",
+                    crate::i18n::shortcut("O"),
+                    crate::i18n::shortcut("F"),
+                    crate::i18n::shortcut("K"),
+                );
                 ui.label(
-                    RichText::new(crate::i18n::tr("⌘O 打开    B 外观    T 侧栏    D 双页    ⌘F 搜索    G 飞行    R 阅读尺    ⌘K 工具箱    F 全屏", "⌘O Open    B Look    T Sidebar    D Spread    ⌘F Find    G Flight    R Ruler    ⌘K Tools    F Full screen"))
+                    RichText::new(shortcut_hint)
                         .size(11.0)
                         .color(palette.text_muted),
                 );
