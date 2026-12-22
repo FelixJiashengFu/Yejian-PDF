@@ -664,21 +664,32 @@ impl YejianDesktopApp {
         }
     }
 
-    /// Queue a non-blocking document open on [`RenderWorkerPool`].
-    /// Deduplicates in-flight opens by normalized path and activates an already-open tab immediately.
-    fn open_pdf_path(&mut self, path: &Path, password: Option<&str>, skip_memory_restore: bool) {
-        let normalized = normalize_document_path(path);
-        if let Some(existing_idx) = self.tabs.iter().position(|t| {
+    fn find_open_tab_by_normalized_path(&self, normalized: &Path) -> Option<usize> {
+        self.tabs.iter().position(|t| {
             t.file_path
                 .as_deref()
                 .map(normalize_document_path)
                 .as_deref()
-                == Some(normalized.as_path())
-        }) {
-            if self.active_tab != existing_idx {
-                self.active_tab = existing_idx;
-                self.invalidate_background();
-            }
+                == Some(normalized)
+        })
+    }
+
+    fn focus_open_tab_by_normalized_path(&mut self, normalized: &Path) -> bool {
+        let Some(existing_idx) = self.find_open_tab_by_normalized_path(normalized) else {
+            return false;
+        };
+        if self.active_tab != existing_idx {
+            self.active_tab = existing_idx;
+            self.invalidate_background();
+        }
+        true
+    }
+
+    /// Queue a non-blocking document open on [`RenderWorkerPool`].
+    /// Deduplicates in-flight opens by normalized path and activates an already-open tab immediately.
+    fn open_pdf_path(&mut self, path: &Path, password: Option<&str>, skip_memory_restore: bool) {
+        let normalized = normalize_document_path(path);
+        if self.focus_open_tab_by_normalized_path(&normalized) {
             return;
         }
 
@@ -703,17 +714,7 @@ impl YejianDesktopApp {
         skip_memory_restore: bool,
     ) {
         let normalized = normalize_document_path(path);
-        if let Some(existing_idx) = self.tabs.iter().position(|t| {
-            t.file_path
-                .as_deref()
-                .map(normalize_document_path)
-                .as_deref()
-                == Some(normalized.as_path())
-        }) {
-            if self.active_tab != existing_idx {
-                self.active_tab = existing_idx;
-                self.invalidate_background();
-            }
+        if self.focus_open_tab_by_normalized_path(&normalized) {
             return;
         }
 
@@ -763,13 +764,7 @@ impl YejianDesktopApp {
     }
 
     fn finish_opened_document(&mut self, bundle: OpenedDocumentBundle, sync_persist: bool) {
-        if let Some(existing_idx) = self.tabs.iter().position(|t| {
-            t.file_path
-                .as_deref()
-                .map(normalize_document_path)
-                .as_deref()
-                == Some(bundle.normalized_path.as_path())
-        }) {
+        if let Some(existing_idx) = self.find_open_tab_by_normalized_path(&bundle.normalized_path) {
             self.active_tab = existing_idx;
             return;
         }
@@ -923,40 +918,18 @@ impl YejianDesktopApp {
         if self.qa_mode {
             return;
         }
+        let Some((doc_key, patch)) = self.build_tab_memory_patch(idx) else {
+            return;
+        };
+        let _ = self.memory_store.save_document(&doc_key, patch);
+
         let Some(tab) = self.tabs.get(idx) else {
             return;
         };
-        let patch = DocumentMemoryPatch {
-            file_name: Some(tab.doc.file_name().to_string()),
-            file_size_bytes: Some(tab.doc.file_size_bytes()),
-            last_page: Some(tab.current_page),
-            total_pages: Some(tab.page_count()),
-            scroll_ratio: Some(tab.scroll_ratio),
-            zoom: Some(tab.effective_zoom_pct.round() as u32),
-            background: Some(
-                tab.appearance
-                    .background_id
-                    .clone()
-                    .unwrap_or_else(|| "none".to_string()),
-            ),
-            paper_ink: Some(tab.appearance.paper_ink.id.clone()),
-            custom_paper_color: Some(tab.appearance.custom_paper_hex.clone()),
-            custom_ink_color: Some(tab.appearance.custom_ink_hex.clone()),
-            note: None,
-            file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
-            rotation: Some(tab.rotation),
-            preserve_images: Some(tab.appearance.preserve_images),
-            smart_diagram_adaptive: Some(tab.appearance.smart_diagram_adaptive),
-            contrast: Some(tab.appearance.contrast),
-            gamma: Some(tab.appearance.gamma),
-            sharpen: Some(tab.appearance.sharpen),
-        };
-        let _ = self.memory_store.save_document(tab.doc.doc_key(), patch);
-
         let duration_secs = tab.session_start_instant.elapsed().as_secs();
         if duration_secs >= 3 || tab.session_visited_pages.len() > 1 {
             let _ = self.stats_store.record_session(NewReadingSession {
-                doc_key: tab.doc.doc_key().to_string(),
+                doc_key,
                 file_name: tab.doc.file_name().to_string(),
                 file_path: tab.file_path.as_ref().map(|p| p.display().to_string()),
                 total_pages: tab.page_count(),
@@ -3888,5 +3861,163 @@ mod tests {
         out.textures_delta.clear();
         assert!(actions.is_empty());
         assert_eq!(interface.ui_tone, UiTone::Auto);
+    }
+
+    #[test]
+    fn duplicate_open_paths_focus_existing_tab_without_opening_duplicate() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-dup-open-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_a = dir.join("alpha.pdf");
+        let pdf_b = dir.join("beta.pdf");
+        std::fs::write(&pdf_a, SAMPLE_PDF_BYTES).unwrap();
+        std::fs::write(&pdf_b, SAMPLE_PDF_BYTES).unwrap();
+
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_a, None, false);
+        app.open_pdf_path_sync(&pdf_b, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+
+        let dummy_bg_key = || BackgroundCacheKey {
+            preset_id: Some("sea_salt".into()),
+            custom_image_rev: 0,
+            width: 800,
+            height: 600,
+            dim_q: 0,
+            blur_q: 0,
+        };
+
+        // Re-opening tab 0 via an unnormalized equivalent path in open_pdf_path_sync
+        // focuses tab 0, invalidates background, and does not add a duplicate tab.
+        let pdf_a_alt = dir.join(".").join("alpha.pdf");
+        app.bg_cache_key = Some(dummy_bg_key());
+        app.open_pdf_path_sync(&pdf_a_alt, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.bg_cache_key.is_none());
+
+        // Re-opening the already-active tab 0 does not invalidate background.
+        app.bg_cache_key = Some(dummy_bg_key());
+        app.open_pdf_path(&pdf_a_alt, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.bg_cache_key.is_some());
+
+        // Re-opening inactive tab 1 via open_pdf_path focuses tab 1 and invalidates background.
+        let pdf_b_alt = dir.join(".").join("beta.pdf");
+        app.open_pdf_path(&pdf_b_alt, None, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert!(app.bg_cache_key.is_none());
+
+        // Completing an async open for an already-open document focuses the existing tab
+        // without adding a duplicate or invalidating the background.
+        let doc_a = app.engine.open_file(&pdf_a, None).unwrap();
+        let (page_sizes_pt, outline) = collect_document_metadata(&doc_a);
+        app.bg_cache_key = Some(dummy_bg_key());
+        app.finish_opened_document(
+            OpenedDocumentBundle {
+                normalized_path: normalize_document_path(&pdf_a_alt),
+                path: pdf_a_alt,
+                doc: doc_a,
+                page_sizes_pt,
+                outline,
+                annotations: Default::default(),
+                memory: None,
+                skip_memory_restore: false,
+            },
+            false,
+        );
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.bg_cache_key.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_tab_session_and_memory_persists_all_fields_via_build_tab_memory_patch() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-record-memory-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("memory-check.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path_sync(&pdf_path, None, false);
+        assert_eq!(app.tabs.len(), 1);
+
+        {
+            let tab = &mut app.tabs[0];
+            tab.current_page = 1;
+            tab.scroll_ratio = 0.42;
+            tab.effective_zoom_pct = 135.4;
+            tab.rotation = yejian_core::PageRotation::Deg90;
+            tab.appearance.background_id = Some("ink_night".into());
+            tab.appearance.paper_ink = resolve_paper_ink(Some("night"), None, None).unwrap();
+            tab.appearance.custom_paper_hex = "#112233".into();
+            tab.appearance.custom_ink_hex = "#ddeeff".into();
+            tab.appearance.preserve_images = false;
+            tab.appearance.smart_diagram_adaptive = true;
+            tab.appearance.contrast = 1.15;
+            tab.appearance.gamma = 0.92;
+            tab.appearance.sharpen = 0.35;
+        }
+
+        // qa_mode prevents persistence.
+        let (expected_key, expected_patch) = app.build_tab_memory_patch(0).unwrap();
+        app.qa_mode = true;
+        app.record_tab_session_and_memory(0);
+        app.qa_mode = false;
+        let before_save = app.memory_store.get_document(&expected_key);
+        assert_ne!(
+            before_save.as_ref().and_then(|m| m.rotation),
+            expected_patch.rotation
+        );
+        assert_ne!(
+            before_save.as_ref().and_then(|m| m.zoom),
+            expected_patch.zoom
+        );
+
+        // Out-of-bounds index is a safe no-op.
+        app.record_tab_session_and_memory(99);
+
+        app.record_tab_session_and_memory(0);
+
+        let saved = app.memory_store.get_document(&expected_key).unwrap();
+        assert_eq!(Some(saved.file_name), expected_patch.file_name);
+        assert_eq!(Some(saved.file_size_bytes), expected_patch.file_size_bytes);
+        assert_eq!(Some(saved.last_page), expected_patch.last_page);
+        assert_eq!(saved.total_pages, expected_patch.total_pages);
+        assert_eq!(saved.scroll_ratio, expected_patch.scroll_ratio);
+        assert_eq!(saved.zoom, expected_patch.zoom);
+        assert_eq!(saved.background, expected_patch.background);
+        assert_eq!(saved.paper_ink, expected_patch.paper_ink);
+        assert_eq!(saved.custom_paper_color, expected_patch.custom_paper_color);
+        assert_eq!(saved.custom_ink_color, expected_patch.custom_ink_color);
+        assert_eq!(saved.file_path, expected_patch.file_path);
+        assert_eq!(saved.rotation, expected_patch.rotation);
+        assert_eq!(saved.preserve_images, expected_patch.preserve_images);
+        assert_eq!(
+            saved.smart_diagram_adaptive,
+            expected_patch.smart_diagram_adaptive
+        );
+        assert_eq!(saved.contrast, expected_patch.contrast);
+        assert_eq!(saved.gamma, expected_patch.gamma);
+        assert_eq!(saved.sharpen, expected_patch.sharpen);
+        assert_eq!(saved.note, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
