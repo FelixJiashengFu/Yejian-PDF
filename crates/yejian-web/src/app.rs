@@ -1561,10 +1561,13 @@ impl WebReaderApp {
                         }
                         let page_font_size = if small { 13.0 } else { 15.0 };
                         if self.page_jump_editing {
-                            let resp = ui.add(
+                            let resp = glass_ui::labeled_text_edit(
+                                ui,
                                 egui::TextEdit::singleline(&mut self.page_jump_buf)
                                     .desired_width(if small { 28.0 } else { 36.0 })
                                     .font(egui::TextStyle::Monospace),
+                                tr("跳转页码", "Jump to page number"),
+                                palette,
                             );
                             if self.page_jump_focus_requested {
                                 resp.request_focus();
@@ -2175,12 +2178,15 @@ impl WebReaderApp {
                         });
 
                         ui.add_space(10.0);
-                        let resp = ui.add(
+                        let resp = glass_ui::labeled_text_edit(
+                            ui,
                             egui::TextEdit::singleline(&mut modal.password_input)
                                 .password(true)
                                 .desired_width(f32::INFINITY)
                                 .margin(Margin::symmetric(12, 8))
                                 .hint_text(tr("输入打开密码", "Enter the PDF password")),
+                            tr("PDF 打开密码", "PDF password"),
+                            palette,
                         );
                         if modal.focus_requested {
                             resp.request_focus();

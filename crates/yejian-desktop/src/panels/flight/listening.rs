@@ -61,7 +61,7 @@ pub(super) fn panel(
             });
         });
         let mut level = prefs.volume as f32;
-        let slider = glass_ui::slider(ui, &mut level, 0.0..=100.0, palette);
+        let slider = glass_ui::slider_labeled(ui, &mut level, 0.0..=100.0, tr("音量", "Volume"), palette);
         if slider.changed() {
             prefs.volume = level.round() as u8;
         }

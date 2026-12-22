@@ -1048,7 +1048,14 @@ fn show_boarding_takeoff_bar(
 ) {
     let compact = ui.available_width() < 390.0;
     ui.horizontal(|ui| {
-        if glass_ui::switch(ui, &mut ctrl.auto_hide_on_takeoff, palette).changed() {
+        if glass_ui::switch_labeled(
+            ui,
+            &mut ctrl.auto_hide_on_takeoff,
+            tr("起飞后收起面板，专注阅读", "Minimize on takeoff"),
+            palette,
+        )
+        .changed()
+        {
             ctrl.sync_prefs_to_log();
             actions.push(FlightUiAction::PersistLog);
         }
@@ -1133,7 +1140,7 @@ fn show_route_and_duration_controls(
                     from.city_zh
                 }
             );
-            egui::ComboBox::from_id_salt("yejian_flight_from")
+            let from_resp = egui::ComboBox::from_id_salt("yejian_flight_from")
                 .width(city_width)
                 .truncate()
                 .selected_text(from_text)
@@ -1157,9 +1164,13 @@ fn show_route_and_duration_controls(
                         }
                     }
                 });
+            let _ = from_resp
+                .response
+                .accessible_name(crate::i18n::tr("出发机场", "Departure airport"));
 
-            if glass_ui::chip(ui, None, "↔", false, palette, 24.0)
-                .on_hover_text(crate::i18n::tr("交换起降城市", "Swap departure & arrival"))
+            let swap_label = crate::i18n::tr("交换起降城市", "Swap departure & arrival");
+            if glass_ui::chip_labeled(ui, None, "↔", swap_label, false, palette, 24.0)
+                .on_hover_text(swap_label)
                 .clicked()
             {
                 std::mem::swap(&mut ctrl.from_iata, &mut ctrl.to_iata);
@@ -1184,7 +1195,7 @@ fn show_route_and_duration_controls(
                         to.city_zh
                     }
                 );
-                egui::ComboBox::from_id_salt("yejian_flight_to")
+                let to_resp = egui::ComboBox::from_id_salt("yejian_flight_to")
                     .width(city_width)
                     .truncate()
                     .selected_text(to_text)
@@ -1208,6 +1219,9 @@ fn show_route_and_duration_controls(
                             }
                         }
                     });
+                let _ = to_resp
+                    .response
+                    .accessible_name(crate::i18n::tr("目的地机场", "Arrival airport"));
             }
         });
 
@@ -1320,7 +1334,14 @@ fn show_route_and_duration_controls(
         let mut mins_f = ctrl.duration_mins as f32;
         let slider_changed = ui
             .allocate_ui(vec2(section_w, 22.0), |ui| {
-                glass_ui::slider(ui, &mut mins_f, 5.0..=180.0, palette).changed()
+                glass_ui::slider_labeled(
+                    ui,
+                    &mut mins_f,
+                    5.0..=180.0,
+                    crate::i18n::tr("飞行时长（分钟）", "Flight duration (minutes)"),
+                    palette,
+                )
+                .changed()
             })
             .inner;
         if slider_changed {
@@ -1651,7 +1672,8 @@ fn paint_seat_cell(
         FontId::monospace(9.5),
         fg,
     );
-    if hovered {
+    glass_ui::focus_ring(ui, &resp, rect, 5.0, palette);
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let tip = format!(
@@ -2952,6 +2974,126 @@ mod tests {
                 ratio >= 3.0,
                 "dark duration slider track on {surface_name} contrast {ratio:.2}:1 < 3.0:1 (WCAG 2.2 SC 1.4.11)"
             );
+        }
+    }
+
+    #[test]
+    fn flight_and_listening_controls_expose_accessible_names() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = crate::style::YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 900.0));
+        let mut ctrl = FocusFlightController::default();
+        let doc = FlightDocContext::default();
+        let mut actions = Vec::new();
+
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_boarding_takeoff_bar(ui, &mut ctrl, &doc, &palette, &mut actions);
+                    show_route_and_duration_controls(ui, &mut ctrl, 1200.0, &palette, &mut actions);
+                    listening::panel(ui, &mut ctrl, &palette, &mut actions);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit tree update expected");
+        let has = |role: egui::accesskit::Role, label: &str| {
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == role && n.label() == Some(label))
+        };
+
+        assert!(has(
+            egui::accesskit::Role::Switch,
+            tr("起飞后收起面板，专注阅读", "Minimize on takeoff")
+        ));
+        assert!(has(
+            egui::accesskit::Role::ComboBox,
+            tr("出发机场", "Departure airport")
+        ));
+        assert!(has(
+            egui::accesskit::Role::ComboBox,
+            tr("目的地机场", "Arrival airport")
+        ));
+        assert!(has(
+            egui::accesskit::Role::Button,
+            tr("交换起降城市", "Swap departure & arrival")
+        ));
+        assert!(has(
+            egui::accesskit::Role::Slider,
+            tr("飞行时长（分钟）", "Flight duration (minutes)")
+        ));
+        assert!(has(
+            egui::accesskit::Role::Slider,
+            tr("音量", "Volume")
+        ));
+    }
+
+    #[test]
+    fn seat_cell_paints_focus_ring_for_selected_and_unselected_seats() {
+        let seat = &CABIN_SEATS[0];
+        for is_dark in [false, true] {
+            for selected in [false, true] {
+                let ctx = egui::Context::default();
+                let palette = crate::style::YejianPalette::for_polarity(is_dark);
+                let viewport = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
+                let seat_rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(43.0, 19.0));
+                let mut seat_id = None;
+
+                let mut init = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            seat_id = Some(ui.make_persistent_id(("yejian_seat", seat.code)));
+                            paint_seat_cell(ui, seat_rect, seat, selected, &palette);
+                        });
+                    },
+                );
+                init.textures_delta.clear();
+
+                ctx.memory_mut(|m| m.request_focus(seat_id.unwrap()));
+                let mut focused = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            paint_seat_cell(ui, seat_rect, seat, selected, &palette);
+                        });
+                    },
+                );
+                focused.textures_delta.clear();
+
+                fn has_accent_stroke(shape: &egui::Shape, accent: Color32) -> bool {
+                    match shape {
+                        egui::Shape::Rect(r) => {
+                            r.stroke.color == accent && (r.stroke.width - 2.0).abs() < 0.01
+                        }
+                        egui::Shape::Vec(v) => v.iter().any(|s| has_accent_stroke(s, accent)),
+                        _ => false,
+                    }
+                }
+                assert!(
+                    focused
+                        .shapes
+                        .iter()
+                        .any(|cs| has_accent_stroke(&cs.shape, palette.accent)),
+                    "paint_seat_cell must paint two-color focus ring (is_dark={is_dark}, selected={selected})"
+                );
+            }
         }
     }
 }

@@ -193,6 +193,20 @@ pub fn chip(
     palette: &YejianPalette,
     height: f32,
 ) -> Response {
+    chip_labeled(ui, icon, label, label, active, palette, height)
+}
+
+/// Capsule chip / pill with a distinct programmatic accessibility label (useful for symbol-only
+/// chips such as `"↔"`). `active` turns it into tinted accent glass.
+pub fn chip_labeled(
+    ui: &mut Ui,
+    icon: Option<IconKind>,
+    label: &str,
+    accessible_label: &str,
+    active: bool,
+    palette: &YejianPalette,
+    height: f32,
+) -> Response {
     let font = FontId::proportional((height * 0.46).clamp(11.0, 13.5));
     let fg = if active {
         palette.accent_fg
@@ -237,7 +251,7 @@ pub fn chip(
         ui.painter()
             .galley(pos2(x, body.center().y - galley.size().y * 0.5), galley, fg);
     }
-    label_button(ui, &resp, label, active, palette);
+    label_button(ui, &resp, accessible_label, active, palette);
     resp
 }
 
@@ -293,6 +307,128 @@ pub fn lens_chip(
 /// Text button on glass. `primary` is tinted accent glass, otherwise clear glass.
 pub fn button(ui: &mut Ui, label: &str, primary: bool, palette: &YejianPalette) -> Response {
     chip(ui, None, label, primary, palette, 30.0)
+}
+
+/// Coral-tinted icon button for destructive actions, with accessible name, role, and focus ring.
+pub fn danger_icon_button(
+    ui: &mut Ui,
+    icon: IconKind,
+    tooltip: &str,
+    palette: &YejianPalette,
+    size: f32,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let enabled = ui.is_enabled();
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && resp.hovered();
+        if hovered {
+            ui.painter().rect_filled(
+                rect.shrink(1.0),
+                CornerRadius::same((size * 0.5).round() as u8),
+                palette.danger.gamma_multiply(0.18),
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let fg = if !enabled {
+            palette.text_muted.gamma_multiply(0.45)
+        } else if hovered {
+            palette.danger
+        } else {
+            palette.danger.gamma_multiply(0.88)
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.5));
+        paint_icon(ui.painter(), icon_rect, icon, fg);
+        focus_ring(ui, &resp, rect, size * 0.5, palette);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
+    resp.on_hover_text(tooltip)
+}
+
+/// Coral-tinted confirmation button for destructive actions, with accessible name, role, and focus ring.
+pub fn danger_button(ui: &mut Ui, label: &str, palette: &YejianPalette) -> Response {
+    let font = FontId::proportional(13.0);
+    let fg = Color32::from_rgb(255, 240, 238);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let size = vec2(galley.size().x + 28.0, 32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let base = if palette.is_dark {
+            Color32::from_rgb(168, 28, 34)
+        } else {
+            Color32::from_rgb(204, 44, 42)
+        };
+        let fill = if resp.is_pointer_button_down_on() {
+            base.gamma_multiply(0.85)
+        } else if resp.hovered() {
+            Color32::from_rgb(
+                base.r().saturating_add(18),
+                base.g().saturating_add(8),
+                base.b().saturating_add(8),
+            )
+        } else {
+            base
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            egui::Stroke::new(1.0, palette.danger.gamma_multiply(0.55)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, fg);
+        focus_ring(ui, &resp, rect, 10.0, palette);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Selectable custom-painted swatch or radio button with accessible name/state and a two-color
+/// focus ring. `paint` draws the swatch interior inside the allocated `rect`.
+#[allow(clippy::too_many_arguments)]
+pub fn swatch_button(
+    ui: &mut Ui,
+    size: Vec2,
+    radius: f32,
+    role: egui::Role,
+    label: &str,
+    selected: bool,
+    palette: &YejianPalette,
+    paint: impl FnOnce(&mut Ui, Rect, &Response),
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(role, ui.is_enabled(), selected, label));
+    if ui.is_rect_visible(rect) {
+        paint(ui, rect, &resp);
+        focus_ring(ui, &resp, rect, radius, palette);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Single-line or multi-line [`egui::TextEdit`] with a programmatic AccessKit label and a
+/// two-color focus ring. Shared with `yejian-web`.
+#[allow(dead_code)]
+pub fn labeled_text_edit(
+    ui: &mut Ui,
+    edit: egui::TextEdit<'_>,
+    label: &str,
+    palette: &YejianPalette,
+) -> Response {
+    let resp = ui.add(edit);
+    ui.ctx().accesskit_node_builder(resp.id, |b| {
+        b.set_label(label);
+    });
+    if ui.is_rect_visible(resp.rect) {
+        let radius = f32::from(ui.visuals().widgets.active.corner_radius.nw).max(4.0);
+        focus_ring(ui, &resp, resp.rect, radius, palette);
+    }
+    resp
 }
 
 /// One option of a [`segmented`] control.
@@ -526,6 +662,7 @@ pub fn segmented(
 }
 
 /// Glass switch (Switch: flip). The thumb is a glass lens that swells while held.
+/// Prefer [`switch_labeled`] or [`switch_row`] so assistive technology receives a programmatic name.
 pub fn switch(ui: &mut Ui, on: &mut bool, palette: &YejianPalette) -> Response {
     switch_labeled(ui, on, "", palette)
 }
@@ -614,6 +751,7 @@ pub fn switch_row(
 
 /// Glass range slider (RangeSlider: slide). The thumb is a glass capsule that follows the
 /// pointer on SPRINGS.drag and swells while hovered or dragged.
+/// Prefer [`slider_labeled`] so assistive technology receives a programmatic name.
 pub fn slider(
     ui: &mut Ui,
     value: &mut f32,
@@ -896,4 +1034,250 @@ pub fn page_render_error_card(
     );
 
     retry_clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_frame(
+        ctx: &egui::Context,
+        viewport: Rect,
+        ui_fn: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            ui_fn,
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn has_accent_focus_ring(shapes: &[egui::epaint::ClippedShape], palette: &YejianPalette) -> bool {
+        fn visit(shape: &egui::Shape, accent: Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => {
+                    r.stroke.color == accent && (r.stroke.width - 2.0).abs() < 0.01
+                }
+                egui::Shape::Vec(v) => v.iter().any(|s| visit(s, accent)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, palette.accent))
+    }
+
+    fn accesskit_nodes(
+        output: &egui::FullOutput,
+    ) -> Vec<(
+        egui::accesskit::Role,
+        Option<String>,
+        Option<egui::accesskit::Toggled>,
+    )> {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+            return Vec::new();
+        };
+        update
+            .nodes
+            .iter()
+            .map(|(_, node)| (node.role(), node.label().map(str::to_owned), node.toggled()))
+            .collect()
+    }
+
+    #[test]
+    fn danger_buttons_expose_accesskit_names_and_focus_rings() {
+        for is_dark in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let palette = YejianPalette::for_polarity(is_dark);
+            let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+
+            let mut icon_id = None;
+            let mut btn_id = None;
+            let output = run_frame(&ctx, viewport, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r1 =
+                        danger_icon_button(ui, IconKind::Trash, "Clear page icon", &palette, 30.0);
+                    let r2 = danger_button(ui, "Clear page", &palette);
+                    icon_id = Some(r1.id);
+                    btn_id = Some(r2.id);
+                });
+            });
+            let nodes = accesskit_nodes(&output);
+            assert!(
+                nodes.iter().any(|(r, l, _)| {
+                    *r == egui::accesskit::Role::Button && l.as_deref() == Some("Clear page icon")
+                }),
+                "danger_icon_button should expose localized Button label"
+            );
+            assert!(
+                nodes.iter().any(|(r, l, _)| {
+                    *r == egui::accesskit::Role::Button && l.as_deref() == Some("Clear page")
+                }),
+                "danger_button should expose localized Button label"
+            );
+            assert!(!has_accent_focus_ring(&output.shapes, &palette));
+
+            for target in [icon_id.unwrap(), btn_id.unwrap()] {
+                ctx.memory_mut(|m| m.request_focus(target));
+                let focused = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        danger_icon_button(ui, IconKind::Trash, "Clear page icon", &palette, 30.0);
+                        danger_button(ui, "Clear page", &palette);
+                    });
+                });
+                assert!(
+                    has_accent_focus_ring(&focused.shapes, &palette),
+                    "focused danger control should paint two-color focus ring (is_dark={is_dark})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn swatch_button_paints_focus_ring_when_selected_and_unselected() {
+        for is_dark in [false, true] {
+            for selected in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let palette = YejianPalette::for_polarity(is_dark);
+                let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 120.0));
+                let mut id = None;
+                let out = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let resp = swatch_button(
+                            ui,
+                            vec2(31.0, 36.0),
+                            8.0,
+                            egui::Role::RadioButton,
+                            "Ink Black",
+                            selected,
+                            &palette,
+                            |_, _, _| {},
+                        );
+                        id = Some(resp.id);
+                    });
+                });
+                let expected_toggle = if selected {
+                    Some(egui::accesskit::Toggled::True)
+                } else {
+                    Some(egui::accesskit::Toggled::False)
+                };
+                let nodes = accesskit_nodes(&out);
+                assert!(nodes.iter().any(|(r, l, t)| {
+                    *r == egui::accesskit::Role::RadioButton
+                        && l.as_deref() == Some("Ink Black")
+                        && *t == expected_toggle
+                }));
+
+                ctx.memory_mut(|m| m.request_focus(id.unwrap()));
+                let focused = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        swatch_button(
+                            ui,
+                            vec2(31.0, 36.0),
+                            8.0,
+                            egui::Role::RadioButton,
+                            "Ink Black",
+                            selected,
+                            &palette,
+                            |_, _, _| {},
+                        );
+                    });
+                });
+                assert!(
+                    has_accent_focus_ring(&focused.shapes, &palette),
+                    "swatch_button must paint focus ring (is_dark={is_dark}, selected={selected})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn labeled_text_edit_preserves_password_role_and_sets_label_and_focus_ring() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+        let mut page_buf = String::from("12");
+        let mut pass_buf = String::new();
+        let mut pass_id = None;
+
+        let out = run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                labeled_text_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut page_buf),
+                    "Jump to page number",
+                    &palette,
+                );
+                let r = labeled_text_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut pass_buf).password(true),
+                    "PDF password",
+                    &palette,
+                );
+                pass_id = Some(r.id);
+            });
+        });
+        let nodes = accesskit_nodes(&out);
+        assert!(
+            nodes.iter().any(|(r, l, _)| {
+                *r == egui::accesskit::Role::TextInput && l.as_deref() == Some("Jump to page number")
+            }),
+            "page-jump TextEdit should have TextInput role and programmatic label"
+        );
+        assert!(
+            nodes.iter().any(|(r, l, _)| {
+                *r == egui::accesskit::Role::PasswordInput && l.as_deref() == Some("PDF password")
+            }),
+            "password TextEdit should preserve PasswordInput role and programmatic label"
+        );
+
+        ctx.memory_mut(|m| m.request_focus(pass_id.unwrap()));
+        let focused = run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                labeled_text_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut page_buf),
+                    "Jump to page number",
+                    &palette,
+                );
+                labeled_text_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut pass_buf).password(true),
+                    "PDF password",
+                    &palette,
+                );
+            });
+        });
+        assert!(has_accent_focus_ring(&focused.shapes, &palette));
+    }
+
+    #[test]
+    fn chip_labeled_exposes_distinct_accessible_name() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+        let out = run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                chip_labeled(
+                    ui,
+                    None,
+                    "↔",
+                    "Swap departure & arrival",
+                    false,
+                    &palette,
+                    24.0,
+                );
+            });
+        });
+        let nodes = accesskit_nodes(&out);
+        assert!(nodes.iter().any(|(r, l, _)| {
+            *r == egui::accesskit::Role::Button && l.as_deref() == Some("Swap departure & arrival")
+        }));
+    }
 }
