@@ -44,6 +44,12 @@ def copy_third_party_notices(package, platform):
     for name in ("LICENSE", "README.md", "TRADEMARKS.md"):
         shutil.copy2(pet / name, package / "THIRD-PARTY" / f"MolAstria-{name}")
 
+    fonts = package / "THIRD-PARTY/Fonts"
+    fonts.mkdir()
+    source = ROOT / "crates/yejian-desktop/assets/fonts"
+    for notice in (source / "README.md", *source.glob("Yejian*.txt")):
+        shutil.copy2(notice, fonts)
+
     metadata = json.loads(output(
         "cargo", "metadata", "--locked", "--format-version", "1",
         "--filter-platform", TARGETS[platform], cwd=ROOT,
