@@ -148,6 +148,12 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
     }))
 }
 
+/// Pages may be reused only for this very open of the document. The name and size in `doc_key`
+/// also match an edited file or a different one with the same name.
+fn render_cache_scope(doc: &yejian_core::YejianDocument) -> String {
+    format!("{}#{}", doc.doc_key(), doc.instance_id())
+}
+
 // =============================================================================
 // 17. yejian_app_render_page
 // =============================================================================
@@ -180,7 +186,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
         None => RenderSizingKey::from_scale(scale),
     };
     let cache_key = RenderCacheKey::for_page(
-        loaded.doc.doc_key(),
+        render_cache_scope(&loaded.doc),
         page,
         sizing,
         rotation,
@@ -274,7 +280,7 @@ pub async fn tool_app_thumbnails(server: &McpServer, args: &Map<String, Value>) 
     let format_str = get_opt_str(args, "format").unwrap_or_else(|| "webp".to_string());
     let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Webp);
 
-    let doc_key = loaded.doc.doc_key().to_string();
+    let doc_key = render_cache_scope(&loaded.doc);
     let count = (end_page - start_page + 1) as usize;
     let mut results: Vec<Option<Arc<CachedRender>>> = vec![None; count];
     let mut missing: Vec<(usize, u32, RenderCacheKey)> = Vec::new();

@@ -3473,3 +3473,59 @@ async fn benchmark_render_cache_and_webp_payloads() {
         thumb_webp_hit_ms, thumb_webp_bytes
     );
 }
+
+#[tokio::test]
+async fn files_that_share_name_and_size_never_share_cached_pages() {
+    use lopdf::{Document, Object, Stream, dictionary};
+
+    let one_page = |content: &str| {
+        let mut doc = Document::with_version("1.5");
+        let pages = doc.new_object_id();
+        let content = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => content,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    };
+    let red = one_page("1 0 0 rg 0 0 200 200 re f");
+    let blue = one_page("0 0 1 rg 0 0 200 200 re f");
+    assert_eq!(red.len(), blue.len());
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = ServerConfig::for_testing(tmp.path().join("state"));
+    cfg.allowed_dirs = vec![tmp.path().to_path_buf()];
+    let server = McpServer::new(cfg);
+    let mut images = Vec::new();
+    for (dir, bytes) in [("a", &red), ("b", &blue)] {
+        let path = tmp.path().join(dir).join("same.pdf");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        for tool in ["yejian_app_render_page", "yejian_app_thumbnails"] {
+            let resp = rpc_call(
+                &server,
+                1,
+                "tools/call",
+                json!({ "name": tool, "arguments": { "file_path": path, "page": 1 } }),
+            )
+            .await;
+            let content = &resp["result"]["structuredContent"];
+            let url = content["dataUrl"]
+                .as_str()
+                .or_else(|| content["thumbnails"][0]["dataUrl"].as_str());
+            images.push(url.expect("an image").to_owned());
+        }
+    }
+    assert_ne!(images[0], images[2], "the page of the first file was shown again");
+    assert_ne!(images[1], images[3], "the thumbnail of the first file was shown again");
+}

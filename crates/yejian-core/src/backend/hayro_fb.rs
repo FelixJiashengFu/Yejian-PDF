@@ -340,7 +340,7 @@ fn collect_name_tree_dests<'a>(
     if let Ok(names_obj) = dict.get(b"Names")
         && let Some(lopdf::Object::Array(entries)) = resolve_object(doc, names_obj)
     {
-        for pair in entries.chunks_exact(2) {
+        for pair in entries.as_chunks::<2>().0 {
             if let Some(lopdf::Object::String(key, _)) = resolve_object(doc, &pair[0]) {
                 out.insert(key.clone(), &pair[1]);
             }

@@ -571,6 +571,7 @@ impl PdfEngine {
             doc_key,
             format,
             missing_glyphs,
+            instance: next_instance(),
             inner,
         })
     }
@@ -585,7 +586,14 @@ pub struct YejianDocument {
     doc_key: String,
     format: SourceFormat,
     missing_glyphs: usize,
+    /// Tells apart two opens in this process, even when name and size are equal.
+    instance: u64,
     inner: Arc<dyn PdfBackendImpl>,
+}
+
+fn next_instance() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl std::fmt::Debug for YejianDocument {
@@ -622,6 +630,12 @@ impl YejianDocument {
 
     pub fn file_size_bytes(&self) -> u64 {
         self.file_size_bytes
+    }
+
+    /// Unique per open in this process. Clones share it, so it is safe as a key for rendered
+    /// pages; `doc_key` is not, because two files can share a name and a size.
+    pub fn instance_id(&self) -> u64 {
+        self.instance
     }
 
     pub fn doc_key(&self) -> &str {
@@ -739,6 +753,7 @@ impl YejianDocument {
             doc_key,
             format: SourceFormat::Pdf,
             missing_glyphs: 0,
+            instance: next_instance(),
             inner,
         }
     }
