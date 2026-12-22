@@ -29,7 +29,7 @@ use crate::glass_ui::{self, Seg};
 use crate::i18n::{Lang, tr};
 use crate::icons::{IconKind, draw_yejian_seal, paint_icon};
 use crate::idb::{self, InkStorageEvent, InkStorageInbox};
-use crate::ink::{InkEvent, InkMode, InkState};
+use crate::ink::{InkEvent, InkMode, InkPageIndex, InkState};
 use crate::platform::{self, Inbox, Incoming};
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, floating_glass,
@@ -361,6 +361,10 @@ pub struct WebReaderApp {
     shot_requested: bool,
     frames: u64,
     ink: InkState,
+    /// Per-page index of the active document's handwriting strokes.
+    ink_index: InkPageIndex,
+    /// Document key that `ink_index` was built for.
+    ink_index_doc_key: String,
     /// Handwriting strokes per document key (persisted in IndexedDB, never in `localStorage`).
     strokes: HashMap<String, Vec<InkStroke>>,
     /// Bounded page-scoped undo/redo command history per document key.
@@ -480,6 +484,8 @@ impl WebReaderApp {
             shot_requested: false,
             frames: 0,
             ink: InkState::default(),
+            ink_index: InkPageIndex::default(),
+            ink_index_doc_key: String::new(),
             strokes: migrated_strokes,
             ink_histories: HashMap::new(),
             ink_storage,
@@ -586,6 +592,7 @@ impl WebReaderApp {
                 self.page_jump_focus_requested = false;
                 let missing = doc.missing_glyphs();
                 self.doc = Some(OpenDoc { doc, sizes });
+                self.invalidate_ink_index();
                 if missing > 0 {
                     self.toast(ctx, crate::i18n::missing_glyphs(missing));
                 } else if start > 1 && self.dev.page.is_none() {
@@ -646,6 +653,12 @@ impl WebReaderApp {
         self.pan = Vec2::ZERO;
         self.ink.mode = InkMode::Off;
         self.ink.live = None;
+        self.invalidate_ink_index();
+    }
+
+    fn invalidate_ink_index(&mut self) {
+        self.ink_index.invalidate();
+        self.ink_index_doc_key.clear();
     }
 
     fn handle_incoming(&mut self, ctx: &egui::Context) {
@@ -669,6 +682,7 @@ impl WebReaderApp {
             match ev {
                 InkStorageEvent::LoadedAll(Ok(entries)) => {
                     self.idb_unavailable = false;
+                    let mut changed = false;
                     for (doc_key, loaded) in entries {
                         let target = self.strokes.entry(doc_key).or_default();
                         let mut seen: HashSet<String> =
@@ -676,8 +690,12 @@ impl WebReaderApp {
                         for stroke in loaded {
                             if seen.insert(stroke.id.clone()) {
                                 target.push(stroke);
+                                changed = true;
                             }
                         }
+                    }
+                    if changed {
+                        self.invalidate_ink_index();
                     }
                 }
                 InkStorageEvent::LoadedAll(Err(e)) => {
@@ -698,6 +716,9 @@ impl WebReaderApp {
                 },
                 InkStorageEvent::ImportedBackup(Ok(bundle)) => {
                     let (touched, added) = bundle.merge_into(&mut self.strokes);
+                    if !touched.is_empty() {
+                        self.invalidate_ink_index();
+                    }
                     for doc_key in &touched {
                         self.ink_histories.remove(doc_key);
                         if let Some(doc_strokes) = self.strokes.get(doc_key) {
@@ -866,6 +887,7 @@ impl WebReaderApp {
         }
         if dirty {
             idb::save_doc(doc_key, strokes, &self.ink_storage, ctx);
+            self.invalidate_ink_index();
         }
     }
 
@@ -999,6 +1021,12 @@ impl WebReaderApp {
         let mut ink_events: Vec<InkEvent> = Vec::new();
         let no_strokes = Vec::new();
         let strokes = self.strokes.get(&doc_key).unwrap_or(&no_strokes);
+        if self.ink_index_doc_key != doc_key {
+            self.ink_index.invalidate();
+            self.ink_index_doc_key.clone_from(&doc_key);
+        }
+        self.ink_index.ensure_synced(strokes);
+        let ink_index = &self.ink_index;
         let ink_state = &mut self.ink;
         let pages = &self.pages;
 
@@ -1089,6 +1117,7 @@ impl WebReaderApp {
                     crate::ink::paint_page_strokes(
                         &painter,
                         strokes,
+                        ink_index,
                         page,
                         PageRotation::Deg0,
                         rect,
@@ -1103,6 +1132,7 @@ impl WebReaderApp {
                             rect,
                             PageRotation::Deg0,
                             strokes,
+                            ink_index,
                             erase,
                         ));
                     }
@@ -2867,7 +2897,6 @@ fn compute_toast_anchor_offset(chrome: &ActiveHudChrome, toast_width: f32) -> Ve
 #[cfg(test)]
 mod tests {
     use eframe::Storage as _;
-
     use super::*;
 
     #[derive(Default)]
@@ -3164,6 +3193,8 @@ mod tests {
             shot_requested: false,
             frames: 0,
             ink: InkState::default(),
+            ink_index: InkPageIndex::default(),
+            ink_index_doc_key: String::new(),
             strokes: HashMap::new(),
             ink_histories: HashMap::new(),
             ink_storage: InkStorageInbox::default(),

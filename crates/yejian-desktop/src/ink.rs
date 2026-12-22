@@ -5,6 +5,8 @@
 //! normalized frame (see [`yejian_core::InkStroke`]), so they stay on the same words at any
 //! zoom level or rotation.
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, pos2, vec2};
 use yejian_core::{InkStroke, InkTool, PageRotation};
 
@@ -197,6 +199,122 @@ fn page_ref_width(rotation: PageRotation, page_rect: Rect) -> f32 {
     }
 }
 
+/// Derived per-stroke metadata cached in [`InkPageIndex`] so rendering and hit-testing
+/// avoid reparsing hex colors or scanning unrelated pages.
+#[derive(Debug, Clone, Copy)]
+pub struct IndexedStroke {
+    /// Index into the source `&[InkStroke]` slice.
+    pub index: usize,
+    /// Pre-parsed RGB color from `InkStroke::color`.
+    pub color: Color32,
+    /// Normalized unrotated bounding box `[min_x, min_y, max_x, max_y]`.
+    /// `None` when the stroke has no points.
+    pub bounds_norm: Option<[f32; 4]>,
+}
+
+/// Per-page stroke lists separated by tool so [`paint_page_strokes`] renders
+/// `InkTool::Highlighter` before `InkTool::Pen` without scanning the whole document.
+#[derive(Debug, Clone, Default)]
+pub struct PageStrokeBucket {
+    pub highlighters: Vec<IndexedStroke>,
+    pub pens: Vec<IndexedStroke>,
+}
+
+/// Lightweight per-document index grouping strokes by page, separating highlighters
+/// from pen strokes, and caching parsed colors and normalized bounding boxes.
+#[derive(Debug, Clone, Default)]
+pub struct InkPageIndex {
+    pages: HashMap<u32, PageStrokeBucket>,
+    stroke_count: usize,
+    valid: bool,
+}
+
+impl InkPageIndex {
+    /// Build a populated index for `strokes`.
+    #[cfg(test)]
+    pub fn from_strokes(strokes: &[InkStroke]) -> Self {
+        let mut index = Self::default();
+        index.rebuild(strokes);
+        index
+    }
+
+    /// Mark the index stale so the next frame rebuilds it from the current stroke slice.
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+        self.pages.clear();
+        self.stroke_count = 0;
+    }
+
+    /// Rebuild the page index in a single pass over `strokes`.
+    pub fn rebuild(&mut self, strokes: &[InkStroke]) {
+        self.pages.clear();
+        for (index, stroke) in strokes.iter().enumerate() {
+            let entry = IndexedStroke {
+                index,
+                color: hex_to_color32(&stroke.color),
+                bounds_norm: compute_norm_bounds(&stroke.points),
+            };
+            let bucket = self.pages.entry(stroke.page).or_default();
+            match stroke.tool {
+                InkTool::Highlighter => bucket.highlighters.push(entry),
+                InkTool::Pen => bucket.pens.push(entry),
+            }
+        }
+        self.stroke_count = strokes.len();
+        self.valid = true;
+    }
+
+    /// Ensure the index is up to date for `strokes`, rebuilding only when invalidated
+    /// or when the slice length changed.
+    pub fn ensure_synced(&mut self, strokes: &[InkStroke]) {
+        if !self.valid || self.stroke_count != strokes.len() {
+            self.rebuild(strokes);
+        }
+    }
+
+    /// Look up the indexed strokes for `page`.
+    pub fn page_bucket(&self, page: u32) -> Option<&PageStrokeBucket> {
+        self.pages.get(&page)
+    }
+}
+
+fn compute_norm_bounds(points: &[[f32; 3]]) -> Option<[f32; 4]> {
+    let first = *points.first()?;
+    let mut min_x = first[0];
+    let mut min_y = first[1];
+    let mut max_x = first[0];
+    let mut max_y = first[1];
+    for p in &points[1..] {
+        min_x = min_x.min(p[0]);
+        min_y = min_y.min(p[1]);
+        max_x = max_x.max(p[0]);
+        max_y = max_y.max(p[1]);
+    }
+    Some([min_x, min_y, max_x, max_y])
+}
+
+/// Project a normalized unrotated AABB `[min_x, min_y, max_x, max_y]` into screen space
+/// under `rotation`.
+fn norm_bounds_to_screen_rect(bounds: [f32; 4], rotation: PageRotation, page_rect: Rect) -> Rect {
+    let [min_x, min_y, max_x, max_y] = bounds;
+    let (rx0, rx1, ry0, ry1) = match rotation {
+        PageRotation::Deg0 => (min_x, max_x, min_y, max_y),
+        PageRotation::Deg90 => (1.0 - max_y, 1.0 - min_y, min_x, max_x),
+        PageRotation::Deg180 => (1.0 - max_x, 1.0 - min_x, 1.0 - max_y, 1.0 - min_y),
+        PageRotation::Deg270 => (min_y, max_y, 1.0 - max_x, 1.0 - min_x),
+    };
+    Rect::from_min_max(
+        pos2(
+            page_rect.left() + rx0 * page_rect.width(),
+            page_rect.top() + ry0 * page_rect.height(),
+        ),
+        pos2(
+            page_rect.left() + rx1 * page_rect.width(),
+            page_rect.top() + ry1 * page_rect.height(),
+        ),
+    )
+}
+
 // ------------------------------------------------------------------ painting
 
 /// Paint a stroke's points.
@@ -213,6 +331,21 @@ pub fn paint_points(
         return;
     }
     let base = (width * page_ref_width(rotation, page_rect)).max(0.6);
+    if points.len() == 1 {
+        let p0 = to_screen([points[0][0], points[0][1]], rotation, page_rect);
+        match tool {
+            InkTool::Highlighter => {
+                let c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 92);
+                painter.circle_filled(p0, base * 0.5, c);
+            }
+            InkTool::Pen => {
+                let w0 = base * (0.45 + 1.1 * points[0][2].clamp(0.0, 1.0));
+                painter.circle_filled(p0, w0 * 0.5, color);
+            }
+        }
+        return;
+    }
+
     let screen: Vec<Pos2> = points
         .iter()
         .map(|p| to_screen([p[0], p[1]], rotation, page_rect))
@@ -220,50 +353,112 @@ pub fn paint_points(
     match tool {
         InkTool::Highlighter => {
             let c = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 92);
-            if screen.len() == 1 {
-                painter.circle_filled(screen[0], base * 0.5, c);
-            } else {
-                painter.add(egui::Shape::line(screen, Stroke::new(base, c)));
-            }
+            painter.add(egui::Shape::line(screen, Stroke::new(base, c)));
         }
         InkTool::Pen => {
             // Width follows pressure: 0.5 (mouse) draws the nominal width.
             let w = |p: f32| base * (0.45 + 1.1 * p.clamp(0.0, 1.0));
-            if screen.len() == 1 {
-                painter.circle_filled(screen[0], w(points[0][2]) * 0.5, color);
+            let quant_step = (base * 0.08).max(0.25);
+            let quantize = |wi: f32| (wi / quant_step).round() as i32;
+
+            let first_w = (w(points[0][2]) + w(points[1][2])) * 0.5;
+            let first_q = quantize(first_w);
+            let mut uniform = true;
+            let mut sum_w = first_w;
+            for i in 2..points.len() {
+                let wi = (w(points[i - 1][2]) + w(points[i][2])) * 0.5;
+                if quantize(wi) != first_q {
+                    uniform = false;
+                    break;
+                }
+                sum_w += wi;
+            }
+
+            let start_pos = screen[0];
+            let end_pos = screen[screen.len() - 1];
+            let start_r = w(points[0][2]) * 0.5;
+            let end_r = w(points[points.len() - 1][2]) * 0.5;
+
+            if uniform {
+                let mean_w = sum_w / (points.len() - 1) as f32;
+                painter.add(egui::Shape::line(screen, Stroke::new(mean_w, color)));
+                painter.circle_filled(start_pos, start_r, color);
+                painter.circle_filled(end_pos, end_r, color);
                 return;
             }
-            for i in 1..screen.len() {
+
+            // Variable-pressure stylus stroke: group consecutive segments with matching
+            // quantized widths into contiguous polylines to preserve taper with O(runs) shapes.
+            painter.circle_filled(start_pos, start_r, color);
+            let mut run_start = 0usize;
+            let mut run_q = first_q;
+            let mut run_w_sum = first_w;
+            let mut run_seg_count = 1usize;
+            let mut prev_run_w: Option<f32> = None;
+
+            for i in 2..points.len() {
                 let wi = (w(points[i - 1][2]) + w(points[i][2])) * 0.5;
-                painter.line_segment([screen[i - 1], screen[i]], Stroke::new(wi, color));
-                painter.circle_filled(screen[i], wi * 0.5, color);
+                let qi = quantize(wi);
+                if qi == run_q {
+                    run_w_sum += wi;
+                    run_seg_count += 1;
+                } else {
+                    let run_end = i - 1;
+                    let run_w = run_w_sum / run_seg_count as f32;
+                    if let Some(prev_w) = prev_run_w {
+                        painter.circle_filled(screen[run_start], prev_w.max(run_w) * 0.5, color);
+                    }
+                    painter.add(egui::Shape::line(
+                        screen[run_start..=run_end].to_vec(),
+                        Stroke::new(run_w, color),
+                    ));
+                    prev_run_w = Some(run_w);
+                    run_start = run_end;
+                    run_q = qi;
+                    run_w_sum = wi;
+                    run_seg_count = 1;
+                }
             }
-            painter.circle_filled(screen[0], w(points[0][2]) * 0.5, color);
+
+            let last_run_w = run_w_sum / run_seg_count as f32;
+            if let Some(prev_w) = prev_run_w {
+                painter.circle_filled(screen[run_start], prev_w.max(last_run_w) * 0.5, color);
+            }
+            painter.add(egui::Shape::line(
+                screen[run_start..].to_vec(),
+                Stroke::new(last_run_w, color),
+            ));
+            painter.circle_filled(end_pos, end_r, color);
         }
     }
 }
 
-/// Paint every stored stroke for `page`.
+/// Paint every stored stroke for `page` using the precomputed `index`.
 pub fn paint_page_strokes(
     painter: &egui::Painter,
     strokes: &[InkStroke],
+    index: &InkPageIndex,
     page: u32,
     rotation: PageRotation,
     page_rect: Rect,
 ) {
+    let Some(bucket) = index.page_bucket(page) else {
+        return;
+    };
     // Markers first, so pen lines sit on top of them.
-    for pass in [InkTool::Highlighter, InkTool::Pen] {
-        for s in strokes.iter().filter(|s| s.page == page && s.tool == pass) {
-            paint_points(
-                painter,
-                s.tool,
-                hex_to_color32(&s.color),
-                s.width,
-                &s.points,
-                rotation,
-                page_rect,
-            );
-        }
+    for entry in bucket.highlighters.iter().chain(bucket.pens.iter()) {
+        let Some(s) = strokes.get(entry.index) else {
+            continue;
+        };
+        paint_points(
+            painter,
+            s.tool,
+            entry.color,
+            s.width,
+            &s.points,
+            rotation,
+            page_rect,
+        );
     }
 }
 
@@ -290,6 +485,7 @@ pub fn handle_page_input(
     page_rect: Rect,
     rotation: PageRotation,
     strokes: &[InkStroke],
+    index: &InkPageIndex,
     erase: bool,
 ) -> Vec<InkEvent> {
     let mut out = Vec::new();
@@ -343,7 +539,7 @@ pub fn handle_page_input(
             && (pressed || down)
             && let Some(p) = pos
         {
-            let hit = strokes_near(strokes, page, p, ERASER_RADIUS, rotation, page_rect);
+            let hit = strokes_near(strokes, index, page, p, ERASER_RADIUS, rotation, page_rect);
             if !hit.is_empty() {
                 out.push(InkEvent::Erase(hit));
             }
@@ -441,41 +637,70 @@ pub fn handle_page_input(
 /// Ids of strokes on `page` passing within `radius` points of `p`.
 fn strokes_near(
     strokes: &[InkStroke],
+    index: &InkPageIndex,
     page: u32,
     p: Pos2,
     radius: f32,
     rotation: PageRotation,
     page_rect: Rect,
 ) -> Vec<String> {
-    let mut out = Vec::new();
-    for s in strokes.iter().filter(|s| s.page == page) {
-        let half = s.width * page_ref_width(rotation, page_rect) * 0.5;
+    let Some(bucket) = index.page_bucket(page) else {
+        return Vec::new();
+    };
+    let ref_w = page_ref_width(rotation, page_rect);
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    for entry in bucket.highlighters.iter().chain(bucket.pens.iter()) {
+        let Some(bounds_norm) = entry.bounds_norm else {
+            continue;
+        };
+        let Some(s) = strokes.get(entry.index) else {
+            continue;
+        };
+        if s.points.is_empty() {
+            continue;
+        }
+        let half = s.width * ref_w * 0.5;
         let r = radius + half;
-        let pts: Vec<Pos2> = s
-            .points
-            .iter()
-            .map(|q| to_screen([q[0], q[1]], rotation, page_rect))
-            .collect();
-        let near = if pts.len() == 1 {
-            pts[0].distance(p) <= r
+        let screen_bounds = norm_bounds_to_screen_rect(bounds_norm, rotation, page_rect);
+        if !screen_bounds.expand(r + 1e-4).contains(p) {
+            continue;
+        }
+        let r_sq = r * r;
+        let near = if s.points.len() == 1 {
+            let a = to_screen([s.points[0][0], s.points[0][1]], rotation, page_rect);
+            a.distance_sq(p) <= r_sq
         } else {
-            pts.windows(2).any(|w| dist_to_segment(p, w[0], w[1]) <= r)
+            let mut prev = to_screen([s.points[0][0], s.points[0][1]], rotation, page_rect);
+            let mut found = false;
+            for q in &s.points[1..] {
+                let cur = to_screen([q[0], q[1]], rotation, page_rect);
+                if dist_sq_to_segment(p, prev, cur) <= r_sq {
+                    found = true;
+                    break;
+                }
+                prev = cur;
+            }
+            found
         };
         if near {
-            out.push(s.id.clone());
+            hits.push((entry.index, s.id.clone()));
         }
     }
-    out
+    if hits.len() > 1 {
+        hits.sort_unstable_by_key(|(idx, _)| *idx);
+    }
+    hits.into_iter().map(|(_, id)| id).collect()
 }
 
-fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+fn dist_sq_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
-    let t = if ab.length_sq() > 0.0 {
-        ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0)
+    let len_sq = ab.length_sq();
+    let t = if len_sq > 0.0 {
+        ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    p.distance(a + ab * t)
+    p.distance_sq(a + ab * t)
 }
 
 // ------------------------------------------------------------------ toolbar
@@ -844,8 +1069,11 @@ mod tests {
         );
         let b = InkStroke::new(1, InkTool::Pen, "#000000", 0.002, vec![[0.1, 0.9, 0.5]]);
         let c = InkStroke::new(2, InkTool::Pen, "#000000", 0.002, vec![[0.3, 0.1, 0.5]]);
+        let strokes = [a.clone(), b, c];
+        let index = InkPageIndex::from_strokes(&strokes);
         let hit = strokes_near(
-            &[a.clone(), b, c],
+            &strokes,
+            &index,
             1,
             pos2(300.0, 104.0),
             9.0,
@@ -943,6 +1171,432 @@ mod tests {
         assert_eq!(
             state.confirm_clear_page, None,
             "Escape should dismiss clear-page modal"
+        );
+    }
+
+    fn collect_shapes(draw: impl FnOnce(&egui::Painter)) -> Vec<egui::Shape> {
+        let ctx = egui::Context::default();
+        let mut draw = Some(draw);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            if let Some(f) = draw.take() {
+                f(painter);
+            }
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter(|cs| !matches!(cs.shape, egui::Shape::Noop))
+            .map(|cs| cs.shape)
+            .collect()
+    }
+
+    fn strokes_near_reference(
+        strokes: &[InkStroke],
+        page: u32,
+        p: Pos2,
+        radius: f32,
+        rotation: PageRotation,
+        page_rect: Rect,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in strokes.iter().filter(|s| s.page == page) {
+            let half = s.width * page_ref_width(rotation, page_rect) * 0.5;
+            let r = radius + half;
+            let pts: Vec<Pos2> = s
+                .points
+                .iter()
+                .map(|q| to_screen([q[0], q[1]], rotation, page_rect))
+                .collect();
+            let near = if pts.len() == 1 {
+                pts[0].distance(p) <= r
+            } else {
+                pts.windows(2).any(|w| {
+                    let ab = w[1] - w[0];
+                    let t = if ab.length_sq() > 0.0 {
+                        ((p - w[0]).dot(ab) / ab.length_sq()).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    p.distance(w[0] + ab * t) <= r
+                })
+            };
+            if near {
+                out.push(s.id.clone());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn uniform_pressure_pen_stroke_batches_into_single_polyline_and_two_caps() {
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 1100.0));
+        let pts: Vec<[f32; 3]> = (0..100)
+            .map(|i| [0.1 + 0.007 * i as f32, 0.2 + 0.003 * i as f32, 0.5])
+            .collect();
+        let shapes = collect_shapes(|painter| {
+            paint_points(
+                painter,
+                InkTool::Pen,
+                Color32::from_rgb(31, 35, 40),
+                0.0026,
+                &pts,
+                PageRotation::Deg0,
+                page,
+            );
+        });
+        assert_eq!(
+            shapes.len(),
+            3,
+            "uniform-pressure pen stroke should emit 1 polyline + 2 caps, not 2N-1 shapes"
+        );
+        let paths = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Path(_)))
+            .count();
+        let circles = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Circle(_)))
+            .count();
+        assert_eq!(paths, 1);
+        assert_eq!(circles, 2);
+    }
+
+    #[test]
+    fn variable_pressure_pen_stroke_groups_quantized_runs_and_avoids_per_point_shapes() {
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 1100.0));
+        // Smooth Apple Pencil ramp from 0.1 -> 1.0 across 100 points.
+        let pts: Vec<[f32; 3]> = (0..100)
+            .map(|i| {
+                let t = i as f32 / 99.0;
+                [
+                    0.1 + 0.7 * t,
+                    0.3 + 0.1 * (t * std::f32::consts::TAU).sin(),
+                    0.1 + 0.9 * t,
+                ]
+            })
+            .collect();
+        let shapes = collect_shapes(|painter| {
+            paint_points(
+                painter,
+                InkTool::Pen,
+                Color32::from_rgb(200, 70, 58),
+                0.0044,
+                &pts,
+                PageRotation::Deg0,
+                page,
+            );
+        });
+        let paths = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Path(_)))
+            .count();
+        let circles = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Circle(_)))
+            .count();
+        assert!(
+            paths > 1,
+            "variable-pressure stroke should emit multiple width runs to preserve taper"
+        );
+        assert!(
+            shapes.len() < 40,
+            "variable-pressure 100-point stroke should emit far fewer than 2N-1=199 shapes (got {})",
+            shapes.len()
+        );
+        assert_eq!(
+            circles,
+            paths + 1,
+            "expected start, end, and run-transition caps"
+        );
+    }
+
+    #[test]
+    fn single_point_and_empty_strokes_render_safely() {
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 800.0));
+        let empty = collect_shapes(|painter| {
+            paint_points(
+                painter,
+                InkTool::Pen,
+                Color32::BLACK,
+                0.003,
+                &[],
+                PageRotation::Deg0,
+                page,
+            );
+            paint_points(
+                painter,
+                InkTool::Highlighter,
+                Color32::YELLOW,
+                0.016,
+                &[],
+                PageRotation::Deg0,
+                page,
+            );
+        });
+        assert!(empty.is_empty());
+
+        let single_pen = collect_shapes(|painter| {
+            paint_points(
+                painter,
+                InkTool::Pen,
+                Color32::BLACK,
+                0.003,
+                &[[0.5, 0.5, 0.5]],
+                PageRotation::Deg0,
+                page,
+            );
+        });
+        assert_eq!(single_pen.len(), 1);
+        assert!(matches!(single_pen[0], egui::Shape::Circle(_)));
+
+        let single_hl = collect_shapes(|painter| {
+            paint_points(
+                painter,
+                InkTool::Highlighter,
+                Color32::from_rgb(245, 213, 71),
+                0.016,
+                &[[0.5, 0.5, 0.5]],
+                PageRotation::Deg0,
+                page,
+            );
+        });
+        assert_eq!(single_hl.len(), 1);
+        assert!(matches!(single_hl[0], egui::Shape::Circle(_)));
+    }
+
+    #[test]
+    fn page_indexed_painting_draws_highlighters_before_pens_and_skips_other_pages() {
+        let page = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 800.0));
+        // Deliberately insert Pen before Highlighter on page 1, plus a stroke on page 2.
+        let pen = InkStroke::new(
+            1,
+            InkTool::Pen,
+            "#1F2328",
+            0.0026,
+            vec![[0.1, 0.2, 0.5], [0.4, 0.2, 0.5]],
+        );
+        let hl = InkStroke::new(
+            1,
+            InkTool::Highlighter,
+            "#F5D547",
+            0.016,
+            vec![[0.1, 0.2, 0.5], [0.4, 0.2, 0.5]],
+        );
+        let other_page = InkStroke::new(
+            2,
+            InkTool::Pen,
+            "#C8463A",
+            0.0026,
+            vec![[0.2, 0.3, 0.5], [0.8, 0.3, 0.5]],
+        );
+        let strokes = [pen, hl, other_page];
+        let index = InkPageIndex::from_strokes(&strokes);
+
+        let shapes = collect_shapes(|painter| {
+            paint_page_strokes(painter, &strokes, &index, 1, PageRotation::Deg0, page);
+        });
+
+        // 1 highlighter polyline + 1 pen polyline + 2 pen caps = 4 shapes.
+        assert_eq!(shapes.len(), 4);
+        // First shape must be the semi-transparent highlighter polyline (alpha 92).
+        match &shapes[0] {
+            egui::Shape::Path(path) => {
+                assert_eq!(
+                    path.stroke.color,
+                    egui::epaint::ColorMode::Solid(Color32::from_rgba_unmultiplied(
+                        0xF5, 0xD5, 0x47, 92
+                    ))
+                );
+            }
+            other => panic!("expected highlighter path first, got {other:?}"),
+        }
+        // Remaining shapes must belong to the pen stroke (opaque #1F2328).
+        let pen_color = Color32::from_rgb(0x1F, 0x23, 0x28);
+        for shape in &shapes[1..] {
+            match shape {
+                egui::Shape::Path(path) => {
+                    assert_eq!(path.stroke.color, egui::epaint::ColorMode::Solid(pen_color));
+                }
+                egui::Shape::Circle(circle) => assert_eq!(circle.fill, pen_color),
+                other => panic!("unexpected pen shape: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn strokes_near_matches_reference_across_all_rotations() {
+        let page_rect = Rect::from_min_size(pos2(40.0, 80.0), vec2(520.0, 740.0));
+        let mut strokes = vec![
+            InkStroke::new(
+                1,
+                InkTool::Pen,
+                "#1F2328",
+                0.003,
+                vec![[0.1, 0.15, 0.5], [0.35, 0.25, 0.7], [0.6, 0.2, 0.4]],
+            ),
+            InkStroke::new(
+                1,
+                InkTool::Highlighter,
+                "#F5D547",
+                0.016,
+                vec![[0.2, 0.7, 0.5], [0.8, 0.75, 0.5]],
+            ),
+            InkStroke::new(1, InkTool::Pen, "#C8463A", 0.004, vec![[0.85, 0.15, 0.5]]),
+            InkStroke::new(1, InkTool::Pen, "#2F5DA8", 0.003, vec![]),
+            InkStroke::new(
+                2,
+                InkTool::Pen,
+                "#1F2328",
+                0.003,
+                vec![[0.1, 0.15, 0.5], [0.6, 0.2, 0.5]],
+            ),
+        ];
+        // Overlapping highlighter + pen to verify ordering parity when multiple strokes hit.
+        strokes.push(InkStroke::new(
+            1,
+            InkTool::Pen,
+            "#2F5DA8",
+            0.003,
+            vec![[0.25, 0.71, 0.5], [0.75, 0.74, 0.5]],
+        ));
+        let index = InkPageIndex::from_strokes(&strokes);
+
+        for rot in [
+            PageRotation::Deg0,
+            PageRotation::Deg90,
+            PageRotation::Deg180,
+            PageRotation::Deg270,
+        ] {
+            for gx in 0..=10 {
+                for gy in 0..=10 {
+                    let probe = pos2(
+                        page_rect.left() + (gx as f32 / 10.0) * page_rect.width(),
+                        page_rect.top() + (gy as f32 / 10.0) * page_rect.height(),
+                    );
+                    let expected = strokes_near_reference(&strokes, 1, probe, 9.0, rot, page_rect);
+                    let actual = strokes_near(&strokes, &index, 1, probe, 9.0, rot, page_rect);
+                    assert_eq!(
+                        actual, expected,
+                        "mismatch at rotation={rot:?}, probe={probe:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn page_index_invalidates_and_resyncs_on_mutations() {
+        let mut strokes = vec![InkStroke::new(
+            1,
+            InkTool::Pen,
+            "#1F2328",
+            0.003,
+            vec![[0.1, 0.1, 0.5], [0.2, 0.2, 0.5]],
+        )];
+        let mut index = InkPageIndex::default();
+        index.ensure_synced(&strokes);
+        assert_eq!(index.page_bucket(1).map(|b| b.pens.len()), Some(1));
+
+        // Same-length replacement (e.g., undo/redo or color/page swap) requires invalidate().
+        strokes[0] = InkStroke::new(
+            2,
+            InkTool::Highlighter,
+            "#F5D547",
+            0.016,
+            vec![[0.3, 0.3, 0.5], [0.4, 0.4, 0.5]],
+        );
+        index.invalidate();
+        index.ensure_synced(&strokes);
+        assert!(index.page_bucket(1).is_none());
+        assert_eq!(index.page_bucket(2).map(|b| b.highlighters.len()), Some(1));
+    }
+
+    #[test]
+    fn benchmark_500_strokes_20_pages_shape_count_and_hit_test() {
+        use std::time::Instant;
+
+        let page_rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 1100.0));
+        let mut strokes = Vec::with_capacity(500);
+        let mut baseline_page1_shapes = 0usize;
+
+        for i in 0..500usize {
+            let page = (i % 20) as u32 + 1;
+            let row = (i / 20) as f32;
+            let y = 0.04 + (row / 26.0) * 0.9;
+            let pts: Vec<[f32; 3]> = (0..40)
+                .map(|j| {
+                    [
+                        0.05 + (j as f32 / 39.0) * 0.9,
+                        y + (j % 2) as f32 * 0.002,
+                        0.5,
+                    ]
+                })
+                .collect();
+            if page == 1 {
+                // Baseline paint_points emitted 2N - 1 shapes per N-point pen stroke.
+                baseline_page1_shapes += 2 * pts.len() - 1;
+            }
+            strokes.push(InkStroke::new(page, InkTool::Pen, "#1F2328", 0.0026, pts));
+        }
+
+        let index = InkPageIndex::from_strokes(&strokes);
+        let shapes = collect_shapes(|painter| {
+            paint_page_strokes(painter, &strokes, &index, 1, PageRotation::Deg0, page_rect);
+        });
+
+        // 25 strokes on page 1 * 3 shapes each = 75 vs 25 * 79 = 1975 baseline shapes (>26x reduction).
+        assert_eq!(baseline_page1_shapes, 25 * (2 * 40 - 1));
+        assert_eq!(
+            shapes.len(),
+            25 * 3,
+            "regression: per-point pen shape emission returned (got {} vs baseline {})",
+            shapes.len(),
+            baseline_page1_shapes
+        );
+
+        let probes = [
+            pos2(120.0, 80.0),
+            pos2(400.0, 550.0),
+            pos2(680.0, 990.0),
+            pos2(10.0, 10.0),
+        ];
+
+        let t_ref = Instant::now();
+        let mut ref_hits = 0usize;
+        for _ in 0..50 {
+            for &probe in &probes {
+                ref_hits +=
+                    strokes_near_reference(&strokes, 1, probe, 9.0, PageRotation::Deg0, page_rect)
+                        .len();
+            }
+        }
+        let ref_elapsed = t_ref.elapsed();
+
+        let t_opt = Instant::now();
+        let mut opt_hits = 0usize;
+        for _ in 0..50 {
+            for &probe in &probes {
+                opt_hits += strokes_near(
+                    &strokes,
+                    &index,
+                    1,
+                    probe,
+                    9.0,
+                    PageRotation::Deg0,
+                    page_rect,
+                )
+                .len();
+            }
+        }
+        let opt_elapsed = t_opt.elapsed();
+
+        assert_eq!(opt_hits, ref_hits);
+        eprintln!(
+            "ink benchmark (500 strokes / 20 pages): shapes {baseline_page1_shapes} -> {}, \
+             200 hit-tests {ref_elapsed:?} -> {opt_elapsed:?}",
+            shapes.len()
         );
     }
 }

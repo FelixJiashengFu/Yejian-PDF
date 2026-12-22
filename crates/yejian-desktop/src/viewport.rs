@@ -351,6 +351,7 @@ pub fn show_pdf_viewport(
     }
 
     // 3. Dispatch layout mode
+    tab.ink_index.ensure_synced(&tab.annotations.ink);
     tab.tiled_mode_active = false;
     match tab.layout {
         LayoutMode::Continuous => {
@@ -1026,7 +1027,14 @@ fn draw_single_page_with_overlays(
     }
 
     // 1b. Handwriting
-    crate::ink::paint_page_strokes(painter, &tab.annotations.ink, page, tab.rotation, page_rect);
+    crate::ink::paint_page_strokes(
+        painter,
+        &tab.annotations.ink,
+        &tab.ink_index,
+        page,
+        tab.rotation,
+        page_rect,
+    );
 
     // 2. Search hit highlight rectangles (amber/gold)
     let active_cursor = tab
@@ -1149,6 +1157,7 @@ fn draw_single_page_with_overlays(
             page_rect,
             tab.rotation,
             &tab.annotations.ink,
+            &tab.ink_index,
             erase,
         );
         if !events.is_empty() {
