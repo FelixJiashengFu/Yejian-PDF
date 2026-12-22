@@ -859,6 +859,20 @@ async fn live_http_streamable_sse_and_auth_test() {
             .and_then(|v| v.to_str().ok()),
         Some("text/html; charset=utf-8")
     );
+    assert_eq!(
+        reader_resp
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        reader_resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("frame-ancestors 'none'")
+    );
     let reader_html = reader_resp.text().await.unwrap();
     assert!(reader_html.contains("<!DOCTYPE html>"));
     assert!(reader_html.contains("openPopover"));
