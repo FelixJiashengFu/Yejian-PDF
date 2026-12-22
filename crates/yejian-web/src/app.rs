@@ -528,6 +528,12 @@ impl WebReaderApp {
             .expect("the original paper ink always resolves")
     }
 
+    /// Whether the current paper ink has dark paper (handwriting then defaults to white ink).
+    fn paper_is_dark(&self) -> bool {
+        let p = self.paper_ink().paper.rgb.as_array();
+        0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0
+    }
+
     fn background(&self) -> &'static yejian_core::BackgroundPreset {
         BACKGROUNDS
             .iter()
@@ -975,10 +981,7 @@ impl WebReaderApp {
         let drawing = !self.garden.open
             && (self.ink.active() || (self.settings.pencil_writes && platform::pencil_down()));
         if !self.ink.brush_chosen {
-            let p = self.paper_ink().paper.rgb.as_array();
-            let dark =
-                0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) < 110.0;
-            self.ink.brush = if dark { 3 } else { 0 };
+            self.ink.brush = if self.paper_is_dark() { 3 } else { 0 };
         }
         if !self.garden.open
             && self.ink.active()
@@ -1304,7 +1307,8 @@ impl WebReaderApp {
                 }
                 A11yAction::ToggleInk => {
                     if self.doc.is_some() {
-                        self.ink.toggle(false);
+                        let dark = self.paper_is_dark();
+                        self.ink.toggle(dark);
                     }
                 }
                 A11yAction::ZoomOut => {
@@ -1669,7 +1673,8 @@ impl WebReaderApp {
                         )
                         .clicked()
                         {
-                            self.ink.toggle(false);
+                            let dark = self.paper_is_dark();
+                            self.ink.toggle(dark);
                         }
                         glass_ui::vdivider(ui, palette, 18.0);
                         let centre = ui.ctx().content_rect().size() * 0.5;
@@ -2075,10 +2080,15 @@ impl WebReaderApp {
         rect
     }
 
-    fn show_storage_error_banner(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
-        let Some(err_detail) = self.storage_error.clone() else {
-            return;
-        };
+    fn show_storage_error_banner(
+        &mut self,
+        ctx: &egui::Context,
+        drawer_rect: Option<Rect>,
+        palette: &YejianPalette,
+    ) -> Option<Rect> {
+        let err_detail = self.storage_error.clone()?;
+        let screen = ctx.content_rect();
+        let (anchor_offset, max_width) = compute_storage_banner_layout(screen, drawer_rect);
         let label = if self.idb_unavailable {
             tr(
                 "浏览器存储不可用，手写仅暂存于内存",
@@ -2090,13 +2100,15 @@ impl WebReaderApp {
         let mut do_retry = false;
         let mut do_export = false;
         let mut do_dismiss = false;
-        egui::Area::new(egui::Id::unique("yejian-web-storage-error"))
+        let area = egui::Area::new(egui::Id::unique("yejian-web-storage-error"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::RIGHT_TOP, vec2(-16.0, TOP_BAR_H + 10.0))
+            .anchor(Align2::RIGHT_TOP, anchor_offset)
+            .constrain_to(screen)
             .show(ctx, |ui| {
                 let inner = floating_glass(ui, palette, 20.0, Margin::symmetric(14, 7), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.set_max_width((max_width - 28.0).max(92.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                         let (icon_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
                         paint_icon(ui.painter(), icon_rect, IconKind::Alert, palette.danger);
@@ -2149,6 +2161,7 @@ impl WebReaderApp {
         if do_dismiss {
             self.storage_error = None;
         }
+        Some(area.response.rect)
     }
 
     fn show_password_modal(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
@@ -2498,7 +2511,7 @@ impl eframe::App for WebReaderApp {
             }
         }
         self.show_password_modal(&ctx, &palette);
-        self.show_storage_error_banner(&ctx, &palette);
+        self.show_storage_error_banner(&ctx, drawer_rect, &palette);
         let hud_chrome = ActiveHudChrome {
             screen,
             top_bar_bottom: top_bar_resp.response.rect.bottom().max(screen.top() + TOP_BAR_H),
@@ -2614,7 +2627,8 @@ impl eframe::App for WebReaderApp {
             }
             if self.doc.is_some() {
                 if k_p {
-                    self.ink.toggle(false);
+                    let dark = self.paper_is_dark();
+                    self.ink.toggle(dark);
                 }
                 if k_redo && let Some(key) = self.doc.as_ref().map(|d| d.doc.doc_key().to_string())
                 {
@@ -2892,6 +2906,31 @@ fn compute_toast_anchor_offset(chrome: &ActiveHudChrome, toast_width: f32) -> Ve
     bottom_offset = bottom_offset.min(max_bottom_offset);
 
     vec2(x_offset, -bottom_offset)
+}
+
+const STORAGE_BANNER_MARGIN: f32 = 16.0;
+const STORAGE_BANNER_DRAWER_GAP: f32 = 18.0;
+const STORAGE_BANNER_MIN_SIDE_WIDTH: f32 = 220.0;
+
+/// Compute the `(anchor_offset, max_width)` for `show_storage_error_banner` anchored at
+/// `Align2::RIGHT_TOP`. Mirrors Desktop's right-panel offset (`right_panel_width + 18.0`)
+/// when the open Appearance drawer leaves enough side room, and falls back to the viewport
+/// margin so the banner stays clamped and wrapped on narrow mobile screens.
+fn compute_storage_banner_layout(screen: Rect, drawer_rect: Option<Rect>) -> (Vec2, f32) {
+    let default_max_w = (screen.width() - 2.0 * STORAGE_BANNER_MARGIN).max(120.0);
+    let (right_margin, max_width) = if let Some(drawer) = drawer_rect {
+        let drawer_span = (screen.right() - drawer.left()).max(0.0);
+        let shifted_margin = (drawer_span + STORAGE_BANNER_DRAWER_GAP).max(STORAGE_BANNER_MARGIN);
+        let side_width = screen.width() - shifted_margin - STORAGE_BANNER_MARGIN;
+        if side_width >= STORAGE_BANNER_MIN_SIDE_WIDTH {
+            (shifted_margin, side_width)
+        } else {
+            (STORAGE_BANNER_MARGIN, default_max_w)
+        }
+    } else {
+        (STORAGE_BANNER_MARGIN, default_max_w)
+    };
+    (vec2(-right_margin, TOP_BAR_H + 10.0), max_width)
 }
 
 #[cfg(test)]
@@ -3397,5 +3436,177 @@ mod tests {
         assert!(!shortcut_pressed_allow_shift(none, true, false));
         assert!(!shortcut_pressed_allow_shift(shift, true, false));
         assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
+    }
+
+    #[test]
+    fn paper_is_dark_and_ink_toggle_defaults_to_moon_white_on_dark_paper() {
+        let mut app = make_test_web_app();
+
+        // Light paper ("original") defaults to Ink Black (brush 0).
+        app.settings.ink = "original".into();
+        assert!(!app.paper_is_dark());
+        let dark = app.paper_is_dark();
+        app.ink.toggle(dark);
+        assert!(app.ink.active());
+        assert_eq!(app.ink.brush, 0);
+
+        // Toggle off, switch to dark paper ("night"), toggle on -> Moon White (brush 3).
+        let dark = app.paper_is_dark();
+        app.ink.toggle(dark);
+        assert!(!app.ink.active());
+
+        app.settings.ink = "night".into();
+        assert!(app.paper_is_dark());
+        let dark = app.paper_is_dark();
+        app.ink.toggle(dark);
+        assert!(app.ink.active());
+        assert_eq!(app.ink.brush, 3);
+    }
+
+    #[test]
+    fn ink_toggle_preserves_explicit_user_brush_selection_on_dark_paper() {
+        let mut app = make_test_web_app();
+        app.settings.ink = "night".into();
+        assert!(app.paper_is_dark());
+
+        // User explicitly chooses brush 1 (Vermilion); toggling must not override it.
+        app.ink.brush = 1;
+        app.ink.brush_chosen = true;
+        let dark = app.paper_is_dark();
+        app.ink.toggle(dark);
+        assert!(app.ink.active());
+        assert_eq!(app.ink.brush, 1);
+
+        // Toggle off and back on still preserves the manual choice.
+        let dark = app.paper_is_dark();
+        app.ink.toggle(dark);
+        let dark = app.paper_is_dark();
+        app.ink.toggle(dark);
+        assert!(app.ink.active());
+        assert_eq!(app.ink.brush, 1);
+    }
+
+    #[test]
+    fn ink_keyboard_shortcut_and_toolbar_use_dark_paper_brush_immediately() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        app.settings.ink = "night".into();
+        assert!(app.paper_is_dark());
+        assert_eq!(app.ink.brush, 0);
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::P,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut out = ctx.run_ui(raw, |ui| {
+            eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        out.textures_delta.clear();
+
+        assert!(app.ink.active());
+        assert_eq!(
+            app.ink.brush, 3,
+            "toggling handwriting on dark paper via keyboard shortcut should select Moon White immediately"
+        );
+    }
+
+    #[test]
+    fn storage_banner_layout_clears_open_drawer_when_width_permits() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let drawer = Rect::from_min_max(pos2(928.0, 62.0), pos2(1268.0, 680.0));
+
+        let (offset_closed, max_w_closed) = compute_storage_banner_layout(screen, None);
+        assert_eq!(offset_closed, vec2(-STORAGE_BANNER_MARGIN, TOP_BAR_H + 10.0));
+        assert!((max_w_closed - (1280.0 - 32.0)).abs() < 1e-3);
+
+        let (offset_open, max_w_open) = compute_storage_banner_layout(screen, Some(drawer));
+        let banner_right = screen.right() + offset_open.x;
+        assert!(
+            banner_right <= drawer.left() - STORAGE_BANNER_DRAWER_GAP + 1e-3,
+            "expected banner right ({banner_right}) at least {}px left of drawer ({})",
+            STORAGE_BANNER_DRAWER_GAP,
+            drawer.left()
+        );
+        assert!(max_w_open >= STORAGE_BANNER_MIN_SIDE_WIDTH);
+        assert!(banner_right - max_w_open >= screen.left() + STORAGE_BANNER_MARGIN - 1e-3);
+
+        // Verify headless rendered Area does not intersect the open Appearance drawer.
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.drawer_open = true;
+        app.storage_error = Some("IndexedDB quota exceeded".into());
+        let palette = app.palette();
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut rendered_drawer = Rect::NOTHING;
+        let mut rendered_banner = None;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let (_, d_rect) = app.show_drawer(ui.ctx(), &palette);
+            rendered_drawer = d_rect;
+            rendered_banner = app.show_storage_error_banner(ui.ctx(), Some(d_rect), &palette);
+        });
+        out.textures_delta.clear();
+
+        let banner_rect = rendered_banner.expect("storage error banner should render");
+        assert!(
+            !banner_rect.intersects(rendered_drawer),
+            "storage banner {banner_rect:?} overlapped open drawer {rendered_drawer:?}"
+        );
+        assert!(
+            banner_rect.right() <= rendered_drawer.left() - STORAGE_BANNER_DRAWER_GAP + 1.0,
+            "storage banner right {} did not clear drawer left {}",
+            banner_rect.right(),
+            rendered_drawer.left()
+        );
+        assert!(banner_rect.left() >= screen.left());
+    }
+
+    #[test]
+    fn storage_banner_clamps_and_wraps_within_narrow_mobile_viewport() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(360.0, 740.0));
+        let drawer = Rect::from_min_max(pos2(12.0, 62.0), pos2(348.0, 680.0));
+
+        // On 360px with open drawer, side room is too small so layout falls back to viewport clamp.
+        let (offset, max_w) = compute_storage_banner_layout(screen, Some(drawer));
+        assert_eq!(offset, vec2(-STORAGE_BANNER_MARGIN, TOP_BAR_H + 10.0));
+        assert!((max_w - (360.0 - 32.0)).abs() < 1e-3);
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.idb_unavailable = true;
+        app.storage_error = Some("IndexedDB unavailable in private browsing".into());
+        let palette = app.palette();
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut rendered_banner = None;
+        let mut out = ctx.run_ui(raw, |ui| {
+            rendered_banner = app.show_storage_error_banner(ui.ctx(), Some(drawer), &palette);
+        });
+        out.textures_delta.clear();
+
+        let banner_rect = rendered_banner.expect("storage error banner should render");
+        assert!(
+            banner_rect.left() >= screen.left() - 1e-3
+                && banner_rect.right() <= screen.right() + 1e-3,
+            "storage banner {banner_rect:?} overflowed narrow viewport {screen:?}"
+        );
+        assert!(
+            banner_rect.width() <= screen.width() + 1e-3,
+            "storage banner width {} exceeded viewport {}",
+            banner_rect.width(),
+            screen.width()
+        );
     }
 }
