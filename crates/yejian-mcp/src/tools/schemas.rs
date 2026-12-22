@@ -1043,13 +1043,13 @@ pub fn build_tools_list() -> Value {
             ("format", json!({
                 "type": "string",
                 "enum": ["png", "jpeg", "webp"],
-                "description": "Output image format (default lossless png)"
+                "description": "Output image format (default webp; png for lossless PNG)"
             })),
         ]);
         tools.push(json!({
             "name": "yejian_app_render_page",
             "title": "App Render HiDPI Page",
-            "description": "Render a single PDF page at exact HiDPI physical resolution with server-side Rust linear-light theming, Smart Image Preservation, contrast/sharpen, and lossless PNG output.",
+            "description": "Render a single PDF page at exact HiDPI physical resolution with server-side Rust linear-light theming, Smart Image Preservation, contrast/sharpen, and WebP/PNG output.",
             "inputSchema": flat_schema(props, &["page"]),
             "_meta": app_only_meta()
         }));
@@ -1093,11 +1093,19 @@ pub fn build_tools_list() -> Value {
                     "description": "Target physical thumbnail width in pixels"
                 }),
             ),
+            (
+                "format",
+                json!({
+                    "type": "string",
+                    "enum": ["png", "jpeg", "webp"],
+                    "description": "Output thumbnail image format (default webp)"
+                }),
+            ),
         ]);
         tools.push(json!({
             "name": "yejian_app_thumbnails",
             "title": "App Thumbnails",
-            "description": "Render crisp HiDPI lossless PNG page thumbnails in batches of up to 12 for the Yejian thumbnail drawer.",
+            "description": "Render crisp HiDPI page thumbnails in batches of up to 12 for the Yejian thumbnail drawer (default WebP).",
             "inputSchema": flat_schema(props, &[]),
             "_meta": app_only_meta()
         }));

@@ -2,10 +2,12 @@
 //! (`_meta.ui.visibility = ["app"]`) aligned 100% with `mcp/ui/reader.html` wire protocol.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
-use base64::Engine as _;
+use futures::future::try_join_all;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 use yejian_core::{
     DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, PageRotation,
     RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianError, encode_image,
@@ -14,6 +16,7 @@ use yejian_core::{
 
 use crate::pdf_loader::load_pdf_source;
 use crate::protocol::McpServer;
+use crate::render_cache::{CachedRender, RenderCacheKey, RenderSizingKey};
 use crate::tools::core_tools::execute_bookmarks_notes_action;
 use crate::tools::{
     count_outline_nodes, extract_pdf_source_args, get_opt_bool, get_opt_f32, get_opt_f64,
@@ -203,16 +206,32 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
     }
     let theme_opts = theme_opts.clamped();
 
-    let format_str = get_opt_str(args, "format").unwrap_or_else(|| "png".to_string());
-    let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Png);
+    let format_str = get_opt_str(args, "format").unwrap_or_else(|| "webp".to_string());
+    let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Webp);
 
-    let doc = loaded.doc.clone();
-    let (width, height, mime_type, data_url, image_boxes) =
-        tokio::task::spawn_blocking(move || -> Result<_> {
+    let scale = ((zoom as f32 / 100.0) * 1.35 * dpr).clamp(0.5, 8.5);
+    let sizing = match target_width {
+        Some(tw) => RenderSizingKey::TargetWidth(tw),
+        None => RenderSizingKey::from_scale(scale),
+    };
+    let cache_key = RenderCacheKey::for_page(
+        loaded.doc.doc_key(),
+        page,
+        sizing,
+        rotation,
+        &theme_opts,
+        format,
+    );
+
+    let cached = if let Some(hit) = server.render_cache.get(&cache_key) {
+        hit
+    } else {
+        let doc = loaded.doc.clone();
+        let theme_opts_for_render = theme_opts.clone();
+        let rendered = tokio::task::spawn_blocking(move || -> Result<CachedRender> {
             let base_req = if let Some(tw) = target_width {
                 RenderPageRequest::at_width(page, tw)
             } else {
-                let scale = ((zoom as f32 / 100.0) * 1.35 * dpr).clamp(0.5, 8.5);
                 RenderPageRequest::at_scale(page, scale)
             };
             let req = base_req
@@ -220,7 +239,7 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
                 .with_max_dimension(8192)
                 .with_image_boxes(true);
 
-            let bmp = doc.render_page_themed(&req, &theme_opts)?;
+            let bmp = doc.render_page_themed(&req, &theme_opts_for_render)?;
             let pw = bmp.width.max(1) as f32;
             let ph = bmp.height.max(1) as f32;
             let boxes: Vec<Value> = bmp
@@ -236,31 +255,35 @@ pub async fn tool_app_render_page(server: &McpServer, args: &Map<String, Value>)
                 })
                 .collect();
             let encoded = encode_image(&bmp.image, format)?;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-            let data_url = format!("data:{};base64,{b64}", encoded.mime_type);
-            Ok((
-                encoded.width,
-                encoded.height,
-                encoded.mime_type,
-                data_url,
-                boxes,
-            ))
+            Ok(CachedRender {
+                bytes: encoded.bytes,
+                width: encoded.width,
+                height: encoded.height,
+                mime_type: encoded.mime_type,
+                image_boxes: boxes,
+            })
         })
         .await??;
+        let rendered = Arc::new(rendered);
+        server.render_cache.insert(cache_key, rendered.clone());
+        rendered
+    };
+
+    let data_url = cached.to_data_url();
 
     Ok(json!({
         "content": [{ "type": "text", "text": format!("Page {page}/{total_pages}") }],
         "structuredContent": {
             "page": page,
             "totalPages": total_pages,
-            "width": width,
-            "height": height,
+            "width": cached.width,
+            "height": cached.height,
             "dpr": dpr,
             "scaleFactor": dpr,
             "themeApplied": true,
             "rotationApplied": true,
-            "imageBoxes": image_boxes,
-            "mimeType": mime_type,
+            "imageBoxes": cached.image_boxes,
+            "mimeType": cached.mime_type,
             "dataUrl": data_url
         }
     }))
@@ -291,25 +314,79 @@ pub async fn tool_app_thumbnails(server: &McpServer, args: &Map<String, Value>) 
     let target_w = get_opt_u32(args, "width")
         .unwrap_or_else(|| (130.0 * dpr).round() as u32)
         .clamp(100, 600);
+    let format_str = get_opt_str(args, "format").unwrap_or_else(|| "webp".to_string());
+    let format = ImageOutputFormat::parse(&format_str).unwrap_or(ImageOutputFormat::Webp);
 
-    let doc = loaded.doc.clone();
-    let thumbnails = tokio::task::spawn_blocking(move || -> Result<Vec<Value>> {
-        let mut items = Vec::with_capacity((end_page - start_page + 1) as usize);
-        for p in start_page..=end_page {
-            let req = RenderPageRequest::at_width(p, target_w);
-            let bmp = doc.render_page(&req)?;
-            let encoded = encode_image(&bmp.image, ImageOutputFormat::Png)?;
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded.bytes);
-            items.push(json!({
-                "page": p,
-                "width": encoded.width,
-                "height": encoded.height,
-                "dataUrl": format!("data:image/png;base64,{b64}")
-            }));
+    let doc_key = loaded.doc.doc_key().to_string();
+    let count = (end_page - start_page + 1) as usize;
+    let mut results: Vec<Option<Arc<CachedRender>>> = vec![None; count];
+    let mut missing: Vec<(usize, u32, RenderCacheKey)> = Vec::new();
+
+    for (idx, p) in (start_page..=end_page).enumerate() {
+        let key = RenderCacheKey::for_thumbnail(&doc_key, p, target_w, format);
+        if let Some(hit) = server.render_cache.get(&key) {
+            results[idx] = Some(hit);
+        } else {
+            missing.push((idx, p, key));
         }
-        Ok(items)
-    })
-    .await??;
+    }
+
+    if !missing.is_empty() {
+        let max_concurrency = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 4);
+        let semaphore = Arc::new(Semaphore::new(max_concurrency));
+        let doc = loaded.doc.clone();
+
+        let rendered_missing = try_join_all(missing.into_iter().map(|(idx, p, key)| {
+            let sem = semaphore.clone();
+            let doc = doc.clone();
+            async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| anyhow!("thumbnail concurrency semaphore closed: {e}"))?;
+                let rendered = tokio::task::spawn_blocking(move || -> Result<CachedRender> {
+                    let req = RenderPageRequest::at_width(p, target_w);
+                    let bmp = doc.render_page(&req)?;
+                    let encoded = encode_image(&bmp.image, format)?;
+                    Ok(CachedRender {
+                        bytes: encoded.bytes,
+                        width: encoded.width,
+                        height: encoded.height,
+                        mime_type: encoded.mime_type,
+                        image_boxes: Vec::new(),
+                    })
+                })
+                .await??;
+                Ok::<(usize, RenderCacheKey, Arc<CachedRender>), anyhow::Error>((
+                    idx,
+                    key,
+                    Arc::new(rendered),
+                ))
+            }
+        }))
+        .await?;
+
+        for (idx, key, entry) in rendered_missing {
+            server.render_cache.insert(key, entry.clone());
+            results[idx] = Some(entry);
+        }
+    }
+
+    let mut thumbnails = Vec::with_capacity(count);
+    for (idx, p) in (start_page..=end_page).enumerate() {
+        let entry = results[idx]
+            .as_ref()
+            .ok_or_else(|| anyhow!("Missing rendered thumbnail for page {p}"))?;
+        thumbnails.push(json!({
+            "page": p,
+            "width": entry.width,
+            "height": entry.height,
+            "dataUrl": entry.to_data_url()
+        }));
+    }
 
     Ok(json!({
         "content": [{ "type": "text", "text": format!("Thumbnails {start_page}-{end_page}") }],

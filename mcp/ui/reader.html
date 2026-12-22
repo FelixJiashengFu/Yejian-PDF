@@ -4799,6 +4799,7 @@
         resolvedToolNames: new Map(),
         capabilities: {
           renderExtended: 'unknown',
+          renderWebp: 'unknown',
           outline: 'unknown',
           bookmarks: 'unknown',
           readPages: 'unknown',
@@ -4824,6 +4825,9 @@
         A: null, // { page, img, naturalW, naturalH, dpr, themeApplied, rotationApplied, imageBoxes, requestedZoom }
         B: null,
       };
+
+      const PAGE_RENDER_CACHE_MAX_PAGES = 24;
+      const pageRenderCache = new Map(); // renderKey -> renderEntry
 
       const PAGE_TEXT_CACHE_MAX_PAGES = 64;
       const PAGE_TEXT_CACHE_MAX_DOCS = 5;
@@ -4903,11 +4907,27 @@
         if (isUnsupportedToolError(err)) return false;
         if (err.code === -32602) {
           const msg = String(err.message || '');
-          return /invalid|too_big|maximum|zoom|unrecognized|unknown field|additional|unexpected|schema|validation|paper_ink|dpr|scale_factor|target_width|target_height|preserve_images|contrast|sharpen|rotation/i.test(
+          return /invalid|too_big|maximum|zoom|unrecognized|unknown field|additional|unexpected|schema|validation|paper_ink|dpr|scale_factor|target_width|target_height|preserve_images|contrast|sharpen|rotation|format|webp/i.test(
             msg
           );
         }
         return false;
+      }
+
+      function isUnsupportedWebpError(err) {
+        if (!err || typeof err !== 'object') return false;
+        if (err.isTimeout || err.isNetworkError) return false;
+        if (typeof err.status === 'number' && err.status >= 500) return false;
+        if (isUnsupportedToolError(err)) return false;
+        const msg = String(err.message || '');
+        if (/webp|unsupported.*format|invalid.*format|invalid.*enum.*format/i.test(msg)) {
+          return true;
+        }
+        return err.code === -32602 && /format/i.test(msg);
+      }
+
+      function getPreferredRenderFormat() {
+        return canUseCapability('renderWebp') ? 'webp' : 'png';
       }
 
       function canUseCapability(capName) {
@@ -4928,11 +4948,13 @@
 
       function resetRenderCapability() {
         state.capabilities.renderExtended = CAPABILITY_STATE.UNKNOWN;
+        state.capabilities.renderWebp = CAPABILITY_STATE.UNKNOWN;
       }
 
       function resetAllCapabilities() {
         state.resolvedToolNames.clear();
         state.capabilities.renderExtended = CAPABILITY_STATE.UNKNOWN;
+        state.capabilities.renderWebp = CAPABILITY_STATE.UNKNOWN;
         state.capabilities.outline = CAPABILITY_STATE.UNKNOWN;
         state.capabilities.bookmarks = CAPABILITY_STATE.UNKNOWN;
         state.capabilities.readPages = CAPABILITY_STATE.UNKNOWN;
@@ -6391,6 +6413,52 @@
         return state.docKey || state.docId || state.filePath || state.fileName || 'default';
       }
 
+      function buildPageRenderCacheKey(pageNum, params) {
+        const docKey = getCurrentTextCacheDocKey();
+        const isLegacy = state.capabilities.renderExtended === CAPABILITY_STATE.UNSUPPORTED;
+        return JSON.stringify([
+          docKey,
+          pageNum,
+          params.targetPhysW,
+          params.zoom,
+          Number(params.dpr.toFixed(2)),
+          params.rotation,
+          params.paperInk,
+          params.paperInk === 'custom' ? params.customPaperColor : '',
+          params.paperInk === 'custom' ? params.customInkColor : '',
+          Boolean(params.preserveImages),
+          params.contrast,
+          params.sharpen,
+          isLegacy ? 1 : 0,
+        ]);
+      }
+
+      function getCachedPageRender(cacheKey) {
+        if (!pageRenderCache.has(cacheKey)) return null;
+        const entry = pageRenderCache.get(cacheKey);
+        // Refresh LRU recency
+        pageRenderCache.delete(cacheKey);
+        pageRenderCache.set(cacheKey, entry);
+        return entry;
+      }
+
+      function setCachedPageRender(cacheKey, entry) {
+        if (pageRenderCache.has(cacheKey)) {
+          pageRenderCache.delete(cacheKey);
+        }
+        pageRenderCache.set(cacheKey, entry);
+        while (pageRenderCache.size > PAGE_RENDER_CACHE_MAX_PAGES) {
+          const oldestKey = pageRenderCache.keys().next().value;
+          pageRenderCache.delete(oldestKey);
+        }
+      }
+
+      function clearPageRenderCache() {
+        pageRenderCache.clear();
+        renderCache.A = null;
+        renderCache.B = null;
+      }
+
       function getCachedPageText(docKey, pageNum) {
         const docMap = pageTextCache.get(docKey);
         if (!docMap || !docMap.has(pageNum)) return undefined;
@@ -6613,20 +6681,45 @@
         const aspect = swapped ? 1 / state.pageAspect : state.pageAspect;
         const targetPhysH = clamp(Math.round(targetPhysW / aspect), 160, 12000);
 
+        const reqPaperInk = state.paperInk;
+        const reqCustomPaper = state.customPaperColor;
+        const reqCustomInk = state.customInkColor;
+        const reqContrast = state.contrast;
+        const reqSharpen = state.sharpen;
+
+        const cacheKey = buildPageRenderCacheKey(pageNum, {
+          targetPhysW,
+          zoom: state.zoom,
+          dpr,
+          rotation: state.rotation,
+          paperInk: reqPaperInk,
+          customPaperColor: reqCustomPaper,
+          customInkColor: reqCustomInk,
+          preserveImages: state.preserveImages,
+          contrast: reqContrast,
+          sharpen: reqSharpen,
+        });
+
+        const cached = getCachedPageRender(cacheKey);
+        if (cached) {
+          if (seq !== renderSeq) return null;
+          if (!cached.rotationApplied || state.rotation === 0 || state.rotation === 180) {
+            state.pageAspect = cached.naturalW / Math.max(1, cached.naturalH);
+          } else {
+            state.pageAspect = cached.naturalH / Math.max(1, cached.naturalW);
+          }
+          return cached;
+        }
+
+        const preferredFormat = getPreferredRenderFormat();
         const baseArgs = {
           doc_id: state.docId || undefined,
           file_path: state.filePath || undefined,
           use_sample: state.useSample ? true : undefined,
           password: state.password || undefined,
           page: pageNum,
-          format: 'png',
+          format: preferredFormat,
         };
-
-        const reqPaperInk = state.paperInk;
-        const reqCustomPaper = state.customPaperColor;
-        const reqCustomInk = state.customInkColor;
-        const reqContrast = state.contrast;
-        const reqSharpen = state.sharpen;
 
         const fullArgs = Object.assign({}, baseArgs, {
           zoom: state.zoom,
@@ -6648,11 +6741,34 @@
           try {
             res = await invokeRawTool('yejian_app_render_page', fullArgs);
             markCapabilitySupported('renderExtended');
+            if (preferredFormat === 'webp') {
+              markCapabilitySupported('renderWebp');
+            }
           } catch (err) {
-            if (isUnsupportedRenderParamError(err)) {
+            if (preferredFormat === 'webp' && (isUnsupportedWebpError(err) || isUnsupportedRenderParamError(err))) {
+              try {
+                res = await invokeRawTool(
+                  'yejian_app_render_page',
+                  Object.assign({}, fullArgs, { format: 'png' })
+                );
+                state.capabilities.renderWebp = CAPABILITY_STATE.UNSUPPORTED;
+                markCapabilitySupported('renderExtended');
+              } catch (pngErr) {
+                if (isUnsupportedRenderParamError(pngErr)) {
+                  res = await invokeRawTool(
+                    'yejian_app_render_page',
+                    Object.assign({}, baseArgs, { format: 'png', zoom: clamp(state.zoom, 50, 250) })
+                  );
+                  state.capabilities.renderWebp = CAPABILITY_STATE.UNSUPPORTED;
+                  state.capabilities.renderExtended = CAPABILITY_STATE.UNSUPPORTED;
+                } else {
+                  throw pngErr;
+                }
+              }
+            } else if (isUnsupportedRenderParamError(err)) {
               res = await invokeRawTool(
                 'yejian_app_render_page',
-                Object.assign({}, baseArgs, { zoom: clamp(state.zoom, 50, 250) })
+                Object.assign({}, baseArgs, { format: 'png', zoom: clamp(state.zoom, 50, 250) })
               );
               state.capabilities.renderExtended = CAPABILITY_STATE.UNSUPPORTED;
             } else {
@@ -6660,10 +6776,25 @@
             }
           }
         } else {
-          res = await invokeRawTool(
-            'yejian_app_render_page',
-            Object.assign({}, baseArgs, { zoom: clamp(state.zoom, 50, 250) })
-          );
+          try {
+            res = await invokeRawTool(
+              'yejian_app_render_page',
+              Object.assign({}, baseArgs, { zoom: clamp(state.zoom, 50, 250) })
+            );
+            if (preferredFormat === 'webp') {
+              markCapabilitySupported('renderWebp');
+            }
+          } catch (err) {
+            if (preferredFormat === 'webp' && (isUnsupportedWebpError(err) || isUnsupportedRenderParamError(err))) {
+              res = await invokeRawTool(
+                'yejian_app_render_page',
+                Object.assign({}, baseArgs, { format: 'png', zoom: clamp(state.zoom, 50, 250) })
+              );
+              state.capabilities.renderWebp = CAPABILITY_STATE.UNSUPPORTED;
+            } else {
+              throw err;
+            }
+          }
         }
 
         if (seq !== renderSeq) return null;
@@ -6689,7 +6820,7 @@
         }
 
         const isLegacyRender = state.capabilities.renderExtended === CAPABILITY_STATE.UNSUPPORTED;
-        return {
+        const entry = {
           page: pageNum,
           img,
           naturalW,
@@ -6705,6 +6836,20 @@
           appliedContrast: reqContrast,
           appliedSharpen: reqSharpen,
         };
+        const finalCacheKey = buildPageRenderCacheKey(pageNum, {
+          targetPhysW,
+          zoom: state.zoom,
+          dpr,
+          rotation: state.rotation,
+          paperInk: reqPaperInk,
+          customPaperColor: reqCustomPaper,
+          customInkColor: reqCustomInk,
+          preserveImages: state.preserveImages,
+          contrast: reqContrast,
+          sharpen: reqSharpen,
+        });
+        setCachedPageRender(finalCacheKey, entry);
+        return entry;
       }
 
       async function renderVisiblePages(silent = false) {
@@ -7256,6 +7401,7 @@
               end_page: end,
               dpr,
               width: Math.round(130 * dpr),
+              format: getPreferredRenderFormat(),
             });
           } catch {
             res = await callToolWithFallback(['yejian_app_thumbnails', 'yejian_app_render_thumbnails'], {
@@ -8288,10 +8434,14 @@
           const requestedPage = typeof reqArgs.requestedPage === 'number' ? reqArgs.requestedPage : null;
           delete reqArgs.requestedPage;
 
+          const prevDocKey = state.docKey || state.docId;
           const info = await callToolWithFallback(['yejian_app_open_pdf', 'yejian_app_open_document'], reqArgs);
 
           state.docId = info.docId || 'doc';
           state.docKey = info.docKey || `${info.fileName || 'doc.pdf'}::${info.fileSizeBytes || 0}`;
+          if (prevDocKey && prevDocKey !== (state.docKey || state.docId)) {
+            clearPageRenderCache();
+          }
           state.fileName = info.fileName || t('doc.untitled');
           state.fileSizeBytes = Number(info.fileSizeBytes) || 0;
           state.totalPages = Math.max(1, Number(info.pageCount) || 1);

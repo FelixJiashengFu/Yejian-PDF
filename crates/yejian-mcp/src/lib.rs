@@ -9,6 +9,7 @@ pub mod pdf_loader;
 pub mod print_config;
 pub mod prompts;
 pub mod protocol;
+pub mod render_cache;
 pub mod resources;
 pub mod toolkit_cli;
 pub mod tools;
