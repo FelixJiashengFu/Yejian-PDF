@@ -1318,13 +1318,9 @@ fn show_route_and_duration_controls(
         });
         ui.add_space(2.0);
         let mut mins_f = ctrl.duration_mins as f32;
-        let mut slider_pal = *palette;
-        if slider_pal.is_dark {
-            slider_pal.track = Color32::from_rgba_unmultiplied(255, 255, 255, 48);
-        }
         let slider_changed = ui
             .allocate_ui(vec2(section_w, 22.0), |ui| {
-                glass_ui::slider(ui, &mut mins_f, 5.0..=180.0, &slider_pal).changed()
+                glass_ui::slider(ui, &mut mins_f, 5.0..=180.0, palette).changed()
             })
             .inner;
         if slider_changed {
@@ -1366,6 +1362,18 @@ fn show_route_and_duration_controls(
             actions.push(FlightUiAction::PersistLog);
         }
     });
+}
+
+const SEAT_ROW_HEIGHT: f32 = 28.0;
+const CABIN_FUSELAGE_MIN_WIDTH: f32 = 208.0;
+const CABIN_FUSELAGE_HEIGHT: f32 = 258.0;
+
+const fn seat_size(cabin: CabinClass) -> (f32, f32) {
+    match cabin {
+        CabinClass::First => (43.0, 24.0),
+        CabinClass::Business => (32.0, 24.0),
+        CabinClass::Economy => (24.0, 24.0),
+    }
 }
 
 fn show_cabin_seat_picker(
@@ -1417,8 +1425,8 @@ fn show_cabin_seat_picker(
         ui.add_space(4.0);
 
         // Stylized interactive aircraft fuselage cabin chart
-        let fuselage_w = ui.available_width().max(194.0);
-        let fuselage_h = 211.0;
+        let fuselage_w = ui.available_width().max(CABIN_FUSELAGE_MIN_WIDTH);
+        let fuselage_h = CABIN_FUSELAGE_HEIGHT;
         let (rect, _) = ui.allocate_exact_size(vec2(fuselage_w, fuselage_h), Sense::hover());
 
         // Place seats inside a cabin cutaway with swept wings and cockpit glazing.
@@ -1485,7 +1493,7 @@ fn show_cabin_seat_picker(
         }
         let rect = cabin_rect;
         let rows_top = rect.top() + 25.0;
-        let row_h = 22.5;
+        let row_h = SEAT_ROW_HEIGHT;
         let mut newly_picked: Option<&'static str> = None;
 
         for row in 1u8..=8 {
@@ -1495,10 +1503,12 @@ fn show_cabin_seat_picker(
                 .first()
                 .map(|s| s.cabin)
                 .unwrap_or(CabinClass::Economy);
+            let (seat_w, seat_h) = seat_size(row_cabin);
+            let row_center_y = y + seat_h * 0.5;
 
             // Row number in the center aisle
             ui.painter().text(
-                pos2(rect.center().x, y + 9.0),
+                pos2(rect.center().x, row_center_y),
                 Align2::CENTER_CENTER,
                 format!("{row}"),
                 FontId::monospace(9.0),
@@ -1511,26 +1521,22 @@ fn show_cabin_seat_picker(
                 2 => 8.0,
                 _ => 6.0,
             };
+            let window_half_h = 4.0;
             ui.painter().line_segment(
                 [
-                    pos2(rect.left() + inset, y + 3.0),
-                    pos2(rect.left() + inset, y + 10.5),
+                    pos2(rect.left() + inset, row_center_y - window_half_h),
+                    pos2(rect.left() + inset, row_center_y + window_half_h),
                 ],
                 Stroke::new(2.0, palette.accent_warm.gamma_multiply(0.45)),
             );
             ui.painter().line_segment(
                 [
-                    pos2(rect.right() - inset, y + 3.0),
-                    pos2(rect.right() - inset, y + 10.5),
+                    pos2(rect.right() - inset, row_center_y - window_half_h),
+                    pos2(rect.right() - inset, row_center_y + window_half_h),
                 ],
                 Stroke::new(2.0, palette.accent_warm.gamma_multiply(0.45)),
             );
 
-            let (seat_w, seat_h) = match row_cabin {
-                CabinClass::First => (43.0, 19.0),
-                CabinClass::Business => (32.0, 19.0),
-                CabinClass::Economy => (23.0, 18.0),
-            };
             let aisle_half = match row_cabin {
                 CabinClass::First => 22.0,
                 CabinClass::Business => 13.0,
@@ -2860,5 +2866,92 @@ mod tests {
         assert!(!ctrl.mini_snap_pending);
         assert!(r4.right() > viewport.center().x);
         assert!(r4.bottom() > viewport.center().y);
+    }
+
+    #[test]
+    fn cabin_seat_targets_meet_wcag_minimum_size_and_fit_fuselage() {
+        const {
+            assert!(SEAT_ROW_HEIGHT >= 26.0);
+        }
+        assert_eq!(SEAT_ROW_HEIGHT, 28.0);
+
+        for cabin in [CabinClass::First, CabinClass::Business, CabinClass::Economy] {
+            let (w, h) = seat_size(cabin);
+            assert!(
+                w >= 24.0 && h >= 24.0,
+                "{cabin:?} seat target {w}x{h}px must be at least 24x24px (WCAG 2.2 SC 2.5.8)"
+            );
+            assert!(
+                SEAT_ROW_HEIGHT >= h,
+                "SEAT_ROW_HEIGHT ({SEAT_ROW_HEIGHT}px) must not overlap {cabin:?} seat height ({h}px)"
+            );
+        }
+
+        // All 8 rows must fit vertically inside CABIN_FUSELAGE_HEIGHT.
+        let (_, econ_h) = seat_size(CabinClass::Economy);
+        let rows_bottom = 25.0 + 7.0 * SEAT_ROW_HEIGHT + econ_h;
+        assert!(
+            rows_bottom < CABIN_FUSELAGE_HEIGHT,
+            "8 cabin rows extend to {rows_bottom}px, exceeding fuselage height {CABIN_FUSELAGE_HEIGHT}px"
+        );
+
+        // 6 Economy columns (10px aisle half, 4px gap) must clear the 6px-inset window markers.
+        let (econ_w, _) = seat_size(CabinClass::Economy);
+        let econ_span = 2.0 * (10.0 + 3.0 * econ_w + 2.0 * 4.0);
+        let usable_hull_w = CABIN_FUSELAGE_MIN_WIDTH - 2.0 * 6.0;
+        assert!(
+            econ_span < usable_hull_w,
+            "Economy row width {econ_span}px must fit inside usable hull width {usable_hull_w}px"
+        );
+    }
+
+    #[test]
+    fn dark_duration_slider_track_meets_wcag_non_text_contrast() {
+        fn srgb_to_linear(c: u8) -> f64 {
+            let s = f64::from(c) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(c: Color32) -> f64 {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
+        }
+        fn composite_over(fg: Color32, bg: Color32) -> Color32 {
+            let [fr, fg_c, fb, fa] = fg.to_srgba_unmultiplied();
+            let [br, bg_c, bb, _] = bg.to_srgba_unmultiplied();
+            let a = f64::from(fa) / 255.0;
+            let mix = |f: u8, b: u8| (f64::from(f) * a + f64::from(b) * (1.0 - a)).round() as u8;
+            Color32::from_rgb(mix(fr, br), mix(fg_c, bg_c), mix(fb, bb))
+        }
+        fn contrast_ratio(fg: Color32, bg: Color32) -> f64 {
+            let l1 = luminance(composite_over(fg, bg));
+            let l2 = luminance(bg);
+            let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        let dark = crate::style::YejianPalette::for_polarity(true);
+        let panel_center = Color32::from_rgb(32, 46, 52);
+        let lens_over_panel = composite_over(
+            Color32::from_rgba_unmultiplied(80, 105, 111, (0.46 * 255.0_f64).round() as u8),
+            panel_center,
+        );
+        let dark_surfaces = [
+            ("Surface::Panel edge", Color32::from_rgb(16, 29, 36)),
+            ("pill_bg / popup_fill", Color32::from_rgb(24, 38, 43)),
+            ("Surface::Panel center", panel_center),
+            ("Surface::Lens over Panel", lens_over_panel),
+        ];
+
+        for (surface_name, bg) in dark_surfaces {
+            let ratio = contrast_ratio(dark.track, bg);
+            assert!(
+                ratio >= 3.0,
+                "dark duration slider track on {surface_name} contrast {ratio:.2}:1 < 3.0:1 (WCAG 2.2 SC 1.4.11)"
+            );
+        }
     }
 }
