@@ -13,12 +13,12 @@ use std::thread::{self, JoinHandle};
 use eframe::egui;
 use image::RgbaImage;
 use yejian_core::{
-    AnnotationStore, BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations, DocumentMemory,
-    DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, OutlineNode, PageLink,
-    PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore, RenderPageRequest, RenderTileRequest,
-    SearchOptions, SearchPdfResult, SplitMode, ThemeRenderOptions, ToolkitOutputSummary,
-    YejianDocument, YejianError, compose_page_on_scene, encode_image, extract_pages,
-    inspect_pdf_details, merge_pdfs, parse_page_ranges, render_background,
+    AnnotationMutation, AnnotationStore, BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations,
+    DocumentMemory, DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, OutlineNode,
+    PageLink, PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore, RenderPageRequest,
+    RenderTileRequest, SearchOptions, SearchPdfResult, SplitMode, ThemeRenderOptions,
+    ToolkitOutputSummary, YejianDocument, YejianError, compose_page_on_scene, encode_image,
+    extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges, render_background,
     render_custom_background, rotate_pages_and_save, search_document, split_pdf,
 };
 
@@ -214,6 +214,11 @@ pub enum WorkerJob {
         preferences: Option<Box<GlobalPreferencesPatch>>,
         document: Option<Box<(String, DocumentMemoryPatch)>>,
     },
+    PersistAnnotations {
+        annotation_store: AnnotationStore,
+        ops: Vec<AnnotationMutation>,
+        is_retry: bool,
+    },
 }
 
 /// Completed job result sent back to the UI thread.
@@ -273,6 +278,13 @@ pub enum WorkerEvent {
         error: OpenDocumentError,
     },
     PersistDone,
+    AnnotationsPersisted {
+        is_retry: bool,
+    },
+    AnnotationsPersistFailed {
+        ops: Vec<AnnotationMutation>,
+        error: String,
+    },
 }
 
 /// Maximum number of queued high-priority interactive render jobs before oldest
@@ -285,6 +297,7 @@ struct SharedQueue {
     low: VecDeque<WorkerJob>,
     lifo_high: bool,
     shutdown: bool,
+    annotation_persist_active: bool,
 }
 
 impl SharedQueue {
@@ -295,6 +308,7 @@ impl SharedQueue {
             low: VecDeque::new(),
             lifo_high,
             shutdown: false,
+            annotation_persist_active: false,
         }
     }
 
@@ -316,7 +330,9 @@ impl SharedQueue {
 pub struct RenderWorkerPool {
     interactive_queue: Arc<(Mutex<SharedQueue>, Condvar)>,
     batch_queue: Arc<(Mutex<SharedQueue>, Condvar)>,
+    annotation_persist_done: Arc<Condvar>,
     rx: Receiver<WorkerEvent>,
+    buffered_events: VecDeque<WorkerEvent>,
     render_generation: Arc<AtomicU64>,
     thumb_generation: Arc<AtomicU64>,
     bg_generation: Arc<AtomicU64>,
@@ -340,12 +356,14 @@ pub struct RenderWorkerPool {
     in_flight_opens: HashSet<PathBuf>,
     in_flight_searches: HashMap<u64, u64>,
     in_flight_toolkit: bool,
+    in_flight_annotation_persist: bool,
 }
 
 impl RenderWorkerPool {
     pub fn new(ctx: egui::Context) -> Self {
         let interactive_queue = Arc::new((Mutex::new(SharedQueue::new(true)), Condvar::new()));
         let batch_queue = Arc::new((Mutex::new(SharedQueue::new(false)), Condvar::new()));
+        let annotation_persist_done = Arc::new(Condvar::new());
         let (tx, rx) = mpsc::channel();
         let render_generation = Arc::new(AtomicU64::new(1));
         let thumb_generation = Arc::new(AtomicU64::new(1));
@@ -359,6 +377,7 @@ impl RenderWorkerPool {
         let mut handles = Vec::with_capacity(3);
         for idx in 0..2 {
             let q = Arc::clone(&interactive_queue);
+            let apd = Arc::clone(&annotation_persist_done);
             let tx_c = tx.clone();
             let ctx_c = ctx.clone();
             let rgen = Arc::clone(&render_generation);
@@ -370,13 +389,18 @@ impl RenderWorkerPool {
             let pdoc = Arc::clone(&min_doc_persist_seq);
             let handle = thread::Builder::new()
                 .name(format!("yejian-render-{idx}"))
-                .spawn(move || worker_loop(q, tx_c, ctx_c, rgen, tgen, bgen, sreq, pall, pprefs, pdoc))
+                .spawn(move || {
+                    worker_loop(
+                        q, apd, tx_c, ctx_c, rgen, tgen, bgen, sreq, pall, pprefs, pdoc,
+                    )
+                })
                 .expect("spawn yejian interactive render worker");
             handles.push(handle);
         }
 
         {
             let q = Arc::clone(&batch_queue);
+            let apd = Arc::clone(&annotation_persist_done);
             let tx_c = tx;
             let ctx_c = ctx;
             let rgen = Arc::clone(&render_generation);
@@ -388,7 +412,11 @@ impl RenderWorkerPool {
             let pdoc = Arc::clone(&min_doc_persist_seq);
             let handle = thread::Builder::new()
                 .name("yejian-batch-0".to_string())
-                .spawn(move || worker_loop(q, tx_c, ctx_c, rgen, tgen, bgen, sreq, pall, pprefs, pdoc))
+                .spawn(move || {
+                    worker_loop(
+                        q, apd, tx_c, ctx_c, rgen, tgen, bgen, sreq, pall, pprefs, pdoc,
+                    )
+                })
                 .expect("spawn yejian batch worker");
             handles.push(handle);
         }
@@ -396,7 +424,9 @@ impl RenderWorkerPool {
         Self {
             interactive_queue,
             batch_queue,
+            annotation_persist_done,
             rx,
+            buffered_events: VecDeque::new(),
             render_generation,
             thumb_generation,
             bg_generation,
@@ -418,6 +448,7 @@ impl RenderWorkerPool {
             in_flight_opens: HashSet::new(),
             in_flight_searches: HashMap::new(),
             in_flight_toolkit: false,
+            in_flight_annotation_persist: false,
         }
     }
 
@@ -759,6 +790,94 @@ impl RenderWorkerPool {
         }
     }
 
+    /// Submit a batched annotation persistence job to the single-threaded batch lane
+    /// (`yejian-batch-0`) at `JobPriority::Low` so mutations execute in strict FIFO order
+    /// off the UI thread.
+    pub fn submit_persist_annotations(
+        &mut self,
+        annotation_store: AnnotationStore,
+        ops: Vec<AnnotationMutation>,
+        is_retry: bool,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        self.in_flight_annotation_persist = true;
+        self.enqueue_batch(
+            JobPriority::Low,
+            WorkerJob::PersistAnnotations {
+                annotation_store,
+                ops,
+                is_retry,
+            },
+        );
+    }
+
+    /// True while a background `PersistAnnotations` batch is queued or actively writing on
+    /// `yejian-batch-0`.
+    pub fn has_in_flight_annotation_persist(&self) -> bool {
+        self.in_flight_annotation_persist
+    }
+
+    /// Synchronously extract any queued `PersistAnnotations` batches from `batch_queue`,
+    /// wait for any currently executing `PersistAnnotations` write on `yejian-batch-0` to
+    /// finish, and return any failed-in-flight + extracted-queued operations in strict FIFO order.
+    ///
+    /// Unrelated worker events received while draining are buffered so [`drain_events`]
+    /// still delivers them cleanly.
+    pub fn take_pending_annotation_ops_and_wait(
+        &mut self,
+    ) -> (Vec<AnnotationMutation>, Option<String>) {
+        let mut queued_ops = Vec::new();
+        {
+            let (lock, _) = &*self.batch_queue;
+            if let Ok(mut q) = lock.lock() {
+                extract_persist_annotation_ops(&mut q.high, &mut queued_ops);
+                extract_persist_annotation_ops(&mut q.normal, &mut queued_ops);
+                extract_persist_annotation_ops(&mut q.low, &mut queued_ops);
+                while q.annotation_persist_active {
+                    q = match self.annotation_persist_done.wait(q) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                extract_persist_annotation_ops(&mut q.high, &mut queued_ops);
+                extract_persist_annotation_ops(&mut q.normal, &mut queued_ops);
+                extract_persist_annotation_ops(&mut q.low, &mut queued_ops);
+            }
+        }
+
+        let mut failed_ops = Vec::new();
+        let mut last_error = None;
+        let mut retained = VecDeque::with_capacity(self.buffered_events.len());
+        for ev in self.buffered_events.drain(..) {
+            match ev {
+                WorkerEvent::AnnotationsPersisted { .. } => {}
+                WorkerEvent::AnnotationsPersistFailed { ops, error } => {
+                    failed_ops.extend(ops);
+                    last_error = Some(error);
+                }
+                other => retained.push_back(other),
+            }
+        }
+        self.buffered_events = retained;
+
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                WorkerEvent::AnnotationsPersisted { .. } => {}
+                WorkerEvent::AnnotationsPersistFailed { ops, error } => {
+                    failed_ops.extend(ops);
+                    last_error = Some(error);
+                }
+                other => self.buffered_events.push_back(other),
+            }
+        }
+
+        self.in_flight_annotation_persist = false;
+        failed_ops.extend(queued_ops);
+        (failed_ops, last_error)
+    }
+
     /// Supersede all queued or in-flight background persistence jobs before application exit.
     pub fn cancel_all_persistence(&self) {
         self.min_all_persist_seq
@@ -775,7 +894,12 @@ impl RenderWorkerPool {
     /// Drain all finished worker events (and clean up in-flight bookkeeping).
     pub fn drain_events(&mut self) -> Vec<WorkerEvent> {
         let mut out = Vec::new();
+        let mut raw = Vec::new();
+        raw.extend(self.buffered_events.drain(..));
         while let Ok(ev) = self.rx.try_recv() {
+            raw.push(ev);
+        }
+        for ev in raw {
             match &ev {
                 WorkerEvent::FullPageReady { key, .. }
                 | WorkerEvent::FullPageFailed { key, .. } => {
@@ -817,6 +941,10 @@ impl RenderWorkerPool {
                     self.in_flight_opens.remove(normalized_path);
                 }
                 WorkerEvent::PersistDone => {}
+                WorkerEvent::AnnotationsPersisted { .. }
+                | WorkerEvent::AnnotationsPersistFailed { .. } => {
+                    self.in_flight_annotation_persist = false;
+                }
             }
             out.push(ev);
         }
@@ -993,6 +1121,20 @@ fn take_matching_job(
     deque.remove(idx)
 }
 
+fn extract_persist_annotation_ops(
+    deque: &mut VecDeque<WorkerJob>,
+    out: &mut Vec<AnnotationMutation>,
+) {
+    let mut kept = VecDeque::with_capacity(deque.len());
+    while let Some(job) = deque.pop_front() {
+        match job {
+            WorkerJob::PersistAnnotations { ops, .. } => out.extend(ops),
+            other => kept.push_back(other),
+        }
+    }
+    *deque = kept;
+}
+
 fn trim_interactive_high(q: &mut SharedQueue, dropped_out: &mut Vec<WorkerJob>) {
     while q.high.len() > INTERACTIVE_HIGH_QUEUE_CAP {
         let Some(drop_idx) = q
@@ -1035,6 +1177,7 @@ fn is_stale_bg_job(job: &WorkerJob, current_bg_gen: u64) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn worker_loop(
     queue: Arc<(Mutex<SharedQueue>, Condvar)>,
+    annotation_persist_done: Arc<Condvar>,
     tx: Sender<WorkerEvent>,
     ctx: egui::Context,
     render_generation: Arc<AtomicU64>,
@@ -1057,6 +1200,9 @@ fn worker_loop(
                     return;
                 }
                 if let Some(j) = q.pop_next() {
+                    if matches!(j, WorkerJob::PersistAnnotations { .. }) {
+                        q.annotation_persist_active = true;
+                    }
                     break j;
                 }
                 q = match cvar.wait(q) {
@@ -1065,6 +1211,8 @@ fn worker_loop(
                 };
             }
         };
+
+        let is_annotation_persist = matches!(job, WorkerJob::PersistAnnotations { .. });
 
         let ev = match job {
             WorkerJob::FullPage {
@@ -1305,13 +1453,40 @@ fn worker_loop(
                 }
                 Some(WorkerEvent::PersistDone)
             }
+            WorkerJob::PersistAnnotations {
+                annotation_store,
+                ops,
+                is_retry,
+            } => match annotation_store.apply_batch(&ops) {
+                Ok(_) => Some(WorkerEvent::AnnotationsPersisted { is_retry }),
+                Err(e) => Some(WorkerEvent::AnnotationsPersistFailed {
+                    ops,
+                    error: e.to_string(),
+                }),
+            },
         };
 
-        if let Some(event) = ev {
+        let send_failed = if let Some(event) = ev {
             if tx.send(event).is_err() {
-                return;
+                true
+            } else {
+                ctx.request_repaint();
+                false
             }
-            ctx.request_repaint();
+        } else {
+            false
+        };
+
+        if is_annotation_persist {
+            let (lock, _) = &*queue;
+            if let Ok(mut q) = lock.lock() {
+                q.annotation_persist_active = false;
+                annotation_persist_done.notify_all();
+            }
+        }
+
+        if send_failed {
+            return;
         }
     }
 }
@@ -2664,5 +2839,90 @@ mod tests {
             flow3 < Duration::from_millis(500),
             "Flow 3 (FullPage during Background blur) exceeded lane-isolation bound: {flow3:?}"
         );
+    }
+
+    #[test]
+    fn persist_annotations_executes_fifo_on_batch_lane_and_drains_queued_ops() {
+        use yejian_core::{InkStroke, InkTool};
+
+        let tmp = TempTestDir::new("persist-annotations");
+        let store = AnnotationStore::new(tmp.path());
+        let doc = "notes.pdf::4096".to_string();
+        let mut pool = RenderWorkerPool::new(egui::Context::default());
+
+        let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+        let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.3, 0.4, 0.5]]);
+        let ops = vec![
+            AnnotationMutation::AddInk {
+                doc_key: doc.clone(),
+                stroke: s1.clone(),
+            },
+            AnnotationMutation::AddInk {
+                doc_key: doc.clone(),
+                stroke: s2.clone(),
+            },
+            AnnotationMutation::RemoveInk {
+                doc_key: doc.clone(),
+                ids: vec![s1.id.clone()],
+            },
+        ];
+
+        pool.submit_persist_annotations(store.clone(), ops, false);
+        assert!(pool.has_in_flight_annotation_persist());
+        let ev = wait_for_event(&mut pool, Duration::from_secs(10), |e| {
+            matches!(e, WorkerEvent::AnnotationsPersisted { is_retry: false })
+        });
+        assert!(matches!(
+            ev,
+            WorkerEvent::AnnotationsPersisted { is_retry: false }
+        ));
+        assert!(!pool.has_in_flight_annotation_persist());
+
+        let loaded = store.get_document_annotations(&doc);
+        assert_eq!(loaded.ink.len(), 1);
+        assert_eq!(loaded.ink[0].id, s2.id);
+
+        // Verify queued batches are extracted in FIFO order by take_pending_annotation_ops_and_wait.
+        {
+            let (lock, cvar) = &*pool.batch_queue;
+            let mut q = lock.lock().unwrap();
+            q.shutdown = true;
+            cvar.notify_all();
+        }
+        thread::sleep(Duration::from_millis(20));
+
+        let s3 = InkStroke::new(2, InkTool::Pen, "#1F2328", 0.0026, vec![[0.5, 0.6, 0.5]]);
+        let s4 = InkStroke::new(2, InkTool::Pen, "#1F2328", 0.0026, vec![[0.7, 0.8, 0.5]]);
+        pool.submit_persist_annotations(
+            store.clone(),
+            vec![AnnotationMutation::AddInk {
+                doc_key: doc.clone(),
+                stroke: s3.clone(),
+            }],
+            false,
+        );
+        pool.submit_persist_annotations(
+            store,
+            vec![AnnotationMutation::AddInk {
+                doc_key: doc,
+                stroke: s4.clone(),
+            }],
+            false,
+        );
+
+        let (drained, err) = pool.take_pending_annotation_ops_and_wait();
+        assert!(err.is_none());
+        assert!(!pool.has_in_flight_annotation_persist());
+        assert_eq!(drained.len(), 2);
+        match (&drained[0], &drained[1]) {
+            (
+                AnnotationMutation::AddInk { stroke: a, .. },
+                AnnotationMutation::AddInk { stroke: b, .. },
+            ) => {
+                assert_eq!(a.id, s3.id);
+                assert_eq!(b.id, s4.id);
+            }
+            _ => panic!("expected two AddInk mutations in FIFO order"),
+        }
     }
 }
