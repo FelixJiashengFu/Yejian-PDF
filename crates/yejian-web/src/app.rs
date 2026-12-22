@@ -1687,8 +1687,8 @@ impl WebReaderApp {
                 });
                 ui.add_space(14.0);
                 ui.label(RichText::new(tr(
-                    "文件只在本机打开，不会上传。\niPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
-                    "Files stay on this device.\nOn iPad, use Share → Add to Home Screen for offline reading."
+                    "支持 PDF、EPUB、Word、Markdown、图片与漫画。\n文件只在本机打开，不会上传。\niPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
+                    "Opens PDF, EPUB, Word, Markdown, pictures and comics.\nFiles stay on this device.\nOn iPad, use Share → Add to Home Screen for offline reading."
                 )).size(12.5).color(palette.text_secondary));
                 if self.loading { ui.spinner(); }
             });

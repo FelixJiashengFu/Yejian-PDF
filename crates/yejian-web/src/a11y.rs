@@ -538,8 +538,8 @@ impl A11yBridge {
         if let Some(note) = self.el("yejian_a11y_welcome_note") {
             note.set_text_content(Some(pick(
                 l,
-                "文件只在本机打开，不会上传。iPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
-                "Files stay on this device. On iPad, use Share → Add to Home Screen for offline reading.",
+                "支持 PDF、EPUB、Word、Markdown、图片与漫画。文件只在本机打开，不会上传。iPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
+                "Opens PDF, EPUB, Word, Markdown, pictures and comics. Files stay on this device. On iPad, use Share → Add to Home Screen for offline reading.",
             )));
         }
         if let Some(btn) = self.el("yejian_a11y_welcome_open") {
