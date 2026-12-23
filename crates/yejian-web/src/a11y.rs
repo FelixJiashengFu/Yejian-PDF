@@ -42,6 +42,7 @@ pub struct PetSnapshot {
     pub outfits: [(Outfit, String, bool); 8],
     pub decor: [(Decor, String, bool); 8],
     pub wishes: [(String, bool); 3],
+    pub badges: [(String, bool); 16],
 }
 
 /// Drawer tab mirrored between `WebReaderApp` and the semantic DOM overlay.
@@ -1723,6 +1724,16 @@ impl A11yBridge {
                     PetControl::Decorate(*decor),
                 ) {
                     let _ = btn.set_attribute("aria-pressed", bool_str(*shown));
+                }
+            }
+            if let Some(badges) = self.ensure_el(&items, "ul", "yejian_pet_badges", None) {
+                let _ = badges.set_attribute("aria-label", pick(lang, "徽章", "Badges"));
+                for (i, (label, _earned)) in pet.badges.iter().enumerate() {
+                    if let Some(li) =
+                        self.ensure_el(&badges, "li", &format!("yejian_pet_badge_{i}"), None)
+                    {
+                        li.set_text_content(Some(label));
+                    }
                 }
             }
         }

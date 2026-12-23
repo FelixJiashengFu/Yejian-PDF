@@ -25,6 +25,36 @@ pub(super) struct Track {
     read: HashSet<(u64, u32)>,
 }
 
+/// Transient in-memory selection for previewing an unowned outfit or decoration on the 3D stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreviewItem {
+    Outfit(Outfit),
+    Decor(Decor),
+}
+
+impl PreviewItem {
+    pub(super) fn is_owned(self, pet: &Pet) -> bool {
+        match self {
+            Self::Outfit(outfit) => pet.can_wear(outfit),
+            Self::Decor(decor) => pet.life.decor.contains(&decor),
+        }
+    }
+
+    fn price(self) -> u32 {
+        match self {
+            Self::Outfit(outfit) => outfit.price(),
+            Self::Decor(decor) => decor.price(),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Outfit(outfit) => outfit_name(outfit),
+            Self::Decor(decor) => decor.name(is_en()),
+        }
+    }
+}
+
 impl Garden {
     /// Call once a frame with what is on screen. Quick page turns do not count.
     pub fn reading(&mut self, ctx: &egui::Context, pages: Option<OpenPages>) {
@@ -270,8 +300,98 @@ impl Garden {
         }
     }
 
+    /// Return a frame-local `Pet` for the 3D stage with any active preview overlaid.
+    pub(super) fn stage_pet(&self, s: &Pet) -> Pet {
+        let mut stage = s.clone();
+        match self.preview_item {
+            Some(PreviewItem::Outfit(outfit)) => {
+                stage.acc = outfit;
+            }
+            Some(PreviewItem::Decor(decor)) => {
+                stage.life.decor.insert(decor);
+                stage.life.stored.remove(&decor);
+            }
+            None => {}
+        }
+        stage
+    }
+
+    fn purchase_bar(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet, item: PreviewItem) {
+        let name = item.name();
+        let price = item.price();
+        let dew = s.life.dew;
+        let can_afford = dew >= price;
+        let frame = egui::Frame::new()
+            .fill(p.badge_bg)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .stroke(egui::Stroke::new(1., p.accent.gamma_multiply(0.4)));
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(crate::trf!("预览：{name}", "Preview: {name}"))
+                        .size(13.)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                dew_tag(ui, p, &price.to_string());
+            });
+            let balance_text = if can_afford {
+                let after = dew - price;
+                crate::trf!(
+                    "当前 {dew} 露珠 · 购买后剩余 {after} 露珠",
+                    "Balance: {dew} dew · {after} dew left after purchase"
+                )
+            } else {
+                let need = price - dew;
+                crate::trf!(
+                    "当前 {dew} 露珠 · 还差 {need} 露珠",
+                    "Balance: {dew} dew · Need {need} more dew"
+                )
+            };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(balance_text)
+                        .size(12.)
+                        .color(if can_afford {
+                            p.text_secondary
+                        } else {
+                            p.danger
+                        }),
+                )
+                .wrap(),
+            );
+            let time = ui.input(|i| i.time);
+            ui.horizontal_wrapped(|ui| {
+                let buy = ui.add_enabled(can_afford, |ui: &mut Ui| {
+                    glass_ui::button(ui, tr("购买", "Buy"), can_afford, p)
+                });
+                if buy.clicked() {
+                    self.preview_item = None;
+                    match item {
+                        PreviewItem::Outfit(outfit) => self.wear(outfit, time),
+                        PreviewItem::Decor(decor) => self.decorate(decor, time),
+                    }
+                    ui.ctx().request_repaint();
+                }
+                if glass_ui::button(ui, tr("取消", "Cancel"), false, p).clicked() {
+                    self.preview_item = None;
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+    }
+
     pub(super) fn wardrobe(&mut self, ui: &mut Ui, p: &YejianPalette, s: &Pet) {
+        if let Some(item @ PreviewItem::Outfit(_)) = self.preview_item {
+            self.purchase_bar(ui, p, s, item);
+        }
         let t = self.clock(ui);
+        let previewed_outfit = match self.preview_item {
+            Some(PreviewItem::Outfit(o)) => Some(o),
+            _ => None,
+        };
         let picked = cells(ui, Outfit::ALL.len(), |ui, i, size| {
             let outfit = Outfit::ALL[i];
             let name = outfit_name(outfit);
@@ -285,19 +405,34 @@ impl Garden {
             } else {
                 Tag::Locked(format!("Lv. {level}"))
             };
-            cell(ui, p, size, name, tag, |painter, rect| {
-                decor_or_outfit_plate(painter, rect, p.is_dark);
-                if outfit == Outfit::None {
-                    painter.line_segment(
-                        [rect.center() - vec2(7., 0.), rect.center() + vec2(7., 0.)],
-                        egui::Stroke::new(2., p.text_muted),
-                    );
-                }
-                outfit_icon(painter, rect.shrink(5.), outfit, t);
-            })
+            cell(
+                ui,
+                p,
+                size,
+                name,
+                tag,
+                previewed_outfit == Some(outfit),
+                |painter, rect| {
+                    decor_or_outfit_plate(painter, rect, p.is_dark);
+                    if outfit == Outfit::None {
+                        painter.line_segment(
+                            [rect.center() - vec2(7., 0.), rect.center() + vec2(7., 0.)],
+                            egui::Stroke::new(2., p.text_muted),
+                        );
+                    }
+                    outfit_icon(painter, rect.shrink(5.), outfit, t);
+                },
+            )
         });
         if let Some(i) = picked {
-            self.wear(Outfit::ALL[i], ui.input(|i| i.time));
+            let outfit = Outfit::ALL[i];
+            if outfit.price() > 0 && !s.can_wear(outfit) {
+                self.preview_item = Some(PreviewItem::Outfit(outfit));
+                ui.ctx().request_repaint();
+            } else {
+                self.preview_item = None;
+                self.wear(outfit, ui.input(|i| i.time));
+            }
         }
     }
 
@@ -311,6 +446,13 @@ impl Garden {
             .size(12.5)
             .color(p.text_secondary),
         );
+        if let Some(item @ PreviewItem::Decor(_)) = self.preview_item {
+            self.purchase_bar(ui, p, s, item);
+        }
+        let previewed_decor = match self.preview_item {
+            Some(PreviewItem::Decor(d)) => Some(d),
+            _ => None,
+        };
         let picked = cells(ui, Decor::ALL.len(), |ui, i, size| {
             let decor = Decor::ALL[i];
             let tag = if s.life.shows(decor) {
@@ -320,13 +462,28 @@ impl Garden {
             } else {
                 Tag::Price(decor.price(), s.life.dew >= decor.price())
             };
-            cell(ui, p, size, decor.name(is_en()), tag, |painter, rect| {
-                decor_or_outfit_plate(painter, rect, p.is_dark);
-                scene::decor_icon(painter, rect.shrink(5.), decor, now, t);
-            })
+            cell(
+                ui,
+                p,
+                size,
+                decor.name(is_en()),
+                tag,
+                previewed_decor == Some(decor),
+                |painter, rect| {
+                    decor_or_outfit_plate(painter, rect, p.is_dark);
+                    scene::decor_icon(painter, rect.shrink(5.), decor, now, t);
+                },
+            )
         });
         if let Some(i) = picked {
-            self.decorate(Decor::ALL[i], ui.input(|i| i.time));
+            let decor = Decor::ALL[i];
+            if !s.life.decor.contains(&decor) {
+                self.preview_item = Some(PreviewItem::Decor(decor));
+                ui.ctx().request_repaint();
+            } else {
+                self.preview_item = None;
+                self.decorate(decor, ui.input(|i| i.time));
+            }
         }
     }
 
@@ -347,29 +504,109 @@ impl Garden {
         let l = &s.life;
         let (pages, books) = (l.pages, l.books);
         let (hours, streak) = (f64::from(l.focus_minutes) / 60., l.streak);
-        ui.label(
-            RichText::new(crate::trf!(
-                "读了 {pages} 页 · 读完 {books} 份 · 专注 {hours:.1} 小时 · 连续 {streak} 天",
-                "{pages} pages · {books} finished · {hours:.1} h focused · {streak}-day streak"
-            ))
-            .size(12.5)
-            .color(p.text_secondary),
+        ui.add(
+            egui::Label::new(
+                RichText::new(crate::trf!(
+                    "读了 {pages} 页 · 读完 {books} 份 · 专注 {hours:.1} 小时 · 连续 {streak} 天",
+                    "{pages} pages · {books} finished · {hours:.1} h focused · {streak}-day streak"
+                ))
+                .size(12.5)
+                .color(p.text_secondary),
+            )
+            .wrap(),
         );
-        cells(ui, Badge::ALL.len(), |ui, i, size| {
-            let badge = Badge::ALL[i];
-            let (name, need) = badge.text(is_en());
+        let en = is_en();
+        for (i, badge) in Badge::ALL.into_iter().enumerate() {
+            let (name, need) = badge.text(en);
             let (now, goal) = s.badge_progress(badge);
             let own = l.badges.contains(&badge);
-            let tag = if own {
-                Tag::Now(tr("已获得", "Earned"))
+            let status = if own {
+                tr("已获得", "Earned").to_owned()
             } else {
-                Tag::Locked(format!("{now} / {goal}"))
+                format!("{now} / {goal}")
             };
-            let r = cell(ui, p, size, name, tag, |painter, rect| {
-                medal(painter, rect, badge, own, p);
+            let fill = if own {
+                p.accent.gamma_multiply(0.13)
+            } else {
+                p.badge_bg
+            };
+            let inner = egui::Frame::new()
+                .fill(fill)
+                .corner_radius(12)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.;
+                        let (medal_rect, _) =
+                            ui.allocate_exact_size(vec2(38., 38.), Sense::hover());
+                        if ui.is_rect_visible(medal_rect) {
+                            medal(&ui.painter_at(medal_rect), medal_rect, badge, own, p);
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(name)
+                                        .size(13.)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(&status)
+                                                .size(12.)
+                                                .strong()
+                                                .color(if own { p.accent } else { p.text_muted }),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(need).size(12.).color(p.text_secondary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                });
+            let rect = inner.response.rect;
+            let r = ui.interact(
+                rect,
+                ui.scope_id().with(("pet-badge-card", i)),
+                Sense::focusable_noninteractive(),
+            );
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Label,
+                    true,
+                    badge_label(s, badge, en),
+                )
             });
-            r.on_hover_text(need)
-        });
+            glass_ui::focus_ring(ui, &r, rect, 12., p);
+        }
+    }
+}
+
+pub(crate) fn badge_label(pet: &Pet, badge: Badge, en: bool) -> String {
+    let (name, need) = badge.text(en);
+    if pet.life.badges.contains(&badge) {
+        if en {
+            format!("{name}, {need}, Earned")
+        } else {
+            format!("{name}，{need}，已获得")
+        }
+    } else {
+        let (now, goal) = pet.badge_progress(badge);
+        if en {
+            format!("{name}, {need}, {now} / {goal}")
+        } else {
+            format!("{name}，{need}，{now} / {goal}")
+        }
     }
 }
 
@@ -495,6 +732,7 @@ fn cell(
     size: Vec2,
     name: &str,
     tag: Tag,
+    previewed: bool,
     draw: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
@@ -510,11 +748,16 @@ fn cell(
         } else {
             ""
         };
+        let preview_note = if previewed {
+            tr("，预览中", ", previewing")
+        } else {
+            ""
+        };
         egui::WidgetInfo::selected(
             egui::Role::Button,
             true,
-            current,
-            format!("{name}, {note}{price}"),
+            current || previewed,
+            format!("{name}, {note}{price}{preview_note}"),
         )
     });
     if ui.is_rect_visible(rect) {
@@ -524,12 +767,22 @@ fn cell(
             12.,
             if current {
                 p.accent.gamma_multiply(0.13)
+            } else if previewed {
+                p.accent.gamma_multiply(0.10)
             } else if r.hovered() {
                 p.card_hover
             } else {
                 p.badge_bg
             },
         );
+        if previewed {
+            painter.rect_stroke(
+                rect,
+                12.,
+                egui::Stroke::new(1.5, p.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
         let picture = Rect::from_center_size(
             pos2(rect.center().x, rect.top() + 29.),
             vec2((size.x - 14.).min(74.), 46.),

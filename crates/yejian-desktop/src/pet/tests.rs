@@ -335,18 +335,234 @@ fn the_shop_sells_places_and_puts_away() {
     t.click("布置", "Garden");
     t.click("风车", "Windmill");
     let life = |t: &TestGarden| t.garden.home.pet.as_ref().unwrap().life.clone();
+    assert_eq!(
+        t.garden.preview_item,
+        Some(life::PreviewItem::Decor(yejian_core::pet::Decor::Windmill))
+    );
     assert!(life(&t).decor.is_empty(), "too expensive");
+    assert_eq!(life(&t).dew, 40);
     t.click("书堆", "Book pile");
+    assert_eq!(
+        t.garden.preview_item,
+        Some(life::PreviewItem::Decor(yejian_core::pet::Decor::Books))
+    );
+    assert!(life(&t).decor.is_empty(), "preview does not buy yet");
+    assert_eq!(life(&t).dew, 40);
+    t.click("购买", "Buy");
+    assert_eq!(t.garden.preview_item, None);
     assert_eq!(life(&t).dew, 20);
     assert!(life(&t).shows(yejian_core::pet::Decor::Books));
+    assert!(
+        matches!(t.garden.react, Some((Motion::Cheer, _))),
+        "buying a decoration should play celebration motion"
+    );
+    // Owned decorations still toggle placement on a single tap.
     t.click("书堆", "Book pile");
     assert!(!life(&t).shows(yejian_core::pet::Decor::Books));
     assert_eq!(life(&t).dew, 20);
     t.garden.home.pet.as_mut().unwrap().life.dew = 45;
     t.click("装扮", "Dress up");
     t.click("围巾", "Scarf");
+    assert_eq!(
+        t.garden.preview_item,
+        Some(life::PreviewItem::Outfit(Outfit::Scarf))
+    );
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().acc, Outfit::None);
+    assert_eq!(life(&t).dew, 45);
+    t.click("购买", "Buy");
+    assert_eq!(t.garden.preview_item, None);
     assert_eq!(t.garden.home.pet.as_ref().unwrap().acc, Outfit::Scarf);
     assert_eq!(life(&t).dew, 0);
+    assert!(
+        matches!(t.garden.react, Some((Motion::Cheer, _))),
+        "buying an outfit should play celebration motion"
+    );
+}
+
+#[test]
+fn preview_overlays_stage_without_saving_and_clears_on_cancel_tab_or_close() {
+    use yejian_core::pet::Decor;
+
+    let mut t = with_dew(100);
+    t.click("装扮", "Dress up");
+    let saves_before = t.saves;
+    t.click("围巾", "Scarf");
+    assert_eq!(t.saves, saves_before, "preview must not trigger a disk save");
+    let real = t.garden.home.pet.as_ref().unwrap().clone();
+    assert_eq!(real.life.dew, 100);
+    assert_eq!(real.acc, Outfit::None);
+    assert!(real.life.wardrobe.is_empty());
+    let staged = t.garden.stage_pet(&real);
+    assert_eq!(staged.acc, Outfit::Scarf);
+
+    // Cancel clears preview and restores real appearance.
+    t.click("取消", "Cancel");
+    assert_eq!(t.garden.preview_item, None);
+    assert_eq!(t.garden.stage_pet(&real).acc, Outfit::None);
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().life.dew, 100);
+
+    // Switching tabs clears preview.
+    t.click("围巾", "Scarf");
+    assert_eq!(t.garden.preview_item, Some(life::PreviewItem::Outfit(Outfit::Scarf)));
+    t.click("布置", "Garden");
+    assert_eq!(t.garden.preview_item, None);
+
+    // Previewing a decoration overlays stage_pet without mutating pet.life.
+    t.click("书堆", "Book pile");
+    let real = t.garden.home.pet.as_ref().unwrap().clone();
+    assert!(!real.life.decor.contains(&Decor::Books));
+    assert!(t.garden.stage_pet(&real).life.shows(Decor::Books));
+
+    // Closing the modal via Escape clears preview and leaves dew unchanged.
+    t.frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    assert!(!t.garden.open);
+    assert_eq!(t.garden.preview_item, None);
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().life.dew, 100);
+}
+
+#[test]
+fn unaffordable_preview_shows_shortfall_and_disables_buy() {
+    use yejian_core::pet::Decor;
+
+    let mut t = with_dew(40);
+    t.click("布置", "Garden");
+    t.click("彩虹", "Rainbow");
+    assert_eq!(
+        t.garden.preview_item,
+        Some(life::PreviewItem::Decor(Decor::Rainbow))
+    );
+    let real = t.garden.home.pet.as_ref().unwrap().clone();
+    assert!(t.garden.stage_pet(&real).life.shows(Decor::Rainbow));
+
+    let out = t.frame(vec![]);
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|s| s.contains("140")),
+        "expected Dew shortfall (140) in purchase bar, got: {texts:?}"
+    );
+
+    // Clicking disabled Buy must not purchase or spend Dew.
+    t.click("购买", "Buy");
+    let pet = t.garden.home.pet.as_ref().unwrap();
+    assert_eq!(pet.life.dew, 40);
+    assert!(!pet.life.decor.contains(&Decor::Rainbow));
+    assert_eq!(
+        t.garden.preview_item,
+        Some(life::PreviewItem::Decor(Decor::Rainbow))
+    );
+}
+
+#[test]
+fn badges_tab_renders_all_unlock_rules_visibly_and_formats_accessibility_labels() {
+    use yejian_core::pet::Badge;
+
+    let mut t = TestGarden::new(1024., 760.);
+    t.click("领养", "Adopt");
+    t.click("徽章", "Badges");
+    t.ctx.enable_accesskit();
+    let mut all_texts = Vec::new();
+    let mut all_a11y_labels = Vec::new();
+    // Scroll through the badges list so every card is painted and check its unlock rule.
+    for step in 0..8 {
+        if step > 0 {
+            let rect = t
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("yejian-garden")))
+                .unwrap();
+            t.frame(vec![
+                Event::PointerMoved(rect.center()),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -220.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        let out = t.frame(vec![]);
+        for s in &out.shapes {
+            if let Shape::Text(text) = &s.shape {
+                all_texts.push(text.galley.text().to_owned());
+            }
+        }
+        if let Some(update) = &out.platform_output.accesskit_update {
+            for (_, node) in &update.nodes {
+                if let Some(label) = node.label() {
+                    all_a11y_labels.push(label.to_owned());
+                }
+                if let Some(value) = node.value() {
+                    all_a11y_labels.push(value.to_owned());
+                }
+            }
+        }
+    }
+    let en = is_en();
+    let pet_snapshot = t.garden.home.pet.as_ref().unwrap().clone();
+    for badge in Badge::ALL {
+        let (name, need) = badge.text(en);
+        assert!(
+            all_texts.iter().any(|txt| txt.contains(name)),
+            "missing visible badge title {name:?}"
+        );
+        assert!(
+            all_texts.iter().any(|txt| txt.contains(need)),
+            "missing visible badge unlock rule {need:?}"
+        );
+        let expected_a11y = badge_label(&pet_snapshot, badge, en);
+        assert!(
+            all_a11y_labels.iter().any(|lbl| lbl == &expected_a11y),
+            "missing AccessKit label {expected_a11y:?}"
+        );
+    }
+
+    // Verify accessibility labels in both Chinese and English include name, rule, and state.
+    let mut pet = t.garden.home.pet.as_ref().unwrap().clone();
+    for badge in Badge::ALL {
+        let (zh_name, zh_need) = badge.text(false);
+        let (en_name, en_need) = badge.text(true);
+        let (now, goal) = pet.badge_progress(badge);
+        let zh = badge_label(&pet, badge, false);
+        let en_lbl = badge_label(&pet, badge, true);
+        assert!(zh.contains(zh_name) && zh.contains(zh_need) && zh.contains(&format!("{now} / {goal}")));
+        assert!(en_lbl.contains(en_name) && en_lbl.contains(en_need) && en_lbl.contains(&format!("{now} / {goal}")));
+    }
+    pet.life.badges.insert(Badge::FirstPage);
+    assert!(badge_label(&pet, Badge::FirstPage, false).contains("已获得"));
+    assert!(badge_label(&pet, Badge::FirstPage, true).contains("Earned"));
+}
+
+#[test]
+fn purchase_bar_fits_narrow_phone_viewport() {
+    let mut t = TestGarden::new(320., 640.);
+    t.click("领养", "Adopt");
+    t.garden.home.pet.as_mut().unwrap().life.dew = 50;
+    t.click("装扮", "Dress up");
+    t.garden.preview_item = Some(life::PreviewItem::Outfit(Outfit::Santa));
+    for _ in 0..4 {
+        t.frame(vec![]);
+    }
+    let rect = t
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("yejian-garden")))
+        .unwrap();
+    assert!(
+        t.screen.contains_rect(rect),
+        "narrow modal with purchase bar was clipped: {rect:?}"
+    );
 }
 
 #[test]

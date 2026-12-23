@@ -2212,7 +2212,7 @@ impl WebReaderApp {
 
         let garden = (self.garden.open && self.password_modal.is_none() && !self.focus_flight.open)
             .then(|| {
-                use yejian_core::pet::{Decor, Outfit};
+                use yejian_core::pet::{Badge, Decor, Outfit};
                 let now = (current_unix_secs_f64() * 1000.) as i64;
                 let home = &self.garden.home;
                 GardenSnapshot {
@@ -2246,6 +2246,12 @@ impl WebReaderApp {
                                 (
                                     format!("{} {done}/{goal}", crate::pet::wish_text(wish)),
                                     done >= goal && !s.wish_granted(i, &day),
+                                )
+                            }),
+                            badges: Badge::ALL.map(|b| {
+                                (
+                                    crate::pet::badge_label(&s, b, lang == Lang::En),
+                                    s.life.badges.contains(&b),
                                 )
                             }),
                         }

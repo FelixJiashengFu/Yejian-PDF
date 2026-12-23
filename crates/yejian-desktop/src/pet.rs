@@ -9,7 +9,7 @@ mod life;
 pub use life::OpenPages;
 use life::dew_tag;
 #[allow(unused_imports)] // The browser mirrors these for screen readers.
-pub(crate) use life::{outfit_name, wish_text};
+pub(crate) use life::{badge_label, outfit_name, wish_text};
 #[path = "pet/lines.rs"]
 mod lines;
 #[path = "pet/scene.rs"]
@@ -53,6 +53,8 @@ pub struct Garden {
     greeted: Option<f64>,
     /// Progress from outside the panel that still has to be saved.
     dirty: bool,
+    /// Transient 3D try-on selection for an unowned outfit or decoration.
+    preview_item: Option<life::PreviewItem>,
 }
 
 fn now_ms() -> i64 {
@@ -167,6 +169,7 @@ impl Garden {
         self.confirm_reset = false;
         self.play = None;
         self.prize = None;
+        self.preview_item = None;
         self.name = self
             .home
             .pet
@@ -185,6 +188,14 @@ impl Garden {
         match view {
             "catch" => self.start_game(yejian_core::pet::Game::Catch, now_ms(), 0.),
             "memory" => self.start_game(yejian_core::pet::Game::Memory, now_ms(), 0.),
+            "preview-scarf" => {
+                self.tab = 1;
+                self.preview_item = Some(life::PreviewItem::Outfit(Outfit::Scarf));
+            }
+            "preview-rainbow" => {
+                self.tab = 2;
+                self.preview_item = Some(life::PreviewItem::Decor(yejian_core::pet::Decor::Rainbow));
+            }
             tab => self.tab = tab.parse().unwrap_or(0),
         }
     }
@@ -215,6 +226,7 @@ impl Garden {
         self.greet(now_ms(), ctx.input(|i| i.time));
         let due = std::mem::take(&mut self.dirty);
         if !self.open {
+            self.preview_item = None;
             let mut visibility_changed = false;
             if allow_buddy
                 && !self.home.hide_buddy
@@ -263,6 +275,7 @@ impl Garden {
                         if glass_ui::close_button(ui, tr("关闭花园", "Close garden"), p).clicked()
                         {
                             self.open = false;
+                            self.preview_item = None;
                         }
                     });
                 });
@@ -281,10 +294,18 @@ impl Garden {
                     .as_ref()
                     .map(|s| s.at(now))
                     .unwrap_or_else(|| Pet::new(self.pick, "", is_en(), now));
+                if self.home.pet.is_none() {
+                    self.preview_item = None;
+                }
                 if self.play.is_some() {
+                    self.preview_item = None;
                     self.game(ui, p, &s, now, screen.height() - 124.);
                     return;
                 }
+                if self.preview_item.is_some_and(|item| item.is_owned(&s)) {
+                    self.preview_item = None;
+                }
+                let stage_pet = self.stage_pet(&s);
                 egui::ScrollArea::vertical()
                     .id_salt("garden-body")
                     .max_height((screen.height() - 124.).max(70.))
@@ -296,11 +317,17 @@ impl Garden {
                                 for col in cols.iter_mut() {
                                     col.spacing_mut().item_spacing.x = 6.;
                                 }
-                                self.scene(&mut cols[0], p, &s, now, 268.);
+                                self.scene(&mut cols[0], p, &stage_pet, now, 268.);
                                 self.panel(&mut cols[1], p, &s, now);
                             });
                         } else {
-                            self.scene(ui, p, &s, now, (width * 0.59).clamp(125., 208.));
+                            self.scene(
+                                ui,
+                                p,
+                                &stage_pet,
+                                now,
+                                (width * 0.59).clamp(125., 208.),
+                            );
                             self.panel(ui, p, &s, now);
                         }
                     });
@@ -309,6 +336,7 @@ impl Garden {
             // Escape leaves a game first, then the garden.
             if self.play.take().is_none() {
                 self.open = false;
+                self.preview_item = None;
             }
             self.prize = None;
         }
@@ -497,6 +525,7 @@ impl Garden {
             self.tab = i;
             self.feeding = false;
             self.confirm_reset = false;
+            self.preview_item = None;
         }
         match self.tab {
             0 => self.care(ui, p, s, now),
