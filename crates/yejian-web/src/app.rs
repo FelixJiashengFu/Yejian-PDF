@@ -497,6 +497,8 @@ pub struct WebReaderApp {
     password_modal: Option<WebPasswordModal>,
     loading: bool,
     loading_status: Option<String>,
+    pending_open: Option<(String, Vec<u8>)>,
+    pending_reads: usize,
     status_announcement: StatusAnnouncement,
     dev: DevArgs,
     shot_requested: bool,
@@ -697,6 +699,8 @@ impl WebReaderApp {
             password_modal: None,
             loading: false,
             loading_status: None,
+            pending_open: None,
+            pending_reads: 0,
             status_announcement: StatusAnnouncement::default(),
             dev,
             shot_requested: false,
@@ -806,6 +810,13 @@ impl WebReaderApp {
         self.loading = true;
         self.loading_status = Some(msg.to_string());
         self.announce_polite(msg);
+    }
+
+    fn clear_loading_if_idle(&mut self) {
+        if self.pending_reads == 0 && self.pending_open.is_none() {
+            self.loading = false;
+            self.loading_status = None;
+        }
     }
 
     fn toast_error(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
@@ -938,19 +949,36 @@ impl WebReaderApp {
     }
 
     fn handle_incoming(&mut self, ctx: &egui::Context) {
+        if let Some((name, bytes)) = self.pending_open.take() {
+            self.open_bytes(ctx, name, bytes, None);
+            self.clear_loading_if_idle();
+        }
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
-        for file in dropped {
-            platform::read_dropped(file, &self.inbox, ctx);
+        if !dropped.is_empty() {
+            self.pending_reads += dropped.len();
+            self.start_loading(tr("正在打开…", "Opening…"));
+            ctx.request_repaint();
+            for file in dropped {
+                platform::read_dropped(file, &self.inbox, ctx);
+            }
         }
         for item in self.inbox.drain() {
-            self.loading = false;
-            self.loading_status = None;
+            self.pending_reads = self.pending_reads.saturating_sub(1);
             match item {
-                Incoming::Loaded { name, bytes } => self.open_bytes(ctx, name, bytes, None),
-                Incoming::Cancelled => {}
+                Incoming::Loaded { name, bytes } => {
+                    if !self.loading {
+                        self.start_loading(tr("正在打开…", "Opening…"));
+                    }
+                    self.pending_open = Some((name, bytes));
+                    ctx.request_repaint();
+                }
+                Incoming::Cancelled => {
+                    self.clear_loading_if_idle();
+                }
                 Incoming::Error(e) => {
                     let msg = crate::trf!("读取失败：{}", "Could not read the file: {}", e);
                     self.toast_error(ctx, msg);
+                    self.clear_loading_if_idle();
                 }
             }
         }
@@ -1872,6 +1900,7 @@ impl WebReaderApp {
                     self.settings.brand_collapsed = !self.settings.brand_collapsed;
                 }
                 A11yAction::OpenPdf => {
+                    self.pending_reads += 1;
                     self.start_loading(tr("正在打开…", "Opening…"));
                     platform::pick_file(&self.inbox, ctx);
                 }
@@ -1879,6 +1908,7 @@ impl WebReaderApp {
                     self.close_document();
                 }
                 A11yAction::OpenSample => {
+                    self.pending_reads += 1;
                     self.start_loading(tr("正在载入示例…", "Loading the sample…"));
                     platform::fetch_sample(&self.inbox, ctx);
                 }
@@ -2431,6 +2461,7 @@ impl WebReaderApp {
                     )
                     .clicked()
                     {
+                        self.pending_reads += 1;
                         self.start_loading(tr("正在打开…", "Opening…"));
                         platform::pick_file(&self.inbox, ui.ctx());
                     }
@@ -2661,10 +2692,12 @@ impl WebReaderApp {
                     use crate::style::art::{StartAction, frontispiece};
                     match frontispiece(ui, width, palette) {
                         Some(StartAction::Open) => {
+                            self.pending_reads += 1;
                             self.start_loading(tr("正在打开…", "Opening…"));
                             platform::pick_file(&self.inbox, ui.ctx());
                         }
                         Some(StartAction::Sample) => {
+                            self.pending_reads += 1;
                             self.start_loading(tr("正在载入示例…", "Loading the sample…"));
                             platform::fetch_sample(&self.inbox, ui.ctx());
                         }
@@ -2678,7 +2711,6 @@ impl WebReaderApp {
                     "支持 PDF、EPUB、Word、Markdown、图片与漫画。\n文件只在本机打开，不会上传。\niPad 上可通过「分享 → 添加到主屏幕」离线阅读。",
                     "Opens PDF, EPUB, Word, Markdown, pictures and comics.\nFiles stay on this device.\nOn iPad, use Share → Add to Home Screen for offline reading."
                 )).size(12.5).color(palette.text_secondary));
-                if self.loading { ui.spinner(); }
             });
         });
     }
@@ -3798,6 +3830,37 @@ impl WebReaderApp {
         chrome: &ActiveHudChrome,
         palette: &YejianPalette,
     ) {
+        if self.loading {
+            let msg = self
+                .loading_status
+                .as_deref()
+                .unwrap_or_else(|| tr("正在打开…", "Opening…"));
+            let max_w = (chrome.screen.width() - 32.0).clamp(180.0, 440.0);
+            let est_w = (msg.chars().count() as f32 * 8.0 + 56.0).clamp(160.0, max_w);
+            let anchor_offset = compute_toast_anchor_offset(chrome, est_w);
+            egui::Area::new(egui::Id::unique("yejian-web-toast"))
+                .order(egui::Order::Tooltip)
+                .anchor(Align2::CENTER_BOTTOM, anchor_offset)
+                .constrain_to(chrome.screen)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    floating_glass(ui, palette, 18.0, Margin::symmetric(14, 8), |ui| {
+                        ui.set_max_width(max_w);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.add(egui::Spinner::new().size(14.0).color(palette.accent));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(msg).size(13.0).color(palette.text_primary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                });
+            ctx.request_repaint();
+            return;
+        }
         let Some((msg, at, is_error)) = self.toast.clone() else {
             return;
         };
@@ -4119,6 +4182,7 @@ impl eframe::App for WebReaderApp {
                 self.toggle_bookmark_current_page(&ctx);
             } else if !typing {
                 if k_open {
+                    self.pending_reads += 1;
                     self.start_loading(tr("正在打开…", "Opening…"));
                     platform::pick_file(&self.inbox, &ctx);
                 }
@@ -4887,6 +4951,8 @@ mod tests {
             password_modal: None,
             loading: false,
             loading_status: None,
+            pending_open: None,
+            pending_reads: 0,
             status_announcement: StatusAnnouncement::default(),
             dev: DevArgs::default(),
             shot_requested: false,
@@ -5685,5 +5751,157 @@ mod tests {
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
         }
+    }
+
+    #[test]
+    fn dropped_file_sets_loading_stages_pending_open_and_clears_after_open() {
+        #[derive(Debug)]
+        struct TestDroppedFile {
+            path: std::path::PathBuf,
+            bytes: Vec<u8>,
+        }
+        impl egui::DroppedFile for TestDroppedFile {
+            fn path(&self) -> &std::path::Path {
+                &self.path
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                Ok(self.bytes.clone())
+            }
+            #[cfg(target_arch = "wasm32")]
+            fn bytes_async(
+                &self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + '_>>
+            {
+                let bytes = self.bytes.clone();
+                Box::pin(async move { Ok(bytes) })
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+
+        let dropped: egui::DroppedFileHandle = std::sync::Arc::new(TestDroppedFile {
+            path: std::path::PathBuf::from("dropped.pdf"),
+            bytes: TEST_PDF.to_vec(),
+        });
+        let raw_drop = egui::RawInput {
+            dropped_files: vec![dropped],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_drop, |ui| {
+            app.handle_incoming(ui.ctx());
+        });
+        out.textures_delta.clear();
+
+        // Frame 1: drop sets loading + stages bytes in pending_open without calling open_bytes yet.
+        assert!(app.loading, "drop must set loading state");
+        assert!(
+            app.loading_status.is_some(),
+            "drop must set loading_status label"
+        );
+        assert!(
+            app.pending_open.is_some(),
+            "Incoming::Loaded must stage pending_open for the next frame"
+        );
+        assert!(
+            app.doc.is_none(),
+            "synchronous open_bytes must wait one frame so the loading indicator paints first"
+        );
+
+        // Frame 2: staged pending_open opens the document and clears loading state.
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.handle_incoming(ui.ctx());
+        });
+        out.textures_delta.clear();
+        assert!(app.doc.is_some(), "staged file must open on the next frame");
+        assert!(app.pending_open.is_none());
+        assert!(!app.loading, "loading must clear after open_bytes completes");
+        assert!(
+            app.loading_status.is_none(),
+            "loading_status must clear after open_bytes completes"
+        );
+    }
+
+    #[test]
+    fn multi_file_drop_keeps_loading_active_and_cancel_or_error_clears_loading() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+
+        // Simulate 2 dropped files in flight asynchronously.
+        app.pending_reads = 2;
+        app.start_loading("Opening…");
+
+        // File 1 finishes reading -> staged in pending_open, 1 read still pending.
+        app.inbox.push(Incoming::Loaded {
+            name: "first.pdf".into(),
+            bytes: TEST_PDF.to_vec(),
+        });
+        app.handle_incoming(&ctx);
+        assert_eq!(app.pending_reads, 1);
+        assert!(app.pending_open.is_some());
+        assert!(app.loading);
+
+        // Next frame opens file 1, but loading must remain active while file 2 is still in flight.
+        app.handle_incoming(&ctx);
+        assert!(app.doc.is_some());
+        assert!(app.pending_open.is_none());
+        assert_eq!(app.pending_reads, 1);
+        assert!(
+            app.loading,
+            "loading must remain active while another dropped file is still reading"
+        );
+        assert!(app.loading_status.is_some());
+
+        // File 2 fails -> pending_reads reaches 0, loading clears, error toast is set.
+        app.inbox.push(Incoming::Error("disk read failed".into()));
+        app.handle_incoming(&ctx);
+        assert_eq!(app.pending_reads, 0);
+        assert!(!app.loading);
+        assert!(app.loading_status.is_none());
+        assert!(
+            app.toast.as_ref().is_some_and(|(_, _, is_err)| *is_err),
+            "Incoming::Error must surface an error toast"
+        );
+
+        // Cancelling the file picker clears loading immediately.
+        app.pending_reads = 1;
+        app.start_loading("Opening…");
+        app.inbox.push(Incoming::Cancelled);
+        app.handle_incoming(&ctx);
+        assert_eq!(app.pending_reads, 0);
+        assert!(!app.loading, "Incoming::Cancelled must clear loading");
+        assert!(app.loading_status.is_none());
+
+        // Global loading pill renders in show_toast even while a document is already open.
+        assert!(app.doc.is_some());
+        app.start_loading("Opening…");
+        let palette = app.palette();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 768.0));
+        let chrome = ActiveHudChrome {
+            screen,
+            top_bar_bottom: 64.0,
+            bottom_pill: None,
+            ink_toolbar: None,
+            flight_hud: None,
+            drawer: None,
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                app.show_toast(ui.ctx(), &chrome, &palette);
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::unique("yejian-web-toast")))
+                .is_some(),
+            "global loading pill must render even when self.doc.is_some()"
+        );
     }
 }
