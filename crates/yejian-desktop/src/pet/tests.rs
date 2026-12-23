@@ -81,6 +81,39 @@ impl TestGarden {
 }
 
 #[test]
+fn adoption_preview_keeps_one_idle_action_across_repaints() {
+    let mut garden = Garden::default();
+    garden.visit();
+    let start = 1_797_984_000_000;
+    garden.seed = start as usize;
+    for kind in Kind::ALL {
+        garden.pick = kind;
+        let mut holding = false;
+        let mut changes = 0;
+        for frame in 0..=242 {
+            let pet = garden.displayed_pet(start + frame * 33);
+            assert_eq!(pet.kind, kind);
+            let t = frame as f32 * 0.033;
+            let mut pose = stage::Pose::rest(&pet, t);
+            pose.idle(&pet, t);
+            let book = pose.book > 0.02;
+            if book {
+                assert_eq!((pose.yaw, pose.wave, pose.hail), (0., 0., 0.));
+            }
+            changes += usize::from(holding != book);
+            holding = book;
+        }
+        assert_eq!(changes, 2, "one lift and one lowering per reading action");
+    }
+    assert!(garden.home.pet.is_none());
+    let adopted = start + 10_000;
+    garden.adopt(Kind::Budi, adopted, 10.);
+    let pet = garden.displayed_pet(adopted + 1000);
+    assert_eq!(pet.born, adopted);
+    assert_eq!(pet, garden.home.pet.as_ref().unwrap().at(adopted + 1000));
+}
+
+#[test]
 fn adopt_care_and_confirm_reset_in_real_panel() {
     let mut test = TestGarden::new(1024., 760.);
     test.click("领养", "Adopt");
@@ -210,9 +243,12 @@ impl TestGarden {
             .unwrap()
     }
     fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.drag_with(from, to, egui::PointerButton::Primary);
+    }
+    fn drag_with(&mut self, from: Pos2, to: Pos2, button: egui::PointerButton) {
         let button = |pos, pressed| Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
@@ -222,6 +258,18 @@ impl TestGarden {
         self.frame(vec![Event::PointerMoved(to)]);
         assert!(!self.garden.bubble);
         self.frame(vec![button(to, false)]);
+    }
+}
+
+#[test]
+fn non_primary_drags_do_not_move_or_save_the_buddy() {
+    let mut t = TestGarden::with_buddy();
+    let initial = t.garden.home.buddy;
+    for button in [egui::PointerButton::Secondary, egui::PointerButton::Middle] {
+        let start = t.buddy_rect().center();
+        t.drag_with(start, pos2(300., 400.), button);
+        assert_eq!(t.garden.home.buddy, initial);
+        assert_eq!(t.saves, 0);
     }
 }
 
@@ -287,6 +335,32 @@ fn with_dew(dew: u32) -> TestGarden {
     t.click("领养", "Adopt");
     t.garden.home.pet.as_mut().unwrap().life.dew = dew;
     t
+}
+
+#[test]
+fn a_new_pet_can_read_the_same_page_without_inheriting_a_finished_book() {
+    let mut t = TestGarden::with_buddy();
+    let read = |t: &mut TestGarden, first, last| {
+        let pages = Some(OpenPages {
+            key: 42,
+            first,
+            last,
+            total: 6,
+        });
+        for _ in 0..2 {
+            t.frame(vec![]);
+            t.garden.reading(&t.ctx, pages);
+            t.time += 5.1;
+        }
+    };
+    read(&mut t, 1, 2);
+    assert_eq!(t.garden.home.pet.as_ref().unwrap().life.pages, 2);
+    t.garden.home.pet = None;
+    t.garden.adopt(Kind::Budi, now_ms(), t.time);
+    read(&mut t, 1, 1);
+    read(&mut t, 6, 6);
+    let life = &t.garden.home.pet.as_ref().unwrap().life;
+    assert_eq!((life.pages, life.books), (2, 0));
 }
 
 #[test]

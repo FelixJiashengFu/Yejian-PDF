@@ -22,7 +22,25 @@ pub struct OpenPages {
 pub(super) struct Track {
     at: Option<(OpenPages, f64)>,
     day: String,
+    checked_second: Option<i64>,
     read: HashSet<(u64, u32)>,
+}
+
+impl Track {
+    fn check_day(&mut self, now: i64) {
+        // Check before deduplicating pages, without formatting a date on every frame.
+        let second = now.div_euclid(1000);
+        if self.checked_second == Some(second) {
+            return;
+        }
+        self.checked_second = Some(second);
+        let day = local_day(now);
+        if self.day != day {
+            self.day = day;
+            self.at = None;
+            self.read.clear();
+        }
+    }
 }
 
 impl Garden {
@@ -36,6 +54,7 @@ impl Garden {
             self.track.at = None;
             return;
         };
+        self.track.check_day(now_ms());
         let since = match self.track.at {
             Some((seen, since)) if seen == pages => since,
             _ => {
@@ -43,12 +62,7 @@ impl Garden {
                 time
             }
         };
-        let new = |track: &Track| {
-            (pages.first..=pages.last)
-                .filter(|n| !track.read.contains(&(pages.key, *n)))
-                .collect::<Vec<_>>()
-        };
-        if new(&self.track).is_empty() {
+        if (pages.first..=pages.last).all(|n| self.track.read.contains(&(pages.key, n))) {
             return;
         }
         let left = DWELL - (time - since);
@@ -56,25 +70,21 @@ impl Garden {
             ctx.request_repaint_after(Duration::from_secs_f64(left));
             return;
         }
-        let day = local_day(now_ms());
-        if self.track.day != day {
-            self.track.read.clear();
-            self.track.day = day.clone();
-        }
-        let fresh = new(&self.track);
+        let day = &self.track.day;
         let Some(pet) = &mut self.home.pet else {
             return;
         };
         let mut dew = 0;
-        for n in fresh {
-            self.track.read.insert((pages.key, n));
-            dew += pet.read_page(&day);
+        for n in pages.first..=pages.last {
+            if self.track.read.insert((pages.key, n)) {
+                dew += pet.read_page(day);
+            }
         }
         self.dirty = true;
         let count = self.track.read.iter().filter(|r| r.0 == pages.key).count();
         let finished = pages.last == pages.total && pages.total >= BOOK && count >= 3;
         let book = if finished {
-            pet.finish_book(pages.key, &day)
+            pet.finish_book(pages.key, day)
         } else {
             0
         };
@@ -601,4 +611,28 @@ pub(super) fn dew_tag(ui: &mut Ui, p: &YejianPalette, text: &str) {
         galley,
         p.text_primary,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_a_page_again_on_a_new_day_requires_a_fresh_dwell() {
+        let mut track = Track::default();
+        let now = 1_797_984_000_000;
+        let page = OpenPages {
+            key: 12,
+            first: 1,
+            last: 1,
+            total: 6,
+        };
+        track.check_day(now);
+        track.at = Some((page, 10.));
+        track.read.insert((page.key, 1));
+        track.check_day(now + 1000);
+        assert!(track.at.is_some() && !track.read.is_empty());
+        track.check_day(now + 86_400_000);
+        assert!(track.at.is_none() && track.read.is_empty());
+    }
 }

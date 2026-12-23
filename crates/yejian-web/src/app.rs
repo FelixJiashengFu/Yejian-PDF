@@ -1830,8 +1830,7 @@ impl WebReaderApp {
             .unwrap_or_default()
     }
 
-    fn handle_a11y_actions(&mut self, ctx: &egui::Context) -> bool {
-        let actions = self.a11y.drain_actions();
+    fn handle_a11y_actions(&mut self, ctx: &egui::Context, actions: Vec<A11yAction>) -> bool {
         if actions.is_empty() {
             return false;
         }
@@ -1840,6 +1839,15 @@ impl WebReaderApp {
         let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
         for action in actions {
             match action {
+                // A dropped PDF can put a password dialog over an open garden.
+                A11yAction::SubmitPassword(password) => {
+                    if let Some(modal) = self.password_modal.take() {
+                        self.open_bytes(ctx, modal.name, modal.bytes, Some(password.as_str()));
+                    }
+                }
+                A11yAction::CancelPassword => {
+                    self.password_modal = None;
+                }
                 A11yAction::Pet(control) => {
                     if self.focus_flight.open || self.password_modal.is_some() {
                         continue;
@@ -2092,14 +2100,6 @@ impl WebReaderApp {
                 A11yAction::SetZoomPercent(pct) => {
                     let target = (pct as f32 / 100.0).clamp(MIN_ZOOM, MAX_ZOOM);
                     self.zoom_by_and_announce(ctx, target / self.zoom, centre);
-                }
-                A11yAction::SubmitPassword(password) => {
-                    if let Some(modal) = self.password_modal.take() {
-                        self.open_bytes(ctx, modal.name, modal.bytes, Some(password.as_str()));
-                    }
-                }
-                A11yAction::CancelPassword => {
-                    self.password_modal = None;
                 }
                 A11yAction::RetryStorageSave => {
                     self.retry_failed_ink_saves(ctx);
@@ -3914,7 +3914,7 @@ impl eframe::App for WebReaderApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let pet_changed = self.handle_a11y_actions(&ctx);
+        let pet_changed = self.handle_a11y_actions(&ctx, self.a11y.drain_actions());
         self.handle_incoming(&ctx);
         self.flush_due_ink(&ctx, ctx.input(|i| i.time));
         self.step_search(&ctx);
@@ -5651,6 +5651,34 @@ mod tests {
         app.open_bytes(&ctx, "broken.pdf".into(), b"not a pdf".to_vec(), None);
         assert_eq!(app.status_announcement.seq, seq_before_err + 1);
         assert!(app.status_announcement.assertive);
+    }
+
+    #[test]
+    fn password_actions_reach_the_dialog_above_an_open_garden() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.garden.visit();
+        // Supply the pending document directly to test routing without encryption fixtures.
+        let dialog = || WebPasswordModal {
+            name: "sample.pdf".into(),
+            bytes: TEST_PDF.to_vec(),
+            password_input: String::new(),
+            error_message: None,
+            focus_requested: true,
+        };
+        app.password_modal = Some(dialog());
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::Toggle),
+                A11yAction::CancelPassword,
+            ],
+        );
+        assert!(app.garden.open && app.password_modal.is_none() && app.doc.is_none());
+
+        app.password_modal = Some(dialog());
+        app.handle_a11y_actions(&ctx, vec![A11yAction::SubmitPassword(String::new())]);
+        assert!(app.garden.open && app.password_modal.is_none() && app.doc.is_some());
     }
 
     #[test]

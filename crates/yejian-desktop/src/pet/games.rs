@@ -101,11 +101,17 @@ impl Catch {
         }
     }
 
+    /// Keep the whole leaf in view and catch drops at that same visible position.
+    fn leaf_x(&self, reach: f32) -> f32 {
+        self.x.clamp(reach, 1. - reach)
+    }
+
     /// `reach` is half the width of the leaf, as a part of the field.
     fn step(&mut self, dt: f32, reach: f32) {
         if self.left <= 0. {
             return;
         }
+        let dt = dt.min(self.left);
         self.left -= dt;
         self.x += (self.goal - self.x) * (1. - (-14. * dt).exp());
         self.hop = (self.hop - dt * 4.).max(0.);
@@ -132,7 +138,8 @@ impl Catch {
                 kind,
             });
         }
-        let (x, score, streak) = (self.x, &mut self.score, &mut self.streak);
+        let x = self.leaf_x(reach);
+        let (score, streak) = (&mut self.score, &mut self.streak);
         let (pops, hop, lucky) = (&mut self.pops, &mut self.hop, &mut self.lucky);
         self.drops.retain_mut(|d| {
             let before = d.y;
@@ -162,6 +169,12 @@ impl Catch {
             }
             true
         });
+        if self.left <= 0. {
+            self.drops.clear();
+            self.pops.clear();
+            self.hop = 0.;
+            self.goal = self.x;
+        }
     }
 
     fn show(
@@ -186,29 +199,31 @@ impl Catch {
             )
         });
         // A long frame, such as a hidden window, pauses the round instead of skipping it.
-        let (dt, time, keys, touched, focused) = ui.input(|i| {
+        let (dt, keys, touched, focused) = ui.input(|i| {
             let side = |a, b| i.key_down(a) || i.key_down(b);
             let keys =
                 f32::from(side(Key::ArrowRight, Key::D)) - f32::from(side(Key::ArrowLeft, Key::A));
             let moved = i.pointer.delta() != Vec2::ZERO || i.pointer.any_down();
-            (i.stable_dt.min(0.05), i.time, keys, moved, i.focused)
+            (i.stable_dt.min(0.05), keys, moved, i.focused)
         });
-        if keys != 0. {
-            self.goal = (self.goal + keys * 1.15 * dt).clamp(0., 1.);
-        } else if touched && let Some(at) = resp.hover_pos().or(resp.interact_pointer_pos()) {
-            self.goal = ((at.x - area.left()) / area.width()).clamp(0., 1.);
-        }
         let scale = (area.height() / 44.).min(area.width() / 40.);
-        let reach = (6.6 * scale + 7.) / area.width();
-        if focused {
+        let reach = ((6.6 * scale + 7.) / area.width()).min(0.5);
+        if focused && self.left > 0. {
+            if keys != 0. {
+                self.goal = (self.goal + keys * 1.15 * dt).clamp(0., 1.);
+            } else if touched && let Some(at) = resp.hover_pos().or(resp.interact_pointer_pos()) {
+                self.goal = ((at.x - area.left()) / area.width()).clamp(0., 1.);
+            }
             self.step(dt, reach);
-            ui.ctx().request_repaint();
+            if self.left > 0. {
+                ui.ctx().request_repaint();
+            }
         }
-        let t = if still { 0. } else { (time % 3600.) as f32 };
+        let t = if still { 0. } else { ROUND - self.left };
         let painter = ui.painter_at(area);
         scene::paint(&painter, area, air, None, t);
         let at = |x: f32, y: f32| area.min + vec2(area.width() * x, area.height() * y);
-        let ground = at(self.x.clamp(reach, 1. - reach), 0.95);
+        let ground = at(self.leaf_x(reach), 0.95);
         let mut pose = Pose::rest(s, t);
         pose.yaw = ((self.goal - self.x) * 3.).clamp(-0.7, 0.7) - 0.22;
         pose.wave = 1.35;
@@ -268,7 +283,7 @@ impl Catch {
             painter.text(
                 bar.right_bottom() + vec2(0., 11.),
                 Align2::RIGHT_TOP,
-                crate::trf!("连接 {n}", "{n} in a row"),
+                crate::trf!("连击 {n}", "{n} in a row"),
                 FontId::proportional(14.),
                 air.ink(),
             );
@@ -654,6 +669,76 @@ impl Garden {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dew_lands_on_the_visible_leaf_at_both_edges() {
+        for edge in [0., 1.] {
+            let mut g = Catch::new(7);
+            g.x = edge;
+            g.goal = edge;
+            // At either edge, the leaf covers the first or last 20% of the field.
+            for distance in [0.15, 0.21] {
+                g.drops.push(Drop {
+                    x: (edge - distance).abs(),
+                    y: LEAF - 0.01,
+                    speed: 1.,
+                    kind: Fall::Dew,
+                });
+            }
+            g.step(0.02, 0.1);
+            assert_eq!(g.score, 1);
+            assert_eq!(g.drops.len(), 1);
+            assert_eq!(g.drops[0].x, (edge - 0.21).abs());
+        }
+    }
+
+    #[test]
+    fn last_frame_stops_at_the_deadline_and_clears_effects() {
+        let mut g = Catch::new(7);
+        g.left = 0.02;
+        for distance in [0.01, 0.03] {
+            g.drops.push(Drop {
+                x: g.x,
+                y: LEAF - distance,
+                speed: 1.,
+                kind: Fall::Dew,
+            });
+        }
+        g.step(0.05, 0.1);
+        assert_eq!(g.left, 0.);
+        assert_eq!(g.score, 1, "only the first drop landed in time");
+        assert!(g.pops.is_empty() && g.drops.is_empty());
+        assert_eq!(g.hop, 0.);
+    }
+
+    #[test]
+    fn finished_round_stops_requesting_frames() {
+        let ctx = egui::Context::default();
+        crate::style::configure_fonts_and_base_style(&ctx);
+        let palette = YejianPalette::for_polarity(false);
+        let pet = Pet::new(Kind::Budi, "", false, now_ms());
+        let air = scene::Air::at(now_ms(), false);
+        let mut g = Catch::new(7);
+        g.left = 0.08;
+        let mut frame = |i: u32| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640., 480.))),
+                time: Some(f64::from(i) * 0.04),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| g.show(ui, &palette, &pet, air, false, 300.));
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        assert_eq!(frame(0), Duration::ZERO);
+        for i in 1..8 {
+            frame(i);
+        }
+        assert!(
+            frame(8) > Duration::ZERO,
+            "the result screen should be still"
+        );
+    }
 
     #[test]
     fn a_round_of_dew_ends_and_rewards_attention() {
