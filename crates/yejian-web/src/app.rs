@@ -1644,7 +1644,14 @@ impl WebReaderApp {
         let ink_state = &mut self.ink;
         let pages = &self.pages;
 
+        let garden_open = self.garden.open;
         let out = scroll.show_viewport(ui, |ui, vis| {
+            if !garden_open {
+                let passthrough = crate::pet::buddy_scroll_passthrough(ui.ctx(), view);
+                if passthrough != Vec2::ZERO {
+                    ui.scroll_with_delta(passthrough);
+                }
+            }
             let sense = if drawing {
                 Sense::click_and_drag()
             } else {
@@ -4031,8 +4038,13 @@ impl eframe::App for WebReaderApp {
         let mut garden_input = false;
         if self.password_modal.is_none() && !self.focus_flight.open {
             garden_input = self.garden.handles_keyboard(&ctx);
-            let allow_buddy =
-                !self.drawer_open && !self.ink.active() && !self.focus_flight.is_flying();
+            let allow_buddy = should_allow_buddy(
+                self.drawer_open,
+                self.ink.active(),
+                self.settings.pencil_writes,
+                platform::pencil_down(),
+                self.focus_flight.is_flying(),
+            );
             if self.garden.show(&ctx, &palette, screen, allow_buddy) || pet_changed {
                 self.garden.save_failed = !frame.storage_mut().is_some_and(|storage| {
                     eframe::set_value(storage, PET_KEY, &self.garden.home);
@@ -4587,6 +4599,19 @@ fn compute_storage_banner_layout(screen: Rect, drawer_rect: Option<Rect>) -> (Ve
     (vec2(-right_margin, TOP_BAR_H + 10.0), max_width)
 }
 
+/// Whether the floating study buddy may be shown on this frame.
+/// Matches `drawing` so direct Apple Pencil strokes pass through cleanly even
+/// when the Pen toolbar toggle is off.
+fn should_allow_buddy(
+    drawer_open: bool,
+    ink_active: bool,
+    pencil_writes: bool,
+    pencil_down: bool,
+    is_flying: bool,
+) -> bool {
+    !drawer_open && !ink_active && !(pencil_writes && pencil_down) && !is_flying
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::Storage as _;
@@ -4637,6 +4662,25 @@ mod tests {
             }
         }
         assert!(storage.get_string("yejian-web").is_none());
+    }
+
+    #[test]
+    fn allow_buddy_hides_during_direct_apple_pencil_contact() {
+        assert!(should_allow_buddy(false, false, true, false, false));
+        assert!(
+            !should_allow_buddy(false, false, true, true, false),
+            "Active Apple Pencil contact must hide buddy even with Pen toggle off"
+        );
+        assert!(
+            should_allow_buddy(false, false, false, true, false),
+            "Stylus contact does not hide buddy when pencil_writes is disabled"
+        );
+        assert!(
+            !should_allow_buddy(false, true, false, false, false),
+            "Active Pen mode must hide buddy"
+        );
+        assert!(!should_allow_buddy(true, false, true, false, false));
+        assert!(!should_allow_buddy(false, false, true, false, true));
     }
 
     #[test]

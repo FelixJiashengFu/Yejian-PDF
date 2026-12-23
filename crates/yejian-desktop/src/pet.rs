@@ -2,6 +2,7 @@
 #[path = "pet/buddy.rs"]
 mod buddy;
 pub(crate) use buddy::owns_zoom as buddy_owns_zoom;
+pub(crate) use buddy::scroll_passthrough as buddy_scroll_passthrough;
 #[path = "pet/games.rs"]
 mod games;
 #[path = "pet/life.rs"]
@@ -863,8 +864,8 @@ impl Garden {
             self.size_controls(ui, p);
             ui.label(
                 RichText::new(tr(
-                    "拖动伙伴移动，滚轮或双指缩放。",
-                    "Drag to move. Scroll or pinch to resize.",
+                    "拖动伙伴移动，Ctrl/Cmd+滚轮或双指缩放。",
+                    "Drag to move. Ctrl/Cmd+scroll or pinch to resize.",
                 ))
                 .size(12.)
                 .color(p.text_secondary),

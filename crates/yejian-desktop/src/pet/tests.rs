@@ -262,6 +262,74 @@ fn wheel_and_zoom_only_resize_the_hovered_pet() {
     let big = t.buddy_rect();
     assert!(big.contains(at));
     assert_eq!(big.width(), 120.);
+
+    // Unmodified wheel over the buddy must NOT resize the buddy and must pass
+    // through to an underlying document ScrollArea.
+    let run_with_scroll = |t: &mut TestGarden, events: Vec<Event>| -> f32 {
+        t.time += 0.04;
+        let raw = RawInput {
+            screen_rect: Some(t.screen),
+            time: Some(t.time),
+            events,
+            ..Default::default()
+        };
+        let mut scroll_y = 0.0_f32;
+        let mut out = t.ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let output = egui::ScrollArea::vertical()
+                    .id_salt("underlying-pdf-doc")
+                    .show(ui, |ui| {
+                        let passthrough = buddy_scroll_passthrough(ui.ctx(), t.screen);
+                        if passthrough != Vec2::ZERO {
+                            ui.scroll_with_delta(passthrough);
+                        }
+                        ui.allocate_space(vec2(800., 3000.));
+                    });
+                scroll_y = output.state.clamped_offset().y;
+            });
+            t.garden.show(
+                ui.ctx(),
+                &YejianPalette::for_polarity(false),
+                t.screen,
+                true,
+            );
+        });
+        out.textures_delta.clear();
+        scroll_y
+    };
+
+    let before_scroll_y = run_with_scroll(&mut t, vec![Event::PointerMoved(big.center())]);
+    let mut scroll_y = run_with_scroll(
+        &mut t,
+        vec![
+            Event::PointerMoved(big.center()),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -120.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..8 {
+        scroll_y = run_with_scroll(&mut t, vec![]);
+    }
+    assert_eq!(
+        t.garden.home.buddy.scale, 2.,
+        "Unmodified scroll wheel over buddy must not change buddy scale"
+    );
+    assert!(
+        scroll_y > before_scroll_y + 10.,
+        "Unmodified scroll wheel over buddy must scroll underlying viewport (before={before_scroll_y}, after={scroll_y})"
+    );
+
+    // Ctrl+wheel over the buddy must resize the buddy while buddy_owns_zoom claims zoom.
+    let owns = {
+        t.frame(vec![Event::PointerMoved(big.center())]);
+        buddy_owns_zoom(&t.ctx)
+    };
+    assert!(owns, "Hovering over buddy must report buddy_owns_zoom");
     t.frame(vec![
         Event::PointerMoved(big.center()),
         Event::MouseWheel {
@@ -269,17 +337,176 @@ fn wheel_and_zoom_only_resize_the_hovered_pet() {
             delta: vec2(0., -100.),
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Unknown,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: egui::Modifiers::CTRL,
         },
     ]);
-    for _ in 0..24 {
+    for _ in 0..8 {
         t.frame(vec![]);
     }
     let after = t.garden.home.buddy;
-    assert!(after.scale < 2. && after.scale > 0.6);
+    assert!(
+        after.scale < 2. && after.scale > 0.6,
+        "Ctrl+wheel over buddy must resize buddy, got scale={}",
+        after.scale
+    );
+
+    // Zoom outside the buddy leaves buddy unchanged.
     t.frame(vec![Event::PointerMoved(pos2(140., 100.)), Event::Zoom(3.)]);
     assert_eq!(after, t.garden.home.buddy);
     assert!(!t.garden.bubble);
+}
+
+#[test]
+fn narrow_garden_stage_passes_unmodified_scroll_and_zooms_with_modifier() {
+    let mut t = TestGarden::new(420., 460.);
+    t.garden.adopt(Kind::Budi, now_ms(), t.time);
+    for _ in 0..5 {
+        t.frame(vec![]);
+    }
+    let modal_rect = t
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("yejian-garden")))
+        .expect("garden modal rect");
+    // Hover over the 3D stage near the upper half of the narrow modal.
+    let stage_pos = pos2(modal_rect.center().x, modal_rect.top() + 120.);
+    let care_tab_y = |t: &mut TestGarden| -> f32 {
+        let out = t.frame(vec![]);
+        out.shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if ["照料", "Care"].contains(&text.galley.text()) => {
+                    Some(text.visual_bounding_rect().center().y)
+                }
+                _ => None,
+            })
+            .expect("Care tab label should be painted in narrow modal")
+    };
+
+    let zoom_before = t.garden.stage.zoom();
+    let y_before = care_tab_y(&mut t);
+
+    t.frame(vec![
+        Event::PointerMoved(stage_pos),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., -140.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..8 {
+        t.frame(vec![]);
+    }
+
+    assert_eq!(
+        t.garden.stage.zoom(),
+        zoom_before,
+        "Unmodified scroll over 3D stage must not change stage zoom"
+    );
+    let y_after = care_tab_y(&mut t);
+    assert!(
+        y_after < y_before - 10.,
+        "Unmodified scroll over 3D stage must scroll garden-body upward (y_before={y_before}, y_after={y_after})"
+    );
+
+    // Scroll back to top and verify Ctrl+wheel zooms the stage.
+    t.frame(vec![
+        Event::PointerMoved(stage_pos),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., 200.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..6 {
+        t.frame(vec![]);
+    }
+    t.frame(vec![
+        Event::PointerMoved(stage_pos),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., 80.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::CTRL,
+        },
+    ]);
+    for _ in 0..4 {
+        t.frame(vec![]);
+    }
+    assert!(
+        t.garden.stage.zoom() > zoom_before,
+        "Ctrl+wheel over 3D stage must zoom in (before={zoom_before}, after={})",
+        t.garden.stage.zoom()
+    );
+}
+
+#[test]
+fn options_bubble_stays_disjoint_from_buddy_up_to_400_percent() {
+    let mut t = TestGarden::with_buddy();
+    assert_eq!(
+        t.garden.home.buddy,
+        yejian_core::pet::BuddyLayout::default()
+    );
+    let first = t.buddy_rect();
+    t.click_at(first.center());
+    assert!(t.garden.bubble);
+
+    for scale in [1.0_f32, 1.5, 2.0, 3.0, 4.0] {
+        t.garden.home.buddy.scale = scale;
+        for _ in 0..4 {
+            t.frame(vec![]);
+        }
+        let icon = t
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("yejian-buddy")))
+            .expect("buddy icon rect");
+        let bubble = t
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("yejian-pet-bubble")))
+            .expect("buddy bubble rect");
+        assert!(
+            t.ctx.content_rect().contains_rect(bubble),
+            "Bubble must stay inside viewport at scale={scale}: bubble={bubble:?}, screen={:?}",
+            t.ctx.content_rect()
+        );
+        assert!(
+            !bubble.intersects(icon),
+            "Bubble must not overlap buddy portrait at scale={scale}: bubble={bubble:?}, icon={icon:?}"
+        );
+    }
+
+    // In a short viewport where vertical space above/below a 400% buddy is too tight,
+    // the bubble must fall back to side placement (left of the bottom-right buddy) without overlap.
+    t.screen = Rect::from_min_size(Pos2::ZERO, vec2(900., 360.));
+    t.garden.home.buddy.scale = 4.0;
+    for _ in 0..5 {
+        t.frame(vec![]);
+    }
+    let icon = t
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("yejian-buddy")))
+        .expect("buddy icon rect");
+    let bubble = t
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("yejian-pet-bubble")))
+        .expect("buddy bubble rect");
+    assert!(
+        t.ctx.content_rect().contains_rect(bubble),
+        "Side-placed bubble must stay inside short viewport: bubble={bubble:?}, screen={:?}",
+        t.ctx.content_rect()
+    );
+    assert!(
+        !bubble.intersects(icon),
+        "Side-placed bubble must not overlap buddy in short viewport: bubble={bubble:?}, icon={icon:?}"
+    );
+    assert!(
+        bubble.right() <= icon.left(),
+        "Bubble should fall back to left side of bottom-right buddy in short viewport: bubble={bubble:?}, icon={icon:?}"
+    );
 }
 
 fn with_dew(dew: u32) -> TestGarden {
