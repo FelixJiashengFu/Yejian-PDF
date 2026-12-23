@@ -180,8 +180,9 @@ impl Garden {
                 body.asleep |= dozing;
                 let mut pose = Pose::rest(&body, t);
                 let mut busy = reaction.is_some();
+                let dragging = r.dragged_by(egui::PointerButton::Primary);
                 if !still && focused {
-                    if !busy && !r.dragged() {
+                    if !busy && !dragging {
                         busy = pose.idle(&body, t);
                     }
                     // Turn towards the pointer.
@@ -190,12 +191,12 @@ impl Garden {
                     {
                         pose.yaw += ((at.x - rect.center().x) / 420.).clamp(-1., 1.) * 0.55;
                     }
-                    if r.dragged() {
+                    if dragging {
                         pose.wave = 1.2;
                         pose.jump = 0.8;
                     }
                     // Smooth while it moves, slow while it only breathes.
-                    ctx.request_repaint_after(Duration::from_millis(if busy || r.dragged() {
+                    ctx.request_repaint_after(Duration::from_millis(if busy || dragging {
                         33
                     } else if body.asleep {
                         160
@@ -227,7 +228,7 @@ impl Garden {
                     );
                 }
                 glass_ui::focus_ring(ui, &r, rect, 12., p);
-                let cursor = if r.dragged() {
+                let cursor = if dragging {
                     egui::CursorIcon::Grabbing
                 } else {
                     egui::CursorIcon::Grab
@@ -244,7 +245,9 @@ impl Garden {
         if suppress {
             self.motion.grab = None;
             self.bubble = false;
-        } else if response.dragged_by(egui::PointerButton::Primary) || response.drag_stopped() {
+        } else if response.dragged_by(egui::PointerButton::Primary)
+            || response.drag_stopped_by(egui::PointerButton::Primary)
+        {
             self.bubble = false;
             if let Some(pos) = response.interact_pointer_pos() {
                 let grab = *self.motion.grab.get_or_insert_with(|| {

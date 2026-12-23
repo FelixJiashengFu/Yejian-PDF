@@ -163,6 +163,7 @@ impl Garden {
 
     pub fn visit(&mut self) {
         self.open = true;
+        self.stage.begin_visit();
         self.bubble = false;
         self.tab = 0;
         self.feeding = false;
@@ -198,6 +199,16 @@ impl Garden {
             }
             tab => self.tab = tab.parse().unwrap_or(0),
         }
+    }
+
+    fn displayed_pet(&self, now: i64) -> Pet {
+        self.home
+            .pet
+            .as_ref()
+            .map(|s| s.at(now))
+            // Idle actions are keyed by birth time. The unsaved preview keeps
+            // one seed for the whole visit, even when the wall clock changes.
+            .unwrap_or_else(|| Pet::new(self.pick, "", is_en(), self.seed as i64))
     }
 
     /// Suppress reader shortcuts for the whole time the garden is open.
@@ -288,12 +299,7 @@ impl Garden {
                         ),
                     );
                 }
-                let s = self
-                    .home
-                    .pet
-                    .as_ref()
-                    .map(|s| s.at(now))
-                    .unwrap_or_else(|| Pet::new(self.pick, "", is_en(), now));
+                let s = self.displayed_pet(now);
                 if self.home.pet.is_none() {
                     self.preview_item = None;
                 }
@@ -542,6 +548,8 @@ impl Garden {
             return;
         }
         self.pick = kind;
+        self.track = life::Track::default();
+        self.react = None;
         let pet = Pet::new(self.pick, &self.name, is_en(), now);
         self.name = pet.name.clone();
         self.home.pet = Some(pet);

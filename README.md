@@ -10,7 +10,7 @@
 
 Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-mac-arm64.zip)
 
 [**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -19,6 +19,8 @@ Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻
 </div>
 
 <br>
+
+**[2.7.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.1)** · 修复首次打开宠物花园时书本反复闪现、叶片抖动的问题。拖动转身时伙伴会保持朝向，「接露珠」在画面边缘也能准确接住露珠。
 
 **[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · 除 PDF 外，还能打开 EPUB、Word、Markdown、图片、漫画和代码，文字以矢量排版。重做左上角的印章与品牌条。宠物花园新增四季与昼夜、装饰、两款小游戏、每日愿望和 16 枚徽章。网页版新增目录、全文搜索、书签和旋转。
 

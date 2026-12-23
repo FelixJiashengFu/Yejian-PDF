@@ -374,7 +374,8 @@ pub(super) struct Stage {
     yaw: f32,
     zoom: f32,
     suppress_tap: bool,
-    last_turn: f64,
+    /// Start idle actions at their first frame, even after a long reading session.
+    idle_from: Option<f64>,
     animation: Option<(Motion, f64)>,
 }
 
@@ -386,7 +387,7 @@ impl Default for Stage {
             yaw: REST_YAW,
             zoom: 1.,
             suppress_tap: false,
-            last_turn: 0.,
+            idle_from: None,
             animation: None,
         }
     }
@@ -432,11 +433,7 @@ impl Pose {
             yaw: 0.,
             jump: 0.,
             sway: 0.,
-            wave: if mood == Mood::Happy {
-                0.26 * (t * 3.1).sin()
-            } else {
-                0.
-            },
+            wave: 0.,
             hail: 0.,
             stretch: breath * if s.asleep { 0.88 } else { 1. },
             eyes: match mood {
@@ -507,8 +504,6 @@ impl Pose {
             }
             Read => {
                 self.book = (arc * 5.).min(1.);
-                self.yaw += 0.07 * (t * 1.9).sin() * self.book;
-                self.wave = 0.;
             }
             Sigh => {
                 self.stretch *= 1. - 0.07 * arc;
@@ -954,6 +949,14 @@ impl Stage {
 
     pub fn play(&mut self, motion: Motion, time: f64) {
         self.animation = Some((motion, time));
+        let end = time + f64::from(motion.seconds()) + 1.;
+        self.idle_from = Some(self.idle_from.unwrap_or(end).max(end));
+    }
+
+    pub fn begin_visit(&mut self) {
+        self.suppress_tap = false;
+        self.animation = None;
+        self.idle_from = None;
     }
 
     pub fn turn(&mut self, delta: f32, time: f64) {
@@ -962,7 +965,12 @@ impl Stage {
         } else {
             (self.yaw + delta + PI).rem_euclid(TAU) - PI
         };
-        self.last_turn = time;
+        self.hold_turn(time);
+    }
+
+    fn hold_turn(&mut self, time: f64) {
+        self.animation = None;
+        self.idle_from = Some(time + 4.);
     }
 
     pub fn show(
@@ -987,30 +995,35 @@ impl Stage {
         });
         let time = ui.input(|i| i.time);
         let zooming = self.handle_zoom(ui, &resp);
-        if !zooming && resp.dragged() && resp.drag_delta().x != 0. {
-            self.turn(resp.drag_delta().x * 0.012, time);
+        if !zooming && resp.dragged_by(egui::PointerButton::Primary) {
+            let dx = resp.drag_delta().x;
+            if dx != 0. {
+                self.turn(dx * 0.012, time);
+            } else {
+                // Holding still is not a request to face forward.
+                self.hold_turn(time);
+            }
         }
         let t = if still { 0. } else { (time % 3600.) as f32 };
-        if !still && ui.input(|i| i.focused) {
-            if time - self.last_turn > 4. {
-                self.yaw += (REST_YAW - self.yaw) * 0.09;
-            }
+        let active = !still && ui.input(|i| i.focused);
+        if active {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         let p = ui.painter_at(area);
         scene::paint(&p, area, air, Some(&s.life), t);
         let (scale, ground) = self.framing(area, s.kind == Kind::Astra);
         let mut pose = Pose::rest(s, t);
-        pose.yaw = self.yaw;
-        if !still && !s.asleep && time - self.last_turn > 4. {
-            pose.yaw += resp
-                .hover_pos()
-                .map_or(0., |m| (m.x - area.center().x) / area.width() * 0.55);
-        }
         let motion = running(&mut self.animation, time).filter(|_| !still);
-        if motion.is_none() && !still {
-            pose.idle(s, t);
+        let idle_time = time - *self.idle_from.get_or_insert(time + 2.);
+        if active && motion.is_none() && idle_time >= 0. {
+            let look = resp.hover_pos().filter(|_| !s.asleep).map_or(0., |m| {
+                (m.x - area.center().x) / area.width().max(1.) * 0.55
+            });
+            let dt = ui.input(|i| i.stable_dt.min(0.1));
+            self.yaw += (REST_YAW + look - self.yaw) * (1. - (-3. * dt).exp());
+            pose.idle(s, (idle_time % 3600.) as f32);
         }
+        pose.yaw += self.yaw;
         paint_pet(&p, ground, scale, s, pose, motion, t);
         !zooming && resp.on_hover_cursor(egui::CursorIcon::Grab).clicked()
     }
@@ -1127,6 +1140,44 @@ pub(super) fn snack_icon(p: &Painter, at: Pos2, r: f32, snack: Snack) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_drag_blocks_automatic_turns_until_after_release() {
+        use egui::{Event, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let mut stage = Stage::default();
+        let pet = Pet::new(Kind::Budi, "", false, 0);
+        let air = scene::Air::at(0, false);
+        let mut frame = |time, events| {
+            let raw = RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(450., 350.))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                stage.show(ui, &pet, false, air, 268.);
+            });
+            output.textures_delta.clear();
+            stage.yaw
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = pos2(200., 150.);
+        let to = pos2(300., 150.);
+        frame(90., vec![Event::PointerMoved(from)]);
+        frame(90.1, vec![button(from, true)]);
+        let turned = frame(90.2, vec![Event::PointerMoved(to)]);
+        assert_ne!(turned, REST_YAW);
+        assert_eq!(frame(96., vec![]), turned);
+        assert_eq!(frame(96.1, vec![button(to, false)]), turned);
+        assert_eq!(frame(99., vec![]), turned);
+        assert!(frame(101., vec![]) < turned);
+    }
 
     #[test]
     fn zoom_is_bounded_reversible_and_independent_of_rotation() {

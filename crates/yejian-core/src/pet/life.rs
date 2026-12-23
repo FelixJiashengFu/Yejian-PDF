@@ -278,13 +278,13 @@ impl Life {
     }
 }
 
-fn seed(day: &str) -> usize {
+fn seed(day: &str) -> u64 {
     // FNV-1a: the same day brings the same wishes on every device.
     day.bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
         })
-        .rotate_left(17) as usize
+        .rotate_left(17)
 }
 
 impl Pet {
@@ -394,7 +394,8 @@ impl Pet {
     }
 
     pub fn wishes(&self, day: &str) -> [Wish; 3] {
-        let n = seed(day);
+        // Reduce all 3 × 2 × 3 combinations before narrowing to wasm32's usize.
+        let n = (seed(day) % 18) as usize;
         [
             [Wish::Read(8), Wish::Read(15), Wish::Read(25)][n % 3],
             [Wish::Pat(5), Wish::Feed(2)][(n / 3) % 2],
@@ -580,6 +581,10 @@ mod tests {
     #[test]
     fn wishes_repeat_for_a_day_and_are_collected_once() {
         let mut p = fresh();
+        assert_eq!(
+            p.wishes("2026-12-23"),
+            [Wish::Read(15), Wish::Pat(5), Wish::Focus(15)]
+        );
         let mut kinds = std::collections::HashSet::new();
         for d in 1..=28 {
             let day = format!("2026-02-{d:02}");
