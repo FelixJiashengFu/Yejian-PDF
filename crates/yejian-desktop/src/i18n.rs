@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use yejian_core::{BACKGROUNDS, PAPER_INKS};
+use yejian_core::{BACKGROUNDS, ImportErrorKind, PAPER_INKS};
 
 /// Interface language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,11 +109,156 @@ pub fn one_language(message: &str) -> &str {
 
 /// Characters that no font could draw, after a book was opened.
 pub fn missing_glyphs(count: usize) -> String {
-    trf!(
-        "{} 个字没有可用的字体，页面上会留空",
-        "No font for {} characters; they are blank on the page",
-        count
-    )
+    missing_glyphs_for_lang(count, lang())
+}
+
+fn missing_glyphs_for_lang(count: usize, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!("{count} 个字没有可用的字体，页面上会留空"),
+        Lang::En => format!("No font for {count} characters; they are blank on the page"),
+    }
+}
+
+/// Localized import error message with recovery guidance for the current interface language.
+pub fn import_error(kind: ImportErrorKind) -> &'static str {
+    import_error_for_lang(kind, lang())
+}
+
+/// Localized import error message with recovery guidance for a specific interface language.
+pub fn import_error_for_lang(kind: ImportErrorKind, lang: Lang) -> &'static str {
+    match (kind, lang) {
+        (ImportErrorKind::UnsupportedFormat, Lang::Zh) => {
+            "暂不支持此文件格式，请改用 PDF、EPUB、DOCX、Markdown、HTML、图片或常见文本文件。"
+        }
+        (ImportErrorKind::UnsupportedFormat, Lang::En) => {
+            "This file format is not supported. Try a PDF, EPUB, DOCX, Markdown, HTML, image, or plain text file."
+        }
+        (ImportErrorKind::EmptyFile, Lang::Zh) => {
+            "文件内容为空，请确认文件已正确保存后再重新打开。"
+        }
+        (ImportErrorKind::EmptyFile, Lang::En) => {
+            "This file is empty. Check that it was saved with content and try again."
+        }
+        (ImportErrorKind::BinaryTextFile, Lang::Zh) => {
+            "该文本文件包含无法阅读的二进制数据，请确认文件扩展名是否正确。"
+        }
+        (ImportErrorKind::BinaryTextFile, Lang::En) => {
+            "This text file contains unreadable binary data. Check that the file extension matches its actual format."
+        }
+        (ImportErrorKind::InvalidArchive, Lang::Zh) => {
+            "压缩包已损坏或格式无效，请重新下载或重新导出该文件。"
+        }
+        (ImportErrorKind::InvalidArchive, Lang::En) => {
+            "This archive is corrupted or invalid. Re-download or re-export the file and try again."
+        }
+        (ImportErrorKind::ArchiveEntryLimit, Lang::Zh) => {
+            "压缩包内包含的文件过多，超出安全限制，请拆分后再打开。"
+        }
+        (ImportErrorKind::ArchiveEntryLimit, Lang::En) => {
+            "This archive contains too many files to open safely. Split it into smaller archives and try again."
+        }
+        (ImportErrorKind::ArchiveSizeLimit, Lang::Zh) => {
+            "压缩包解压后的体积超过 1 GB 安全限制，请压缩图片或拆分文件后再试。"
+        }
+        (ImportErrorKind::ArchiveSizeLimit, Lang::En) => {
+            "This archive exceeds the 1 GB unpacked size limit. Compress its images or split it into smaller files."
+        }
+        (ImportErrorKind::MissingArchiveStructure, Lang::Zh) => {
+            "文档内部结构不完整，请用原应用重新导出为标准 EPUB 或 DOCX 文件。"
+        }
+        (ImportErrorKind::MissingArchiveStructure, Lang::En) => {
+            "This document is missing required internal structure. Re-export it as a standard EPUB or DOCX file."
+        }
+        (ImportErrorKind::MalformedXml, Lang::Zh) => {
+            "文档内部的 XML 内容格式损坏，请使用原应用修复或重新导出后再试。"
+        }
+        (ImportErrorKind::MalformedXml, Lang::En) => {
+            "This document contains malformed XML. Repair or re-export it from the original app and try again."
+        }
+        (ImportErrorKind::EmptyBook, Lang::Zh) => {
+            "电子书中没有可阅读的章节内容，请检查原文件是否完整。"
+        }
+        (ImportErrorKind::EmptyBook, Lang::En) => {
+            "This book has no readable chapters. Check that the source file is complete."
+        }
+        (ImportErrorKind::EmptyComic, Lang::Zh) => {
+            "漫画压缩包中没有可显示的图片，请确认包内包含 PNG、JPEG 或 WebP 等图片文件。"
+        }
+        (ImportErrorKind::EmptyComic, Lang::En) => {
+            "This comic archive contains no readable images. Make sure it includes PNG, JPEG, or WebP files."
+        }
+        (ImportErrorKind::InvalidImage, Lang::Zh) => {
+            "图片数据已损坏或无法解码，请确认图片完整或转换为 PNG、JPEG 格式后重试。"
+        }
+        (ImportErrorKind::InvalidImage, Lang::En) => {
+            "This image is corrupted or cannot be decoded. Check the file or convert it to PNG or JPEG and try again."
+        }
+        (ImportErrorKind::OversizedImage, Lang::Zh) => {
+            "图片尺寸或像素数过大，超出安全限制，请缩小分辨率后再打开。"
+        }
+        (ImportErrorKind::OversizedImage, Lang::En) => {
+            "This image exceeds the maximum supported dimensions. Resize it to a smaller resolution and try again."
+        }
+        (ImportErrorKind::PdfGenerationFailed, Lang::Zh) => {
+            "排版生成可读文档时失败，请检查文件是否包含异常内容，或转换为 PDF 后打开。"
+        }
+        (ImportErrorKind::PdfGenerationFailed, Lang::En) => {
+            "Failed to lay out this file for reading. Check for unusual content or convert it to PDF first."
+        }
+    }
+}
+
+/// Web notice when browser sandboxing prevented sibling local images from loading.
+/// Used by `yejian-web`, which shares this module via `#[path]`.
+#[allow(dead_code)]
+pub fn skipped_local_images_web(count: usize) -> String {
+    skipped_local_images_web_for_lang(count, lang())
+}
+
+#[allow(dead_code)]
+pub fn skipped_local_images_web_for_lang(count: usize, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!(
+            "已跳过 {count} 张本地图片：浏览器沙箱无法读取同目录文件，请改用内嵌图片或桌面版查看。"
+        ),
+        Lang::En => {
+            if count == 1 {
+                "Skipped 1 local image: browser sandboxing blocks sibling files. Use embedded images or the desktop app to view it.".to_string()
+            } else {
+                format!(
+                    "Skipped {count} local images: browser sandboxing blocks sibling files. Use embedded images or the desktop app to view them."
+                )
+            }
+        }
+    }
+}
+
+/// Combines Web post-open warnings (`missing_glyphs` and `skipped_local_images`) cleanly.
+/// Used by `yejian-web`, which shares this module via `#[path]`.
+#[allow(dead_code)]
+pub fn open_warnings_web(missing_glyphs: usize, skipped_local_images: usize) -> Option<String> {
+    open_warnings_web_for_lang(missing_glyphs, skipped_local_images, lang())
+}
+
+#[allow(dead_code)]
+pub fn open_warnings_web_for_lang(
+    missing_glyphs: usize,
+    skipped_local_images: usize,
+    lang: Lang,
+) -> Option<String> {
+    match (missing_glyphs > 0, skipped_local_images > 0) {
+        (false, false) => None,
+        (true, false) => Some(missing_glyphs_for_lang(missing_glyphs, lang)),
+        (false, true) => Some(skipped_local_images_web_for_lang(skipped_local_images, lang)),
+        (true, true) => {
+            let skipped = skipped_local_images_web_for_lang(skipped_local_images, lang);
+            let missing = missing_glyphs_for_lang(missing_glyphs, lang);
+            Some(match lang {
+                Lang::Zh => format!("{skipped} {missing}"),
+                Lang::En => format!("{skipped} {missing}."),
+            })
+        }
+    }
 }
 
 /// Localized name of a background preset, by id.
@@ -205,5 +350,81 @@ mod tests {
             assert_eq!(shortcut("D"), "Ctrl+D");
             assert_eq!(shift_shortcut("Z"), "Ctrl+Shift+Z");
         }
+    }
+
+    #[test]
+    fn import_errors_are_distinct_and_localized_for_every_variant() {
+        use std::collections::HashSet;
+
+        let mut zh_messages = HashSet::new();
+        let mut en_messages = HashSet::new();
+
+        for kind in ImportErrorKind::ALL {
+            let zh = import_error_for_lang(kind, Lang::Zh);
+            let en = import_error_for_lang(kind, Lang::En);
+
+            assert!(!zh.trim().is_empty(), "empty Zh copy for {kind:?}");
+            assert!(!en.trim().is_empty(), "empty En copy for {kind:?}");
+            assert_ne!(zh, en, "Zh and En copy must differ for {kind:?}");
+            assert!(
+                zh.chars().any(|c| c >= '\u{4e00}'),
+                "Zh copy should contain CJK characters for {kind:?}: {zh}"
+            );
+            assert!(
+                !zh.contains(" / ") && !en.contains(" / "),
+                "localized copy should not use bilingual slash format: {zh} | {en}"
+            );
+            for forbidden in [
+                "META-INF",
+                "word/document.xml",
+                "ZipError",
+                "roxmltree",
+                "krilla",
+            ] {
+                assert!(
+                    !zh.contains(forbidden) && !en.contains(forbidden),
+                    "internal diagnostic token {forbidden:?} leaked into user copy for {kind:?}"
+                );
+            }
+
+            assert!(
+                zh_messages.insert(zh),
+                "duplicate Zh import error message for {kind:?}: {zh}"
+            );
+            assert!(
+                en_messages.insert(en),
+                "duplicate En import error message for {kind:?}: {en}"
+            );
+        }
+
+        assert_eq!(zh_messages.len(), ImportErrorKind::ALL.len());
+        assert_eq!(en_messages.len(), ImportErrorKind::ALL.len());
+    }
+
+    #[test]
+    fn web_open_warnings_handle_skipped_images_and_missing_glyphs() {
+        assert_eq!(open_warnings_web_for_lang(0, 0, Lang::Zh), None);
+        assert_eq!(open_warnings_web_for_lang(0, 0, Lang::En), None);
+
+        let zh_skipped = open_warnings_web_for_lang(0, 2, Lang::Zh).unwrap();
+        assert!(zh_skipped.contains("2"));
+        assert!(zh_skipped.contains("本地图片"));
+        assert!(zh_skipped.contains("桌面版"));
+
+        let en_single = open_warnings_web_for_lang(0, 1, Lang::En).unwrap();
+        assert!(en_single.contains("1 local image"));
+        assert!(en_single.contains("desktop app"));
+
+        let en_plural = open_warnings_web_for_lang(0, 2, Lang::En).unwrap();
+        assert!(en_plural.contains("2 local images"));
+        assert!(en_plural.contains("browser sandboxing"));
+
+        let combined_en = open_warnings_web_for_lang(5, 2, Lang::En).unwrap();
+        assert!(combined_en.contains("2 local images"));
+        assert!(combined_en.contains("5 characters"));
+
+        let combined_zh = open_warnings_web_for_lang(5, 2, Lang::Zh).unwrap();
+        assert!(combined_zh.contains("2 张本地图片"));
+        assert!(combined_zh.contains("5 个字"));
     }
 }

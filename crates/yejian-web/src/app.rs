@@ -852,14 +852,17 @@ impl WebReaderApp {
                 self.page_jump_buf.clear();
                 self.page_jump_focus_requested = false;
                 let missing = doc.missing_glyphs();
+                let skipped_images = doc.skipped_local_images();
                 self.doc = Some(OpenDoc {
                     doc,
                     sizes,
                     outline,
                 });
                 self.invalidate_ink_index();
-                if missing > 0 {
-                    self.toast(ctx, crate::i18n::missing_glyphs(missing));
+                if let Some(warning) =
+                    crate::i18n::open_warnings_web_for_lang(missing, skipped_images, self.lang())
+                {
+                    self.toast(ctx, warning);
                 } else if start > 1 && self.dev.page.is_none() {
                     let msg = crate::trf!("从第 {} 页继续阅读", "Resuming at page {}", start);
                     self.toast(ctx, msg);
@@ -892,6 +895,16 @@ impl WebReaderApp {
                     error_message: Some(err_msg),
                     focus_requested: true,
                 });
+            }
+            Err(YejianError::Import { kind, .. }) => {
+                self.password_modal = None;
+                let lang = self.lang();
+                let detail = crate::i18n::import_error_for_lang(kind, lang);
+                let msg = match lang {
+                    Lang::Zh => format!("无法打开：{detail}"),
+                    Lang::En => format!("Could not open: {detail}"),
+                };
+                self.toast_error(ctx, msg);
             }
             Err(e) => {
                 self.password_modal = None;
@@ -5684,6 +5697,77 @@ mod tests {
             assert_eq!(app.status_announcement.seq, 1);
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
+        }
+    }
+
+    #[test]
+    fn web_open_bytes_shows_localized_skipped_image_toast_and_skips_data_uris() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+
+        // Markdown with 2 local images in English -> localized skipped-image toast.
+        app.settings.lang = "en".into();
+        let md_local = "# Notes\n\n![first](img/a.png)\n\n![second](./b.jpg)\n\n![remote](https://example.com/c.png)\n";
+        app.open_bytes(&ctx, "notes.md".into(), md_local.as_bytes().to_vec(), None);
+        assert_eq!(app.doc.as_ref().unwrap().doc.skipped_local_images(), 2);
+        let (toast_msg, _, is_err) = app.toast.as_ref().expect("expected skipped-image toast");
+        assert!(!is_err);
+        assert!(toast_msg.contains("2 local images"), "{toast_msg}");
+        assert!(toast_msg.contains("browser sandboxing"), "{toast_msg}");
+
+        // HTML with 2 local images in Chinese -> localized skipped-image toast.
+        app.settings.lang = "zh".into();
+        app.toast = None;
+        let html_local = "<html><body><p>你好</p><img src=\"a.png\"><img src=\"sub/b.jpg\"></body></html>";
+        app.open_bytes(
+            &ctx,
+            "page.html".into(),
+            html_local.as_bytes().to_vec(),
+            None,
+        );
+        assert_eq!(app.doc.as_ref().unwrap().doc.skipped_local_images(), 2);
+        let (toast_msg, _, is_err) = app.toast.as_ref().expect("expected Zh skipped-image toast");
+        assert!(!is_err);
+        assert!(toast_msg.contains("2 张本地图片"), "{toast_msg}");
+        assert!(toast_msg.contains("浏览器沙箱"), "{toast_msg}");
+
+        // Markdown with only a valid data: URI image -> 0 skipped and no toast.
+        app.toast = None;
+        let svg_data = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2210%22%20height%3D%2210%22%3E%3Crect%20width%3D%2210%22%20height%3D%2210%22%2F%3E%3C%2Fsvg%3E";
+        let md_embedded = format!("# Embedded\n\n![ok]({svg_data})\n");
+        app.open_bytes(&ctx, "embedded.md".into(), md_embedded.into_bytes(), None);
+        assert_eq!(app.doc.as_ref().unwrap().doc.skipped_local_images(), 0);
+        assert!(app.toast.is_none(), "unexpected toast: {:?}", app.toast);
+    }
+
+    #[test]
+    fn web_open_bytes_shows_specific_localized_import_error_toasts() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+
+        let cases: [(&str, Vec<u8>, yejian_core::ImportErrorKind); 4] = [
+            ("empty.txt", b"   \n".to_vec(), yejian_core::ImportErrorKind::EmptyFile),
+            ("bin.txt", vec![0; 32], yejian_core::ImportErrorKind::BinaryTextFile),
+            ("unknown.xyz", b"hello".to_vec(), yejian_core::ImportErrorKind::UnsupportedFormat),
+            ("broken.svg", b"<svg".to_vec(), yejian_core::ImportErrorKind::InvalidImage),
+        ];
+
+        for (name, bytes, kind) in cases {
+            for (lang_id, lang) in [("zh", Lang::Zh), ("en", Lang::En)] {
+                app.settings.lang = lang_id.into();
+                app.toast = None;
+                app.open_bytes(&ctx, name.into(), bytes.clone(), None);
+                let (msg, _, is_err) = app
+                    .toast
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("expected error toast for {name} ({lang_id})"));
+                assert!(is_err);
+                let expected = crate::i18n::import_error_for_lang(kind, lang);
+                assert!(
+                    msg.contains(expected),
+                    "toast for {name} ({lang_id}) was {msg:?}, expected {expected:?}"
+                );
+            }
         }
     }
 }

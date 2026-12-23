@@ -20,7 +20,7 @@ use krilla::text::{GlyphId, KrillaGlyph};
 
 use super::fonts::{FontBook, KAI_FACE, MONO_FACE, is_cjk, is_shared};
 use super::picture::Picture;
-use crate::error::{Result, YejianError};
+use crate::error::{ImportErrorKind, Result, YejianError};
 
 /// Largest side a PDF page may have in user units.
 pub(super) const MAX_PAGE_PT: f32 = 14_400.0;
@@ -136,6 +136,8 @@ pub(super) struct Book {
     pub wide_table: bool,
     /// Author's table of contents: level, title, anchor. Headings are used without one.
     pub toc: Vec<(u8, String, Arc<str>)>,
+    /// Unresolved local image references skipped during Markdown or HTML import.
+    pub skipped_local_images: usize,
 }
 
 enum Draw {
@@ -1266,7 +1268,7 @@ fn metadata(title: Option<&str>, author: Option<&str>) -> Metadata {
 }
 
 fn failed(e: impl std::fmt::Debug) -> YejianError {
-    YejianError::Import(format!("{e:?}"))
+    YejianError::import_with_detail(ImportErrorKind::PdfGenerationFailed, format!("{e:?}"))
 }
 
 pub(super) fn book_to_pdf(book: &Book, fonts: &mut FontBook) -> Result<Vec<u8>> {

@@ -17,7 +17,7 @@ use yejian_core::{
     DocumentMemory, DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, OutlineNode,
     PageLink, PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore, RenderPageRequest,
     RenderTileRequest, SearchOptions, SearchPdfResult, SplitMode, ThemeRenderOptions,
-    ToolkitOutputSummary, YejianDocument, YejianError, compose_page_on_scene, encode_image,
+    ToolkitOutputSummary, YejianDocument, YejianError, ImportErrorKind, compose_page_on_scene, encode_image,
     extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges, render_background,
     render_custom_background, rotate_pages_and_save, search_document, split_pdf,
 };
@@ -55,6 +55,7 @@ pub fn normalize_document_path(path: &Path) -> PathBuf {
 pub enum OpenDocumentError {
     PasswordRequired,
     InvalidPassword,
+    Import(ImportErrorKind),
     Other(String),
 }
 
@@ -1419,6 +1420,11 @@ fn worker_loop(
                     normalized_path,
                     path,
                     error: OpenDocumentError::InvalidPassword,
+                }),
+                Err(YejianError::Import { kind, .. }) => Some(WorkerEvent::DocumentOpenFailed {
+                    normalized_path,
+                    path,
+                    error: OpenDocumentError::Import(kind),
                 }),
                 Err(e) => Some(WorkerEvent::DocumentOpenFailed {
                     normalized_path,

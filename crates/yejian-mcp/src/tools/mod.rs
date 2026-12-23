@@ -126,7 +126,7 @@ pub fn yejian_error_to_code_and_params(err: &YejianError) -> (&'static str, Valu
             )
         }
         YejianError::InvalidPdf(_) => ("INVALID_PDF", json!({})),
-        YejianError::Import(_) => ("IMPORT_FAILED", json!({})),
+        YejianError::Import { kind, .. } => ("IMPORT_FAILED", json!({ "reason": kind.code() })),
         YejianError::ProtectedBook => ("PROTECTED_BOOK", json!({})),
         YejianError::PageOutOfRange { page, total_pages } => (
             "PAGE_OUT_OF_RANGE",
@@ -584,5 +584,19 @@ mod tests {
         assert!(was_clipped_trim);
         assert_eq!(clipped_trim.len(), 1);
         assert_eq!(clipped_trim[0], (1, "Hel".to_string()));
+    }
+
+    #[test]
+    fn import_errors_map_to_import_failed_with_structured_reason() {
+        for kind in yejian_core::ImportErrorKind::ALL {
+            let err = YejianError::import_with_detail(kind, "internal/path/secret.xml");
+            let (code, params) = yejian_error_to_code_and_params(&err);
+            assert_eq!(code, "IMPORT_FAILED");
+            assert_eq!(params["reason"], json!(kind.code()));
+            assert!(
+                !params.to_string().contains("secret.xml"),
+                "safeParams must not leak internal detail: {params}"
+            );
+        }
     }
 }
