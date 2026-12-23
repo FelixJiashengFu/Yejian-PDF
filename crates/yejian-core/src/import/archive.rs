@@ -10,7 +10,7 @@ use zip::ZipArchive;
 use super::markup::{Reader, Sheet, percent_decode, web_link};
 use super::picture::Picture;
 use super::typeset::{Align, Block, Book, Para, Piece, Row, Style};
-use crate::error::{Result, YejianError};
+use crate::error::{ImportErrorKind, Result, YejianError};
 
 const MAX_PART: u64 = 160 << 20;
 const MAX_TOTAL: u64 = 1 << 30;
@@ -24,15 +24,19 @@ pub(super) struct Parts<'a> {
     left: u64,
 }
 
-fn bad(reason: impl std::fmt::Display) -> YejianError {
-    YejianError::Import(reason.to_string())
+fn bad(kind: ImportErrorKind, detail: impl std::fmt::Display) -> YejianError {
+    YejianError::import_with_detail(kind, detail.to_string())
 }
 
 impl<'a> Parts<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
-        let zip = ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
+        let zip = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| bad(ImportErrorKind::InvalidArchive, e))?;
         if zip.len() > MAX_PARTS {
-            return Err(bad("too many files in the archive"));
+            return Err(bad(
+                ImportErrorKind::ArchiveEntryLimit,
+                format!("{} entries (max {MAX_PARTS})", zip.len()),
+            ));
         }
         let names = zip
             .file_names()
@@ -78,7 +82,7 @@ fn xml(text: &str) -> Result<Xml<'_>> {
         allow_dtd: true,
         ..ParsingOptions::default()
     };
-    Xml::parse_with_options(text, options).map_err(bad)
+    Xml::parse_with_options(text, options).map_err(|e| bad(ImportErrorKind::MalformedXml, e))
 }
 
 /// Resolve `href` against the folder of `from`, inside the archive.
@@ -129,14 +133,16 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
     }
     let container = parts
         .text("META-INF/container.xml")
-        .ok_or_else(|| bad("META-INF/container.xml"))?;
+        .ok_or_else(|| bad(ImportErrorKind::MissingArchiveStructure, "META-INF/container.xml"))?;
     let root = xml(&container)?
         .descendants()
         .find(|n| n.tag_name().name() == "rootfile")
         .and_then(|n| attr(n, "full-path"))
         .map(percent_decode)
-        .ok_or_else(|| bad("rootfile"))?;
-    let opf = parts.text(&root).ok_or_else(|| bad(&root))?;
+        .ok_or_else(|| bad(ImportErrorKind::MissingArchiveStructure, "rootfile"))?;
+    let opf = parts
+        .text(&root)
+        .ok_or_else(|| bad(ImportErrorKind::MissingArchiveStructure, &root))?;
     let opf = xml(&opf)?;
     let meta = |name: &str| {
         opf.descendants()
@@ -244,7 +250,7 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
     }
     let text = |b: &Block| !matches!(b, Block::PageBreak | Block::Anchor(_));
     if !book.blocks.iter().any(text) {
-        return Err(bad("the book has no readable chapters"));
+        return Err(YejianError::import(ImportErrorKind::EmptyBook));
     }
     Ok(book)
 }
@@ -344,7 +350,7 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
     let mut parts = Parts::open(bytes)?;
     let source = parts
         .text("word/document.xml")
-        .ok_or_else(|| bad("word/document.xml"))?;
+        .ok_or_else(|| bad(ImportErrorKind::MissingArchiveStructure, "word/document.xml"))?;
     let mut word = Word {
         targets: HashMap::new(),
         levels: HashMap::new(),
@@ -441,7 +447,7 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
     let body = doc
         .descendants()
         .find(|n| n.has_tag_name_local("body"))
-        .ok_or_else(|| bad("body"))?;
+        .ok_or_else(|| bad(ImportErrorKind::MissingArchiveStructure, "word/document.xml: body"))?;
     word.body(body, &mut book.blocks, 0);
     if !word.notes.is_empty()
         && let Some(notes) = word.parts.text("word/footnotes.xml")
@@ -888,7 +894,10 @@ pub(super) fn comic(bytes: &[u8]) -> Result<Vec<(Option<String>, Picture)>> {
     let mut folder = String::new();
     for name in names {
         let Some(bytes) = parts.read(&name) else {
-            return Err(bad("the comic unpacks to more than 1 GB"));
+            return Err(bad(
+                ImportErrorKind::ArchiveSizeLimit,
+                "unpacked archive exceeds 1 GB limit",
+            ));
         };
         // One damaged page should not close the whole comic.
         let Ok(picture) = Picture::load(&bytes) else {
@@ -901,7 +910,7 @@ pub(super) fn comic(bytes: &[u8]) -> Result<Vec<(Option<String>, Picture)>> {
         out.push((new.then_some(label), picture));
     }
     if out.is_empty() {
-        return Err(bad("no pictures in the archive"));
+        return Err(YejianError::import(ImportErrorKind::EmptyComic));
     }
     Ok(out)
 }

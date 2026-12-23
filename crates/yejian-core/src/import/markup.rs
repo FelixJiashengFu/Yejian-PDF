@@ -125,6 +125,7 @@ struct Table {
 pub(super) struct Reader<'a> {
     pub blocks: Vec<Block>,
     pub title: String,
+    pub skipped_local_images: usize,
     find: Finder<'a>,
     sheet: &'a Sheet,
     /// Makes link targets unique across the files of a book.
@@ -168,6 +169,7 @@ impl<'a> Reader<'a> {
         Self {
             blocks: Vec::new(),
             title: String::new(),
+            skipped_local_images: 0,
             find,
             sheet,
             link,
@@ -523,15 +525,19 @@ impl<'a> Reader<'a> {
                     self.push(Block::Picture(p));
                 }
             }
-            None if !alt.trim().is_empty() => {
-                let style = Style {
-                    italic: true,
-                    ..self.style()
-                };
-                self.pieces
-                    .push(Piece::Text(format!("[{}]", alt.trim()), style));
+            None => {
+                if is_local_image_ref(src) {
+                    self.skipped_local_images += 1;
+                }
+                if !alt.trim().is_empty() {
+                    let style = Style {
+                        italic: true,
+                        ..self.style()
+                    };
+                    self.pieces
+                        .push(Piece::Text(format!("[{}]", alt.trim()), style));
+                }
             }
-            None => {}
         }
     }
 
@@ -637,6 +643,25 @@ fn collapse(raw: &str, mut blank: bool) -> String {
     out
 }
 
+fn is_local_image_ref(src: &str) -> bool {
+    let trimmed = src.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return false;
+    }
+    if let Some((scheme, rest)) = trimmed.split_once(':') {
+        if scheme.eq_ignore_ascii_case("file") {
+            return true;
+        }
+        let is_windows_drive = scheme.len() == 1
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && (rest.starts_with('/') || rest.starts_with('\\'));
+        if !is_windows_drive {
+            return false;
+        }
+    }
+    true
+}
+
 fn data_uri(src: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
     let (head, body) = src.strip_prefix("data:")?.split_once(',')?;
@@ -708,6 +733,7 @@ pub(super) fn html(source: &str, find: Finder<'_>) -> Book {
                 .join(" "),
         ),
         blocks: reader.blocks,
+        skipped_local_images: reader.skipped_local_images,
         ..Book::default()
     }
 }
@@ -915,6 +941,7 @@ pub(super) fn markdown(source: &str, find: Finder<'_>) -> Book {
     Book {
         title,
         blocks: r.blocks,
+        skipped_local_images: r.skipped_local_images,
         ..Book::default()
     }
 }

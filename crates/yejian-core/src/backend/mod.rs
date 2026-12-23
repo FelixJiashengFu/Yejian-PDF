@@ -557,17 +557,28 @@ impl PdfEngine {
         let format = match SourceFormat::detect(&file_name, &bytes) {
             Some(format) => format,
             None if Path::new(&file_name).extension().is_some() => {
-                return Err(YejianError::Import("this format is not supported".into()));
+                let ext = Path::new(&file_name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| format!(".{e}"));
+                return Err(match ext {
+                    Some(ext) => {
+                        YejianError::import_with_detail(crate::ImportErrorKind::UnsupportedFormat, ext)
+                    }
+                    None => YejianError::import(crate::ImportErrorKind::UnsupportedFormat),
+                });
             }
             None => SourceFormat::Pdf,
         };
         let mut missing_glyphs = 0;
+        let mut skipped_local_images = 0;
         let bytes = if format == SourceFormat::Pdf {
             validate_pdf_magic_header(&bytes)?;
             bytes
         } else {
             let made = crate::import::to_pdf(&bytes, &file_name, format, folder)?;
             missing_glyphs = made.missing_glyphs;
+            skipped_local_images = made.skipped_local_images;
             made.pdf
         };
         let doc_key = make_doc_key(&file_name, file_size_bytes);
@@ -583,6 +594,7 @@ impl PdfEngine {
             doc_key,
             format,
             missing_glyphs,
+            skipped_local_images,
             instance: next_instance(),
             inner,
         })
@@ -598,6 +610,7 @@ pub struct YejianDocument {
     doc_key: String,
     format: SourceFormat,
     missing_glyphs: usize,
+    skipped_local_images: usize,
     /// Tells apart two opens in this process, even when name and size are equal.
     instance: u64,
     inner: Arc<dyn PdfBackendImpl>,
@@ -662,6 +675,11 @@ impl YejianDocument {
     /// Distinct characters that no available font could draw while importing.
     pub fn missing_glyphs(&self) -> usize {
         self.missing_glyphs
+    }
+
+    /// Local image references that could not be resolved while importing Markdown or HTML.
+    pub fn skipped_local_images(&self) -> usize {
+        self.skipped_local_images
     }
 
     pub fn page_count(&self) -> u32 {
@@ -765,6 +783,7 @@ impl YejianDocument {
             doc_key,
             format: SourceFormat::Pdf,
             missing_glyphs: 0,
+            skipped_local_images: 0,
             instance: next_instance(),
             inner,
         }
