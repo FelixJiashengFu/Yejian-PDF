@@ -528,7 +528,49 @@ fn show_interface_tab(
 
     ui.add_space(10.0);
 
-    // 3. Script subtitle in brand
+    // 3. Interface scale (100% / 125% / 150% / 200%)
+    crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
+        ui.label(
+            RichText::new(crate::i18n::tr("界面缩放", "Interface scale"))
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.add_space(6.0);
+        let scale_cur = crate::state::UI_SCALE_OPTIONS
+            .iter()
+            .enumerate()
+            .min_by(|(_, (a, _)), (_, (b, _))| {
+                (interface.ui_scale - a)
+                    .abs()
+                    .total_cmp(&(interface.ui_scale - b).abs())
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let scale_segs: Vec<Seg<'_>> = crate::state::UI_SCALE_OPTIONS
+            .iter()
+            .map(|(_, l)| Seg::text(l))
+            .collect();
+        if let Some(i) = glass_ui::segmented(
+            ui,
+            "yejian_ui_scale",
+            &scale_segs,
+            scale_cur,
+            palette,
+            30.0,
+            true,
+        ) {
+            let next = crate::state::clamp_ui_scale(crate::state::UI_SCALE_OPTIONS[i].0);
+            if (next - interface.ui_scale).abs() > f32::EPSILON {
+                interface.ui_scale = next;
+                actions.push(AppearanceAction::InterfaceChanged);
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+
+    // 4. Script subtitle in brand
     crate::glass_ui::section(ui, palette, Margin::same(12), |ui| {
         if glass_ui::switch_row(
             ui,
