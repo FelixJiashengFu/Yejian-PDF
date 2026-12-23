@@ -420,6 +420,12 @@ fn render_continuous_layout(
     scroll = apply_zoom_anchor(scroll, tab);
 
     let scroll_out = scroll.show_viewport(ui, |ui, visible_local| {
+        if ui.is_enabled() {
+            let passthrough = crate::pet::buddy_scroll_passthrough(ui.ctx(), viewport_rect);
+            if passthrough != Vec2::ZERO {
+                ui.scroll_with_delta(passthrough);
+            }
+        }
         let (resp, painter) =
             ui.allocate_painter(vec2(max_w, total_content_h), Sense::click_and_drag());
         let canvas_origin = resp.rect.min;
@@ -524,6 +530,12 @@ fn render_single_page_layout(
     scroll = apply_zoom_anchor(scroll, tab);
 
     let scroll_out = scroll.show(ui, |ui| {
+        if ui.is_enabled() {
+            let passthrough = crate::pet::buddy_scroll_passthrough(ui.ctx(), viewport_rect);
+            if passthrough != Vec2::ZERO {
+                ui.scroll_with_delta(passthrough);
+            }
+        }
         let (resp, painter) =
             ui.allocate_painter(vec2(content_w, content_h), Sense::click_and_drag());
         let left = resp.rect.left() + ((content_w - exact_w) * 0.5).max(24.0);
@@ -621,6 +633,12 @@ fn render_dual_spread_layout(
     scroll = apply_zoom_anchor(scroll, tab);
 
     let scroll_out = scroll.show(ui, |ui| {
+        if ui.is_enabled() {
+            let passthrough = crate::pet::buddy_scroll_passthrough(ui.ctx(), viewport_rect);
+            if passthrough != Vec2::ZERO {
+                ui.scroll_with_delta(passthrough);
+            }
+        }
         let (resp, painter) =
             ui.allocate_painter(vec2(content_w, content_h), Sense::click_and_drag());
         let start_x = resp.rect.left() + ((content_w - spread_w) * 0.5).max(24.0);

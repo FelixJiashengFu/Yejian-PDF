@@ -9,12 +9,20 @@ const ICON: &str = "yejian-buddy";
 const BUBBLE: &str = "yejian-pet-bubble";
 const SIDE: f32 = 60.;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BubbleSide {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
 #[derive(Default)]
 pub(super) struct MotionState {
     grab: Option<Vec2>,
     pinch: bool,
     save_at: Option<f64>,
-    bubble_anchor: Option<Rect>,
+    bubble_side: Option<BubbleSide>,
     /// When the reader last did anything. The companion dozes off after a while.
     awake: f64,
 }
@@ -44,6 +52,22 @@ pub(crate) fn owns_zoom(ctx: &Context) -> bool {
     pointer.is_some_and(|pos| hit(ctx, pos, ICON) || hit(ctx, pos, BUBBLE))
 }
 
+/// Forward unmodified wheel scroll over the foreground buddy icon to the
+/// underlying PDF viewport `ScrollArea`, which otherwise ignores wheel events
+/// when the pointer is over a foreground `Area`.
+pub(crate) fn scroll_passthrough(ctx: &Context, viewport: Rect) -> Vec2 {
+    let pos = ctx.input(|i| {
+        if i.multi_touch().is_some() || i.zoom_delta() != 1. {
+            return None;
+        }
+        i.pointer.hover_pos()
+    });
+    if !pos.is_some_and(|p| viewport.contains(p) && hit(ctx, p, ICON)) {
+        return Vec2::ZERO;
+    }
+    ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta))
+}
+
 fn icon_rect(bounds: Rect, layout: BuddyLayout) -> Rect {
     let size = Vec2::splat((SIDE * layout.scale).min(bounds.width().min(bounds.height())));
     Rect::from_min_size(
@@ -61,6 +85,79 @@ fn move_to(bounds: Rect, layout: &mut BuddyLayout, min: Pos2) {
     if travel.y > 0. {
         layout.y = relative.y.clamp(0., 1.);
     }
+}
+
+const BUBBLE_GAP: f32 = 6.;
+
+fn place_bubble(
+    icon: Rect,
+    screen: Rect,
+    bubble_size: Vec2,
+    current: Option<BubbleSide>,
+) -> (BubbleSide, Align2, Pos2) {
+    let space_above = icon.top() - screen.top() - BUBBLE_GAP;
+    let space_below = screen.bottom() - icon.bottom() - BUBBLE_GAP;
+    let space_left = icon.left() - screen.left() - BUBBLE_GAP;
+    let space_right = screen.right() - icon.right() - BUBBLE_GAP;
+
+    let fits = |side: BubbleSide| match side {
+        BubbleSide::Above => space_above >= bubble_size.y,
+        BubbleSide::Below => space_below >= bubble_size.y,
+        BubbleSide::Left => space_left >= bubble_size.x,
+        BubbleSide::Right => space_right >= bubble_size.x,
+    };
+
+    let side = if let Some(side) = current
+        && fits(side)
+    {
+        side
+    } else {
+        let vertical = if icon.center().y > screen.center().y {
+            [BubbleSide::Above, BubbleSide::Below]
+        } else {
+            [BubbleSide::Below, BubbleSide::Above]
+        };
+        let horizontal = if icon.center().x > screen.center().x {
+            [BubbleSide::Left, BubbleSide::Right]
+        } else {
+            [BubbleSide::Right, BubbleSide::Left]
+        };
+        vertical
+            .into_iter()
+            .chain(horizontal)
+            .find(|&s| fits(s))
+            .unwrap_or_else(|| {
+                [
+                    (BubbleSide::Above, space_above - bubble_size.y),
+                    (BubbleSide::Below, space_below - bubble_size.y),
+                    (BubbleSide::Left, space_left - bubble_size.x),
+                    (BubbleSide::Right, space_right - bubble_size.x),
+                ]
+                .into_iter()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(vertical[0], |(s, _)| s)
+            })
+    };
+
+    let (pivot, at) = match side {
+        BubbleSide::Above => (
+            Align2::CENTER_BOTTOM,
+            pos2(icon.center().x, icon.top() - BUBBLE_GAP),
+        ),
+        BubbleSide::Below => (
+            Align2::CENTER_TOP,
+            pos2(icon.center().x, icon.bottom() + BUBBLE_GAP),
+        ),
+        BubbleSide::Left => (
+            Align2::RIGHT_CENTER,
+            pos2(icon.left() - BUBBLE_GAP, icon.center().y),
+        ),
+        BubbleSide::Right => (
+            Align2::LEFT_CENTER,
+            pos2(icon.right() + BUBBLE_GAP, icon.center().y),
+        ),
+    };
+    (side, pivot, at)
 }
 
 fn scale_at(bounds: Rect, layout: &mut BuddyLayout, factor: f32, anchor: Pos2) {
@@ -137,15 +234,7 @@ impl Garden {
         let suppress = self.motion.pinch || pinching;
         self.motion.pinch = suppress && down;
         if pinching || anchor.is_some_and(|pos| hit(ctx, pos, ICON)) && multi.is_none() {
-            let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
-            let factor = ctx.input_mut(|i| {
-                let wheel = std::mem::take(&mut i.smooth_scroll_delta);
-                if !pinching && i.zoom_delta() == 1. {
-                    (speed * wheel.y).exp()
-                } else {
-                    i.zoom_delta()
-                }
-            });
+            let factor = ctx.input(|i| i.zoom_delta());
             if let Some(at) = multi.map(|t| t.center_pos).or(anchor) {
                 scale_at(bounds, &mut self.home.buddy, factor, at);
             }
@@ -235,8 +324,8 @@ impl Garden {
                 r.on_hover_cursor(cursor).on_hover_text(format!(
                     "{label}\n{}",
                     tr(
-                        "拖动移动 · 滚轮或双指缩放 · 点击设置",
-                        "Drag to move · Scroll or pinch to resize · Click for options"
+                        "拖动移动 · Ctrl/Cmd+滚轮或双指缩放 · 点击设置",
+                        "Drag to move · Ctrl/Cmd+scroll or pinch to resize · Click for options"
                     )
                 ))
             })
@@ -254,30 +343,24 @@ impl Garden {
             }
         } else if response.clicked() {
             self.bubble = !self.bubble;
-            self.motion.bubble_anchor = Some(icon);
+            self.motion.bubble_side = None;
             self.seed = now as usize;
         }
         if !down {
             self.motion.grab = None;
         }
         if !self.bubble {
+            self.motion.bubble_side = None;
             self.speak(ctx, p, icon, time);
             return;
         }
-        // Keep controls stationary while their slider changes the portrait.
-        let anchor = self.motion.bubble_anchor.unwrap_or(icon);
         let screen = ctx.content_rect().shrink(8.);
-        let above = anchor.center().y > screen.center().y;
-        let pivot = if above {
-            Align2::CENTER_BOTTOM
-        } else {
-            Align2::CENTER_TOP
-        };
-        let at = if above {
-            anchor.center_top() - vec2(0., 6.)
-        } else {
-            anchor.center_bottom() + vec2(0., 6.)
-        };
+        let bubble_size = ctx
+            .memory(|m| m.area_rect(Id::unique(BUBBLE)))
+            .map(|r| r.size())
+            .unwrap_or_else(|| vec2(270_f32.min(screen.width()), 180.));
+        let (side, pivot, at) = place_bubble(icon, screen, bubble_size, self.motion.bubble_side);
+        self.motion.bubble_side = Some(side);
         let bubble = egui::Area::new(Id::unique(BUBBLE))
             .order(Order::Foreground)
             .pivot(pivot)
