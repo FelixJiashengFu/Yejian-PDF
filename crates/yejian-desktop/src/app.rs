@@ -53,7 +53,7 @@ use crate::state::{
     DeletedAnnotation, DocumentTab, FocusModeChoice, FocusTimerState, InterfacePreferences,
     OutlineExpandedSet, PasswordModalState, PendingAnnotationOp, PendingAnnotationUndo,
     PersistenceDebouncer, PointerTool, SidebarTab, StorageErrorNotice, SwatchTextureMap,
-    ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
+    ToastKind, ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -142,6 +142,7 @@ pub struct YejianDesktopApp {
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
     toast: Option<ToastNotice>,
+    opening_started_at: Option<Instant>,
     pending_annotation_undos: Vec<PendingAnnotationUndo>,
     storage_error: Option<StorageErrorNotice>,
 
@@ -398,6 +399,7 @@ impl YejianDesktopApp {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            opening_started_at: None,
             pending_annotation_undos: Vec::new(),
             storage_error: None,
             recent_books,
@@ -607,9 +609,27 @@ impl YejianDesktopApp {
     fn push_toast(&mut self, msg: impl Into<String>, is_error: bool) {
         self.toast = Some(ToastNotice {
             message: msg.into(),
-            is_error,
+            kind: if is_error {
+                ToastKind::Error
+            } else {
+                ToastKind::Info
+            },
             created_at: Instant::now(),
         });
+    }
+
+    fn active_toast_notice(&mut self) -> Option<ToastNotice> {
+        if self.worker.has_pending_opens() {
+            let started_at = *self.opening_started_at.get_or_insert_with(Instant::now);
+            Some(ToastNotice {
+                message: crate::i18n::tr("正在打开…", "Opening…").to_string(),
+                kind: ToastKind::Loading,
+                created_at: started_at,
+            })
+        } else {
+            self.opening_started_at = None;
+            self.toast.clone()
+        }
     }
 
     fn refresh_welcome_shelf(&mut self) {
@@ -2830,6 +2850,7 @@ impl eframe::App for YejianDesktopApp {
         self.drain_worker_events(&ctx);
 
         if let Some(t) = &self.toast
+            && t.kind != ToastKind::Loading
             && t.created_at.elapsed() >= Duration::from_secs(4)
         {
             self.toast = None;
@@ -3337,15 +3358,8 @@ impl eframe::App for YejianDesktopApp {
             }
         }
 
-        if self.worker.has_pending_opens() {
-            let notice = ToastNotice {
-                message: crate::i18n::tr("正在打开…", "Opening…").to_string(),
-                is_error: false,
-                created_at: Instant::now(),
-            };
+        if let Some(notice) = self.active_toast_notice() {
             show_toast_overlay(&ctx, &notice, right_panel_width, &palette);
-        } else if let Some(toast) = &self.toast {
-            show_toast_overlay(&ctx, toast, right_panel_width, &palette);
         }
 
         self.flush_due_persistence(&ctx);
@@ -3667,6 +3681,7 @@ mod tests {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            opening_started_at: None,
             storage_error: None,
             pending_annotation_undos: Vec::new(),
             recent_books: Vec::new(),
@@ -4725,6 +4740,83 @@ mod tests {
         );
 
         assert!(ui_total < Duration::from_millis(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_toast_persists_timestamp_stays_visible_past_4s_and_clears_after_finish() {
+        use crate::panels::modals::toast_opacity;
+
+        // Loading toast fades in over 0.14s and stays at full opacity past 4 seconds.
+        assert!((toast_opacity(ToastKind::Loading, 0.0) - 0.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Loading, 0.07) - 0.5).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Loading, 0.14) - 1.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Loading, 5.0) - 1.0).abs() < 1e-4);
+
+        // Info and Error toasts still fade out at 4 seconds.
+        assert!((toast_opacity(ToastKind::Info, 0.14) - 1.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Info, 4.0) - 0.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Error, 4.0) - 0.0).abs() < 1e-4);
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-opening-toast-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+
+        let missing_path = dir.join("does-not-exist.pdf");
+        app.open_pdf_path(&missing_path, None, false);
+        assert!(app.worker.has_pending_opens());
+
+        let first = app
+            .active_toast_notice()
+            .expect("loading toast must be active while open is pending");
+        assert_eq!(first.kind, ToastKind::Loading);
+        assert_eq!(app.opening_started_at, Some(first.created_at));
+
+        std::thread::sleep(Duration::from_millis(15));
+        let second = app
+            .active_toast_notice()
+            .expect("loading toast must stay active on subsequent frames");
+        assert_eq!(second.kind, ToastKind::Loading);
+        assert_eq!(
+            second.created_at, first.created_at,
+            "opening_started_at must persist across frames"
+        );
+
+        // Simulate an open lasting more than 4 seconds and verify opacity remains 1.0.
+        app.opening_started_at = Some(Instant::now() - Duration::from_secs(5));
+        let past_4s = app.active_toast_notice().unwrap();
+        assert_eq!(past_4s.kind, ToastKind::Loading);
+        assert_eq!(
+            toast_opacity(past_4s.kind, past_4s.created_at.elapsed().as_secs_f32()),
+            1.0
+        );
+
+        let wait_start = Instant::now();
+        while app.worker.has_pending_opens() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for pending open to finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let after_finish = app
+            .active_toast_notice()
+            .expect("failed open must surface its error toast immediately after pending opens finish");
+        assert!(
+            app.opening_started_at.is_none(),
+            "opening_started_at must clear when pending opens finish"
+        );
+        assert_eq!(after_finish.kind, ToastKind::Error);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
