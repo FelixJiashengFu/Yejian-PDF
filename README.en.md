@@ -10,7 +10,7 @@
 
 Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad on the web · Files never leave your device · Bundled MCP server
 
-[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.0/Yejian-PDF-2.7.0-mac-arm64.zip)
+[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-mac-arm64.zip)
 
 [**Open on iPad / in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
@@ -19,6 +19,8 @@ Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad o
 </div>
 
 <br>
+
+**[2.7.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.1)** · Fixes flickering books and jittery leaves in the adoption preview. Your pet now holds still while you drag to turn it, and the leaf catches dew correctly at both edges of the garden.
 
 **[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · Open EPUB, Word, Markdown, pictures, comics and source code as well as PDF, with text set as vectors. A redrawn seal and brand capsule. The pet garden gains seasons, day and night, decorations, two games, daily wishes and 16 badges. The web reader gains a table of contents, full-text search, bookmarks and rotation.
 
