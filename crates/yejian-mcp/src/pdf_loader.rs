@@ -513,7 +513,7 @@ pub async fn load_pdf_source(
         return Ok(cached);
     }
 
-    let (bytes, final_url) = fetch_validated_remote_pdf_inner(
+    let fetched = fetch_validated_remote_pdf_inner(
         validated,
         allow_private_urls,
         config.max_pdf_bytes,
@@ -530,17 +530,19 @@ pub async fn load_pdf_source(
 
     let engine = Arc::clone(engine);
     let loaded = tokio::task::spawn_blocking(move || -> std::result::Result<_, YejianError> {
-        validate_pdf_magic_header(&bytes)?;
+        let FetchedRemoteDocument {
+            bytes,
+            final_url,
+            content_disposition,
+            content_type,
+        } = fetched;
 
-        let file_name = Url::parse(&final_url)
-            .ok()
-            .and_then(|u| {
-                u.path_segments()
-                    .and_then(|mut segs| segs.next_back())
-                    .map(ToString::to_string)
-            })
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "remote.pdf".to_string());
+        let file_name = derive_remote_file_name(
+            &final_url,
+            content_disposition.as_deref(),
+            content_type.as_deref(),
+        );
+        require_document(&file_name, &bytes)?;
 
         let doc = engine.open_bytes(bytes, file_name, password.as_deref())?;
         Ok(LoadedPdf {
@@ -597,6 +599,145 @@ fn build_remote_http_client(
         .map_err(|e| YejianError::Backend(format!("Failed to build HTTP client: {e}")))
 }
 
+struct FetchedRemoteDocument {
+    bytes: Vec<u8>,
+    final_url: String,
+    content_disposition: Option<String>,
+    content_type: Option<String>,
+}
+
+fn sanitize_file_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    Path::new(trimmed)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_content_disposition_filename(header: &str) -> Option<String> {
+    let mut plain_filename: Option<String> = None;
+    for part in header.split(';').skip(1) {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "filename*" {
+            // RFC 5987 format: charset'language'percent-encoded-value
+            let encoded = value
+                .split_once("''")
+                .map(|(_, rest)| rest)
+                .unwrap_or(value);
+            let decoded = percent_decode_utf8(encoded);
+            if let Some(clean) = sanitize_file_name(&decoded) {
+                return Some(clean);
+            }
+        } else if key == "filename" && plain_filename.is_none() {
+            plain_filename = sanitize_file_name(value);
+        }
+    }
+    plain_filename
+}
+
+/// Map explicit supported document `Content-Type` values to a file extension.
+///
+/// Generic `text/html` is intentionally excluded so an extensionless URL returning
+/// an HTML error page or generic web page cannot bypass document validation.
+fn extension_from_remote_content_type(content_type: &str) -> Option<&'static str> {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match media_type.as_str() {
+        "application/pdf" => Some("pdf"),
+        "application/epub+zip" => Some("epub"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+        "application/vnd.ms-word.document.macroenabled.12" => Some("docm"),
+        "application/x-fictionbook+xml" | "application/x-fictionbook" => Some("fb2"),
+        "text/markdown" | "text/x-markdown" => Some("md"),
+        "application/xhtml+xml" => Some("xhtml"),
+        "image/svg+xml" => Some("svg"),
+        "application/vnd.comicbook+zip" | "application/x-cbz" => Some("cbz"),
+        "image/png" => Some("png"),
+        "image/jpeg" | "image/pjpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "image/bmp" | "image/x-ms-bmp" => Some("bmp"),
+        "image/tiff" => Some("tif"),
+        _ => None,
+    }
+}
+
+fn has_extension(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| !e.is_empty())
+}
+
+fn derive_remote_file_name(
+    final_url: &str,
+    content_disposition: Option<&str>,
+    content_type: Option<&str>,
+) -> String {
+    let url_segment = Url::parse(final_url)
+        .ok()
+        .and_then(|u| {
+            u.path_segments()
+                .and_then(|mut segs| segs.next_back())
+                .map(percent_decode_utf8)
+        })
+        .and_then(|seg| sanitize_file_name(&seg));
+
+    if let Some(ref seg) = url_segment
+        && has_extension(seg)
+    {
+        return seg.clone();
+    }
+
+    let cd_name = content_disposition.and_then(extract_content_disposition_filename);
+    if let Some(ref name) = cd_name
+        && has_extension(name)
+    {
+        return name.clone();
+    }
+
+    let base = url_segment
+        .or(cd_name)
+        .unwrap_or_else(|| "remote".to_string());
+
+    if let Some(ext) = content_type.and_then(extension_from_remote_content_type) {
+        return format!("{base}.{ext}");
+    }
+
+    base
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 async fn fetch_validated_remote_pdf<F>(
     initial: ValidatedRemoteUrl,
@@ -607,14 +748,17 @@ async fn fetch_validated_remote_pdf<F>(
 where
     F: FnMut(&url::Url, &str, usize) -> std::result::Result<ValidatedRemoteUrl, YejianError>,
 {
-    fetch_validated_remote_pdf_inner(
+    let fetched = fetch_validated_remote_pdf_inner(
         initial,
         allow_private_urls,
         max_pdf_bytes,
         None,
-        |current_url, location, hop| std::future::ready(validate_next_hop(&current_url, &location, hop)),
+        |current_url, location, hop| {
+            std::future::ready(validate_next_hop(&current_url, &location, hop))
+        },
     )
-    .await
+    .await?;
+    Ok((fetched.bytes, fetched.final_url))
 }
 
 async fn fetch_validated_remote_pdf_inner<F, Fut>(
@@ -623,7 +767,7 @@ async fn fetch_validated_remote_pdf_inner<F, Fut>(
     max_pdf_bytes: usize,
     pooled_client: Option<&reqwest::Client>,
     mut validate_next_hop: F,
-) -> std::result::Result<(Vec<u8>, String), YejianError>
+) -> std::result::Result<FetchedRemoteDocument, YejianError>
 where
     F: FnMut(url::Url, String, usize) -> Fut,
     Fut: Future<Output = std::result::Result<ValidatedRemoteUrl, YejianError>>,
@@ -684,6 +828,17 @@ where
             });
         }
 
+        let content_disposition = resp
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+
         let mut buf = Vec::new();
         let mut stream = resp.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -700,7 +855,12 @@ where
             buf.extend_from_slice(&chunk);
         }
 
-        return Ok((buf, current.url.to_string()));
+        return Ok(FetchedRemoteDocument {
+            bytes: buf,
+            final_url: current.url.to_string(),
+            content_disposition,
+            content_type,
+        });
     }
 
     Err(YejianError::SsrfBlocked {
@@ -908,5 +1068,283 @@ mod tests {
         assert!(cache.get_by_source_key(&key).await.is_none());
         assert_eq!(cache.stats(), CacheStats { hits: 1, misses: 1 });
         assert_eq!(cache.len().await, 0);
+    }
+
+    fn tiny_png_bytes() -> Vec<u8> {
+        let mut buf = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([24, 96, 128, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode tiny png");
+        buf
+    }
+
+    #[test]
+    fn derive_remote_file_name_handles_url_disposition_and_content_type() {
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/books/demo.epub",
+                None,
+                Some("application/octet-stream")
+            ),
+            "demo.epub"
+        );
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/download?id=42",
+                Some("attachment; filename=\"report.docx\""),
+                Some("application/octet-stream")
+            ),
+            "report.docx"
+        );
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/download?id=42",
+                Some("attachment; filename*=UTF-8''my%20guide.md"),
+                None
+            ),
+            "my guide.md"
+        );
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/download/123",
+                None,
+                Some("text/markdown; charset=utf-8")
+            ),
+            "123.md"
+        );
+        assert_eq!(
+            derive_remote_file_name("https://example.com/asset/photo", None, Some("image/png")),
+            "photo.png"
+        );
+        // Extensionless URL returning generic text/html must NOT synthesize .html
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/login",
+                None,
+                Some("text/html; charset=utf-8")
+            ),
+            "login"
+        );
+        // Explicit .html URL preserves its extension
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/article.html",
+                None,
+                Some("text/html; charset=utf-8")
+            ),
+            "article.html"
+        );
+    }
+
+    #[tokio::test]
+    async fn load_pdf_source_accepts_remote_non_pdf_documents() {
+        let png_bytes = tiny_png_bytes();
+        let png_for_route = png_bytes.clone();
+        let app = Router::new()
+            .route(
+                "/notes.md",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+                        "# Remote Markdown\n\nHello from remote URL.",
+                    )
+                }),
+            )
+            .route(
+                "/pixel.png",
+                get(move || {
+                    let bytes = png_for_route.clone();
+                    async move { ([(axum::http::header::CONTENT_TYPE, "image/png")], bytes) }
+                }),
+            )
+            .route(
+                "/download",
+                get(|| async {
+                    (
+                        [
+                            (
+                                axum::http::header::CONTENT_DISPOSITION,
+                                "attachment; filename=\"guide.md\"",
+                            ),
+                            (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
+                        ],
+                        "# Guide\n\nServed via Content-Disposition.",
+                    )
+                }),
+            )
+            .route(
+                "/blob",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/markdown")],
+                        "# Blob\n\nServed via Content-Type fallback.",
+                    )
+                }),
+            )
+            .route(
+                "/article.html",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><body><h1>Article</h1><p>Body text.</p></body></html>",
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let config = ServerConfig {
+            allow_remote_url: true,
+            allow_private_urls: true,
+            ..Default::default()
+        };
+        let engine = Arc::new(PdfEngine::auto());
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        let cases = [
+            ("/notes.md", SourceFormat::Markdown),
+            ("/pixel.png", SourceFormat::Image),
+            ("/download", SourceFormat::Markdown),
+            ("/blob", SourceFormat::Markdown),
+            ("/article.html", SourceFormat::Html),
+        ];
+
+        for (path, expected_format) in cases {
+            let args = PdfSourceArgs {
+                pdf_url: Some(format!("http://127.0.0.1:{port}{path}")),
+                ..Default::default()
+            };
+            let loaded = load_pdf_source(&args, &config, &engine, &client, None)
+                .await
+                .unwrap_or_else(|e| panic!("expected remote {path} to succeed, got: {e}"));
+            assert_eq!(loaded.source_kind, "remote");
+            assert_eq!(loaded.doc.source_format(), expected_format, "path={path}");
+            assert!(loaded.doc.page_count() >= 1, "path={path}");
+        }
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn load_pdf_source_rejects_remote_blocked_and_extensionless_html_payloads() {
+        let app = Router::new()
+            .route(
+                "/main.rs",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/plain")],
+                        "fn main() { println!(\"nope\"); }",
+                    )
+                }),
+            )
+            .route(
+                "/config.json",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        "{\"secret\": true}",
+                    )
+                }),
+            )
+            .route(
+                "/login",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<!doctype html><html><body><h1>Sign in</h1></body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/missing.pdf",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                        "<html><body>Soft 404 Not Found</body></html>",
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let config = ServerConfig {
+            allow_remote_url: true,
+            allow_private_urls: true,
+            ..Default::default()
+        };
+        let engine = Arc::new(PdfEngine::auto());
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+
+        for path in ["/main.rs", "/config.json", "/login", "/missing.pdf"] {
+            let args = PdfSourceArgs {
+                pdf_url: Some(format!("http://127.0.0.1:{port}{path}")),
+                ..Default::default()
+            };
+            let res = load_pdf_source(&args, &config, &engine, &client, None).await;
+            assert!(
+                res.is_err(),
+                "expected remote {path} to be rejected by validation"
+            );
+        }
+
+        server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn tool_app_open_pdf_returns_source_format_and_missing_glyphs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = ServerConfig {
+            data_dir: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        let server = crate::protocol::McpServer::new(config);
+
+        // 1. Sample PDF
+        let mut sample_args = serde_json::Map::new();
+        sample_args.insert("use_sample".to_string(), serde_json::json!(true));
+        let sample_res = crate::tools::app_tools::tool_app_open_pdf(&server, &sample_args)
+            .await
+            .expect("open sample pdf");
+        assert_eq!(sample_res["structuredContent"]["sourceFormat"], "PDF");
+        assert_eq!(sample_res["structuredContent"]["missingGlyphs"], 0);
+
+        // 2. Markdown base64
+        let md_b64 = base64::engine::general_purpose::STANDARD.encode(b"# Hello\n\nMarkdown body.");
+        let mut md_args = serde_json::Map::new();
+        md_args.insert("pdf_base64".to_string(), serde_json::json!(md_b64));
+        md_args.insert("file_name".to_string(), serde_json::json!("notes.md"));
+        let md_res = crate::tools::app_tools::tool_app_open_pdf(&server, &md_args)
+            .await
+            .expect("open markdown");
+        assert_eq!(md_res["structuredContent"]["sourceFormat"], "MD");
+        assert!(md_res["structuredContent"]["missingGlyphs"].is_u64());
+
+        // 3. PNG image base64
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(tiny_png_bytes());
+        let mut png_args = serde_json::Map::new();
+        png_args.insert("pdf_base64".to_string(), serde_json::json!(png_b64));
+        png_args.insert("file_name".to_string(), serde_json::json!("diagram.png"));
+        let png_res = crate::tools::app_tools::tool_app_open_pdf(&server, &png_args)
+            .await
+            .expect("open png");
+        assert_eq!(png_res["structuredContent"]["sourceFormat"], "IMG");
+        assert_eq!(png_res["structuredContent"]["missingGlyphs"], 0);
     }
 }
