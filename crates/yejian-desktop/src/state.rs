@@ -216,12 +216,30 @@ impl Default for AppearanceState {
     }
 }
 
+/// Supported interface chrome zoom options (`1.0..=2.0`), matching Web and MCP.
+pub const UI_SCALE_OPTIONS: [(f32, &str); 4] = [
+    (1.0, "100%"),
+    (1.25, "125%"),
+    (1.5, "150%"),
+    (2.0, "200%"),
+];
+
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
 /// App-global interface preferences shared across all tabs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InterfacePreferences {
     pub ui_tone: UiTone,
     /// Interface language.
     pub language: crate::i18n::Lang,
+    /// Interface chrome zoom factor (`1.0..=2.0`), independent of PDF page zoom.
+    pub ui_scale: f32,
     /// Show the script English subtitle under 页间 in the brand capsule.
     pub script_subtitle: bool,
     /// Brand capsule folded down to the seal (click the seal to unfold).
@@ -236,6 +254,7 @@ impl Default for InterfacePreferences {
         Self {
             ui_tone: UiTone::Auto,
             language: crate::i18n::Lang::Zh,
+            ui_scale: 1.0,
             script_subtitle: true,
             brand_collapsed: false,
             single_key_shortcuts: true,

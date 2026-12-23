@@ -269,6 +269,8 @@ pub(crate) fn parse_theme_render_options(
 
     let mut theme_opts = ThemeRenderOptions::new(resolved_ink);
     theme_opts.preserve_images = get_opt_bool(args, "preserve_images").unwrap_or(true);
+    theme_opts.smart_diagram_adaptive =
+        get_opt_bool(args, "smart_diagram_adaptive").unwrap_or(false);
     if let Some(c) = get_opt_f32(args, "contrast") {
         theme_opts.contrast = c;
     }

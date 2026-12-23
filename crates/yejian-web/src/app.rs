@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use yejian_core::{
     BACKGROUNDS, BookmarkEntry, DocumentNavState, FlightLogState, InkBackupBundle, InkHistory,
     InkStroke, OutlineNode, PAPER_INKS, PageRotation, PageSizePt, PdfEngine, Polarity,
-    RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianDocument, YejianError,
+    RenderPageRequest, SearchOptions, ThemeRenderOptions, UiTone, YejianDocument, YejianError,
     clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id, now_iso8601,
     remove_strokes_by_ids, render_background, resolve_paper_ink, search_document,
 };
@@ -40,8 +40,8 @@ use crate::shared_ui::{
     self, PasswordPromptAction, StorageErrorBannerAction, truncate_label, upload_rgba_texture,
 };
 use crate::style::{
-    YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, floating_glass,
-    hex_to_color32, kai,
+    YejianPalette, apply_palette_to_context, color32_to_hex, configure_fonts_and_base_style,
+    floating_glass, hex_to_color32, kai,
 };
 
 const PET_KEY: &str = "yejian-pet";
@@ -100,6 +100,22 @@ struct Settings {
     /// Allow bare single-key shortcuts (P for handwriting, G for Focus Flight).
     /// When false, Alt+Shift+P and Alt+Shift+G still work.
     single_key_shortcuts: bool,
+    /// Custom paper color hex (used when `ink == "custom"`).
+    custom_paper_hex: String,
+    /// Custom ink color hex (used when `ink == "custom"`).
+    custom_ink_hex: String,
+    /// Smart Image Preservation: keep embedded photos/figures in original colors.
+    preserve_images: bool,
+    /// Soften white chart backgrounds into dark paper while preserving colored data lines.
+    smart_diagram_adaptive: bool,
+    /// Tonal contrast multiplier (`0.7..=1.5`).
+    contrast: f32,
+    /// Gamma curve (`0.7..=1.4`).
+    gamma: f32,
+    /// Edge sharpen strength (`0.0..=1.0`).
+    sharpen: f32,
+    /// Floating glass UI tone (`Auto`, `Light`, `Dark`).
+    ui_tone: UiTone,
 }
 
 impl Default for Settings {
@@ -117,6 +133,14 @@ impl Default for Settings {
             pencil_writes: true,
             ui_scale: MIN_UI_SCALE,
             single_key_shortcuts: true,
+            custom_paper_hex: "#FAF3E0".into(),
+            custom_ink_hex: "#2B2118".into(),
+            preserve_images: true,
+            smart_diagram_adaptive: false,
+            contrast: 1.0,
+            gamma: 1.0,
+            sharpen: 0.0,
+            ui_tone: UiTone::Auto,
         }
     }
 }
@@ -130,10 +154,10 @@ fn clamp_ui_scale(scale: f32) -> f32 {
 }
 
 fn drawer_scroll_max_height(screen_height: f32) -> f32 {
-    // Reserve space for the top bar, drawer header, segmented tabs, and bottom margin
+    // Reserve space for the top bar, drawer header, segmented tabs, sticky footer, and bottom margin
     // so controls stay visible and scrollable even at 200% UI scale.
-    let available = (screen_height - TOP_BAR_H - 140.0).max(0.0);
-    available.clamp(80.0_f32.min(available), (screen_height - TOP_BAR_H - 24.0).max(0.0))
+    let available = (screen_height - TOP_BAR_H - 196.0).max(0.0);
+    available.clamp(70.0_f32.min(available), (screen_height - TOP_BAR_H - 64.0).max(0.0))
 }
 
 impl Settings {
@@ -251,10 +275,37 @@ struct OpenDoc {
     outline: Vec<OutlineNode>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ThemeRenderKey {
+    ink_id: String,
+    paper_hex: String,
+    ink_hex: String,
+    preserve_images: bool,
+    smart_diagram_adaptive: bool,
+    contrast_bits: u32,
+    gamma_bits: u32,
+    sharpen_bits: u32,
+}
+
+impl ThemeRenderKey {
+    fn from_options(opts: &ThemeRenderOptions) -> Self {
+        Self {
+            ink_id: opts.paper_ink.id.clone(),
+            paper_hex: opts.paper_ink.paper.hex.clone(),
+            ink_hex: opts.paper_ink.ink.hex.clone(),
+            preserve_images: opts.preserve_images,
+            smart_diagram_adaptive: opts.smart_diagram_adaptive,
+            contrast_bits: opts.contrast.to_bits(),
+            gamma_bits: opts.gamma.to_bits(),
+            sharpen_bits: opts.sharpen.to_bits(),
+        }
+    }
+}
+
 struct PageTexture {
     tex: TextureHandle,
     width_px: u32,
-    ink: String,
+    theme_key: ThemeRenderKey,
     rotation: PageRotation,
 }
 
@@ -311,6 +362,7 @@ struct Backdrop {
 enum DrawerTab {
     Backdrop,
     Ink,
+    Clarity,
     Interface,
 }
 
@@ -319,6 +371,7 @@ impl From<DrawerTab> for A11yDrawerTab {
         match tab {
             DrawerTab::Backdrop => Self::Backdrop,
             DrawerTab::Ink => Self::Ink,
+            DrawerTab::Clarity => Self::Clarity,
             DrawerTab::Interface => Self::Interface,
         }
     }
@@ -329,6 +382,7 @@ impl From<A11yDrawerTab> for DrawerTab {
         match tab {
             A11yDrawerTab::Backdrop => Self::Backdrop,
             A11yDrawerTab::Ink => Self::Ink,
+            A11yDrawerTab::Clarity => Self::Clarity,
             A11yDrawerTab::Interface => Self::Interface,
         }
     }
@@ -747,9 +801,48 @@ impl WebReaderApp {
     }
 
     fn paper_ink(&self) -> yejian_core::ResolvedPaperInk {
-        resolve_paper_ink(Some(&self.settings.ink), None, None)
+        let (custom_paper, custom_ink) = if self.settings.ink == "custom" {
+            (
+                Some(self.settings.custom_paper_hex.as_str()),
+                Some(self.settings.custom_ink_hex.as_str()),
+            )
+        } else {
+            (None, None)
+        };
+        resolve_paper_ink(Some(&self.settings.ink), custom_paper, custom_ink)
             .or_else(|_| resolve_paper_ink(Some("original"), None, None))
             .expect("the original paper ink always resolves")
+    }
+
+    fn theme_render_options(&self) -> ThemeRenderOptions {
+        ThemeRenderOptions {
+            paper_ink: self.paper_ink(),
+            preserve_images: self.settings.preserve_images,
+            smart_diagram_adaptive: self.settings.smart_diagram_adaptive,
+            contrast: self.settings.contrast,
+            gamma: self.settings.gamma,
+            sharpen: self.settings.sharpen,
+        }
+        .clamped()
+    }
+
+    fn theme_render_key(&self) -> ThemeRenderKey {
+        ThemeRenderKey::from_options(&self.theme_render_options())
+    }
+
+    fn reset_appearance_to_defaults(&mut self) {
+        let defaults = Settings::default();
+        self.settings.background = defaults.background;
+        self.settings.ink = defaults.ink;
+        self.settings.custom_paper_hex = defaults.custom_paper_hex;
+        self.settings.custom_ink_hex = defaults.custom_ink_hex;
+        self.settings.preserve_images = defaults.preserve_images;
+        self.settings.smart_diagram_adaptive = defaults.smart_diagram_adaptive;
+        self.settings.contrast = defaults.contrast;
+        self.settings.gamma = defaults.gamma;
+        self.settings.sharpen = defaults.sharpen;
+        self.settings.ui_tone = defaults.ui_tone;
+        self.pages.clear();
     }
 
     /// Whether the current paper ink has dark paper (handwriting then defaults to white ink).
@@ -766,7 +859,12 @@ impl WebReaderApp {
     }
 
     fn palette(&self) -> YejianPalette {
-        YejianPalette::for_polarity(self.background().polarity == Polarity::Dark)
+        let is_dark = match self.settings.ui_tone {
+            UiTone::Auto => self.background().polarity == Polarity::Dark,
+            UiTone::Dark => true,
+            UiTone::Light => false,
+        };
+        YejianPalette::for_polarity(is_dark)
     }
 
     fn announce_polite(&mut self, msg: impl Into<String>) {
@@ -1114,15 +1212,8 @@ impl WebReaderApp {
     fn render_page_texture(&mut self, ctx: &egui::Context, page: u32, width_px: u32) {
         let Some(doc) = &self.doc else { return };
         let rotation = self.current_rotation();
-        let ink = self.paper_ink();
-        let theme = ThemeRenderOptions {
-            paper_ink: ink.clone(),
-            preserve_images: true,
-            smart_diagram_adaptive: false,
-            contrast: 1.0,
-            gamma: 1.0,
-            sharpen: 0.0,
-        };
+        let theme = self.theme_render_options();
+        let theme_key = ThemeRenderKey::from_options(&theme);
         let req = RenderPageRequest::at_width(page, width_px)
             .with_max_dimension(MAX_TEXTURE_PX as u32)
             .with_rotation(rotation);
@@ -1139,7 +1230,7 @@ impl WebReaderApp {
                     PageRenderState::Ready(PageTexture {
                         tex,
                         width_px,
-                        ink: ink.id,
+                        theme_key,
                         rotation,
                     }),
                 );
@@ -1624,7 +1715,7 @@ impl WebReaderApp {
         }
 
         let settled = ui.input(|i| i.time) - self.zoom_changed_at > 0.3;
-        let ink_id = self.paper_ink().id;
+        let theme_key = self.theme_render_key();
         let paper = self.paper_ink().paper.rgb.as_array();
         let paper = Color32::from_rgb(paper[0], paper[1], paper[2]);
         let mut wanted: Option<(u32, u32, f32)> = None; // (page, width_px, distance)
@@ -1691,7 +1782,7 @@ impl WebReaderApp {
                             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                             Color32::WHITE,
                         );
-                        let stale = t.ink != ink_id
+                        let stale = t.theme_key != theme_key
                             || t.rotation != rotation
                             || (settled
                                 && (t.width_px as f32 - want_px as f32).abs()
@@ -1976,8 +2067,9 @@ impl WebReaderApp {
                 }
                 A11yAction::SelectInk(id) => {
                     self.settings.ink = id;
+                    let want_key = self.theme_render_key();
                     self.pages
-                        .retain(|_, t| matches!(t, PageRenderState::Ready(p) if p.ink == self.settings.ink));
+                        .retain(|_, t| matches!(t, PageRenderState::Ready(p) if p.theme_key == want_key));
                 }
                 A11yAction::SelectLang(lang) => {
                     self.settings.lang = lang.id().into();
@@ -2401,6 +2493,23 @@ impl WebReaderApp {
                     ui.set_height(34.0);
                     if compact {
                         ui.spacing_mut().item_spacing.x = 2.0;
+                    }
+                    if glass_ui::icon_button(
+                        ui,
+                        IconKind::Sparkles,
+                        tr("宠物花园", "Pet garden"),
+                        self.garden.open,
+                        palette,
+                        btn_size,
+                    )
+                    .clicked()
+                    {
+                        if self.garden.open {
+                            self.garden.open = false;
+                        } else {
+                            self.drawer_open = false;
+                            self.garden.visit();
+                        }
                     }
                     if glass_ui::icon_button(
                         ui,
@@ -3381,8 +3490,9 @@ impl WebReaderApp {
 
     fn show_drawer(&mut self, ctx: &egui::Context, palette: &YejianPalette) -> (bool, Rect) {
         let screen = ctx.content_rect();
-        let width = (screen.width() - 24.0).clamp(120.0, 340.0);
+        let width = (screen.width() - 24.0).clamp(120.0, 356.0);
         let mut changed = false;
+        let mut reset_clicked = false;
         let inner = egui::Area::new(egui::Id::unique("yejian-web-drawer"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_TOP, vec2(-12.0, TOP_BAR_H + 4.0))
@@ -3416,11 +3526,15 @@ impl WebReaderApp {
                         });
                         ui.add_space(8.0);
                         let tabs = [
-                            (DrawerTab::Backdrop, tr("背景", "Backdrop")),
-                            (DrawerTab::Ink, tr("纸墨", "Ink")),
-                            (DrawerTab::Interface, tr("界面", "Interface")),
+                            (
+                                DrawerTab::Backdrop,
+                                Seg::text(tr("背景", "Backdrop")).badge("24"),
+                            ),
+                            (DrawerTab::Ink, Seg::text(tr("纸墨", "Ink")).badge("15")),
+                            (DrawerTab::Clarity, Seg::text(tr("清晰", "Clarity"))),
+                            (DrawerTab::Interface, Seg::text(tr("界面", "Interface"))),
                         ];
-                        let segs: Vec<Seg<'_>> = tabs.iter().map(|(_, l)| Seg::text(l)).collect();
+                        let segs: Vec<Seg<'_>> = tabs.iter().map(|(_, s)| *s).collect();
                         let cur = tabs
                             .iter()
                             .position(|(t, _)| *t == self.drawer_tab)
@@ -3438,15 +3552,94 @@ impl WebReaderApp {
                         }
                         ui.add_space(10.0);
                         egui::ScrollArea::vertical()
+                            .id_salt(("web-drawer-scroll", self.drawer_tab as u8))
                             .max_height(max_h)
                             .show(ui, |ui| match self.drawer_tab {
                                 DrawerTab::Backdrop => changed |= self.backdrop_grid(ui, palette),
                                 DrawerTab::Ink => changed |= self.ink_grid(ui, palette),
+                                DrawerTab::Clarity => changed |= self.clarity_tab(ui, palette),
                                 DrawerTab::Interface => changed |= self.interface_tab(ui, palette),
                             });
+
+                        // Sticky summary footer with live paper/ink sample and Reset button.
+                        ui.add_space(6.0);
+                        glass_ui::hdivider(ui, palette);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let paper = self.paper_ink();
+                            let bg = self.background();
+                            let (sample, _) =
+                                ui.allocate_exact_size(vec2(30.0, 26.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(sample, 6, hex_to_color32(&paper.paper.hex));
+                            ui.painter().rect_stroke(
+                                sample,
+                                6,
+                                Stroke::new(1.0, palette.border_subtle),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                sample.center(),
+                                Align2::CENTER_CENTER,
+                                "Aa",
+                                kai(14.0),
+                                hex_to_color32(&paper.ink.hex),
+                            );
+                            let summary = format!(
+                                "{}  /  {}",
+                                tr(bg.name_zh, bg.name_en),
+                                if crate::i18n::is_en() {
+                                    &paper.name_en
+                                } else {
+                                    &paper.name_zh
+                                }
+                            );
+                            let label_w = (ui.available_width() - 84.0).max(40.0);
+                            ui.allocate_ui(vec2(label_w, 26.0), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&summary)
+                                            .size(12.0)
+                                            .color(palette.text_primary),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&summary);
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if glass_ui::chip(
+                                        ui,
+                                        None,
+                                        tr("恢复默认", "Reset"),
+                                        false,
+                                        palette,
+                                        26.0,
+                                    )
+                                    .on_hover_text(tr(
+                                        "重置背景、纸墨与清晰度为默认设置",
+                                        "Reset backdrop, ink and clarity to defaults",
+                                    ))
+                                    .clicked()
+                                    {
+                                        reset_clicked = true;
+                                    }
+                                },
+                            );
+                        });
                     },
                 );
             });
+        if reset_clicked {
+            self.reset_appearance_to_defaults();
+            self.toast(
+                ctx,
+                tr("已恢复默认阅读外观", "Reading appearance reset to defaults"),
+            );
+            changed = true;
+        }
         (changed, inner.response.rect)
     }
 
@@ -3477,6 +3670,43 @@ impl WebReaderApp {
 
     fn ink_grid(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) -> bool {
         let mut changed = false;
+
+        // Smart images quick toggle (matching Desktop Ink tab).
+        glass_ui::section(ui, palette, Margin::symmetric(10, 7), |ui| {
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), ir, IconKind::Sparkles, palette.accent_warm);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(
+                        RichText::new(tr("智能保图", "Smart images"))
+                            .size(12.5)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(tr("保护图表与照片原色", "Keep original colors"))
+                            .size(11.0)
+                            .color(palette.text_secondary),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if glass_ui::switch(ui, &mut self.settings.preserve_images, palette).changed() {
+                        changed = true;
+                    }
+                });
+            });
+        });
+
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr("页面纸墨", "Page inks"))
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.add_space(6.0);
+
         swatch_grid(ui, PAPER_INKS.len(), |ui, i, rect| {
             let p = &PAPER_INKS[i];
             ui.painter()
@@ -3494,25 +3724,283 @@ impl WebReaderApp {
                 changed = true;
             }
         });
+
+        // Custom paper & ink color pickers (matching Desktop Ink tab).
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr("自定义纸墨", "Custom ink"))
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.add_space(6.0);
+
+        let current_resolved = self.paper_ink();
+        let preview = |text: &str, fallback: &str| {
+            yejian_core::normalize_hex_color(text)
+                .map(|c| hex_to_color32(&c.hex))
+                .unwrap_or_else(|_| hex_to_color32(fallback))
+        };
+        let mut paper_c = preview(&self.settings.custom_paper_hex, &current_resolved.paper.hex);
+        let mut ink_c = preview(&self.settings.custom_ink_hex, &current_resolved.ink.hex);
+
+        let (prev_rect, prev_resp) =
+            ui.allocate_exact_size(vec2((ui.available_width() - 4.0).max(80.0), 62.0), Sense::click());
+        ui.painter()
+            .rect_filled(prev_rect, CornerRadius::same(12), paper_c);
+        ui.painter().text(
+            pos2(prev_rect.left() + 12.0, prev_rect.top() + 8.0),
+            Align2::LEFT_TOP,
+            tr("Aa  静心阅读", "Aa  Quiet reading"),
+            egui::FontId::proportional(17.0),
+            ink_c,
+        );
+        ui.painter().line_segment(
+            [
+                pos2(prev_rect.left() + 12.0, prev_rect.bottom() - 20.0),
+                pos2(prev_rect.right() - 18.0, prev_rect.bottom() - 20.0),
+            ],
+            Stroke::new(1.5, ink_c.linear_multiply(0.42)),
+        );
+        ui.painter().line_segment(
+            [
+                pos2(prev_rect.left() + 12.0, prev_rect.bottom() - 12.0),
+                pos2((prev_rect.right() - 60.0).max(prev_rect.left() + 24.0), prev_rect.bottom() - 12.0),
+            ],
+            Stroke::new(1.5, ink_c.linear_multiply(0.28)),
+        );
+        let custom_selected = self.settings.ink == "custom";
+        let ring = if custom_selected {
+            Stroke::new(2.0, palette.accent)
+        } else if prev_resp.hovered() {
+            Stroke::new(1.5, palette.border_strong)
+        } else {
+            Stroke::new(1.0, palette.border_subtle)
+        };
+        ui.painter()
+            .rect_stroke(prev_rect, CornerRadius::same(12), ring, StrokeKind::Inside);
+
+        ui.add_space(6.0);
+        let mut custom_changed = prev_resp.clicked();
+        ui.columns(2, |columns| {
+            for (col, label, color, hex) in [
+                (
+                    0,
+                    tr("纸张", "Paper"),
+                    &mut paper_c,
+                    &mut self.settings.custom_paper_hex,
+                ),
+                (
+                    1,
+                    tr("文字", "Ink"),
+                    &mut ink_c,
+                    &mut self.settings.custom_ink_hex,
+                ),
+            ] {
+                let ui = &mut columns[col];
+                ui.label(
+                    RichText::new(label)
+                        .size(12.0)
+                        .color(palette.text_secondary),
+                );
+                ui.horizontal(|ui| {
+                    if ui.color_edit_button_srgba(color).changed() {
+                        *hex = color32_to_hex(*color);
+                        custom_changed = true;
+                    }
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(hex)
+                            .desired_width(64.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if edit.lost_focus()
+                        || (edit.changed() && hex.trim().trim_start_matches('#').len() == 6)
+                    {
+                        custom_changed = true;
+                    }
+                });
+            }
+        });
+        match (
+            yejian_core::normalize_hex_color(&self.settings.custom_paper_hex),
+            yejian_core::normalize_hex_color(&self.settings.custom_ink_hex),
+        ) {
+            (Ok(paper), Ok(ink)) => {
+                let ratio = web_contrast_ratio(hex_to_color32(&paper.hex), hex_to_color32(&ink.hex));
+                let hint = if ratio < 4.5 {
+                    crate::trf!(
+                        "对比度 {ratio:.1}∶1，建议拉开纸墨明暗差。",
+                        "Contrast {ratio:.1}∶1 · Try a lighter or darker ink."
+                    )
+                } else {
+                    crate::trf!(
+                        "纸墨对比度 {ratio:.1}∶1",
+                        "Paper and ink contrast {ratio:.1}∶1"
+                    )
+                };
+                ui.label(RichText::new(hint).size(11.5).color(if ratio < 4.5 {
+                    palette.accent_warm
+                } else {
+                    palette.text_secondary
+                }));
+                if custom_changed {
+                    self.settings.custom_paper_hex = paper.hex;
+                    self.settings.custom_ink_hex = ink.hex;
+                    self.settings.ink = "custom".to_string();
+                    changed = true;
+                }
+            }
+            _ => {
+                ui.label(
+                    RichText::new(tr(
+                        "请输入有效的颜色，如 #FAF3E0。",
+                        "Use a valid color such as #FAF3E0.",
+                    ))
+                    .size(11.5)
+                    .color(palette.danger),
+                );
+            }
+        }
+
+        changed
+    }
+
+    fn clarity_tab(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) -> bool {
+        let mut changed = false;
+
+        ui.label(
+            RichText::new(tr("智能保图与图表护眼", "Smart images & gentle charts"))
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.add_space(6.0);
+
+        glass_ui::section(ui, palette, Margin::same(10), |ui| {
+            if glass_ui::switch_row(
+                ui,
+                &mut self.settings.preserve_images,
+                RichText::new(tr("保留插图原色", "Preserve images")).size(12.5),
+                palette,
+            )
+            .changed()
+            {
+                changed = true;
+            }
+            ui.label(
+                RichText::new(tr(
+                    "深色或双色主题下，自动检测嵌入插图与照片区域并保留原始色彩，文字与公式保持线性光锐利笔划。",
+                    "On dark or duotone themes, embedded figures and photos are detected and kept in their original colors, while text and formulas stay crisp.",
+                ))
+                .size(11.0)
+                .color(palette.text_secondary),
+            );
+
+            ui.add_space(8.0);
+            ui.add_enabled_ui(self.settings.preserve_images, |ui| {
+                if glass_ui::switch_row(
+                    ui,
+                    &mut self.settings.smart_diagram_adaptive,
+                    RichText::new(tr("柔化图表白底", "Adaptive diagrams")).size(12.5),
+                    palette,
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+                ui.label(
+                    RichText::new(tr(
+                        "柔化论文折线图/柱状图的纯白底色以融入深色纸面，同时完整保留彩色数据线条。",
+                        "Softens the white backgrounds of line and bar charts so they blend into dark paper, while keeping colored data lines intact.",
+                    ))
+                    .size(11.0)
+                    .color(palette.text_secondary),
+                );
+            });
+        });
+
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new(tr("字迹锐度与对比调节", "Text sharpness & contrast"))
+                .size(12.5)
+                .strong()
+                .color(palette.text_primary),
+        );
+        ui.add_space(6.0);
+
+        glass_ui::section(ui, palette, Margin::same(10), |ui| {
+            if web_clarity_slider(
+                ui,
+                tr("对比度", "Contrast"),
+                &mut self.settings.contrast,
+                0.70..=1.50,
+                palette,
+            ) {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            if web_clarity_slider(
+                ui,
+                tr("伽马曲线", "Gamma"),
+                &mut self.settings.gamma,
+                0.70..=1.40,
+                palette,
+            ) {
+                changed = true;
+            }
+            ui.add_space(6.0);
+            if web_clarity_slider(
+                ui,
+                tr("边缘锐化", "Sharpen"),
+                &mut self.settings.sharpen,
+                0.00..=1.00,
+                palette,
+            ) {
+                changed = true;
+            }
+            ui.add_space(8.0);
+            if glass_ui::button(ui, tr("重置清晰度参数", "Reset clarity"), false, palette).clicked()
+            {
+                self.settings.contrast = 1.0;
+                self.settings.gamma = 1.0;
+                self.settings.sharpen = 0.0;
+                changed = true;
+            }
+        });
+
         changed
     }
 
     fn interface_tab(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) -> bool {
-        if glass_ui::chip(
-            ui,
-            Some(IconKind::Sparkles),
-            tr("宠物花园", "Pet garden"),
-            false,
-            palette,
-            32.,
-        )
-        .clicked()
-        {
-            self.drawer_open = false;
-            self.garden.visit();
-        }
-        ui.add_space(8.);
         let mut changed = false;
+
+        // 1. Interface tone (Auto / Light / Dark)
+        ui.label(
+            RichText::new(tr("界面色调", "Interface tone"))
+                .size(12.5)
+                .color(palette.text_secondary),
+        );
+        ui.add_space(4.0);
+        let tones = [
+            (UiTone::Auto, tr("自动", "Auto")),
+            (UiTone::Light, tr("浅色", "Light")),
+            (UiTone::Dark, tr("深色", "Dark")),
+        ];
+        let tone_cur = tones
+            .iter()
+            .position(|(t, _)| *t == self.settings.ui_tone)
+            .unwrap_or(0);
+        let tone_segs: Vec<Seg<'_>> = tones.iter().map(|(_, l)| Seg::text(l)).collect();
+        if let Some(i) =
+            glass_ui::segmented(ui, "web-ui-tone", &tone_segs, tone_cur, palette, 32.0, true)
+            && tones[i].0 != self.settings.ui_tone
+        {
+            self.settings.ui_tone = tones[i].0;
+            changed = true;
+        }
+        ui.add_space(10.0);
+
+        // 2. Language
         ui.label(
             RichText::new(tr("界面语言", "Language"))
                 .size(12.5)
@@ -3532,6 +4020,8 @@ impl WebReaderApp {
             changed = true;
         }
         ui.add_space(10.0);
+
+        // 3. Interface scale
         ui.label(
             RichText::new(tr("界面缩放", "Interface scale"))
                 .size(12.5)
@@ -3999,8 +4489,9 @@ impl eframe::App for WebReaderApp {
             let (changed, rect) = self.show_drawer(&ctx, &palette);
             drawer_rect = Some(rect);
             if changed {
+                let want_key = self.theme_render_key();
                 self.pages.retain(|_, state| {
-                    matches!(state, PageRenderState::Ready(t) if t.ink == self.settings.ink)
+                    matches!(state, PageRenderState::Ready(t) if t.theme_key == want_key)
                 });
             }
         }
@@ -4409,6 +4900,55 @@ fn shortcut_pressed_allow_shift(
     let bare = single_key_shortcuts && !modifiers.alt;
     let alt_shift = modifiers.alt && modifiers.shift;
     bare || alt_shift
+}
+
+fn web_clarity_slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    palette: &YejianPalette,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .size(12.0)
+                .color(palette.text_secondary),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{:.2}", *value))
+                    .size(11.5)
+                    .monospace()
+                    .color(palette.text_primary),
+            );
+        });
+    });
+    let default = if *range.start() == 0.0 { 0.0 } else { 1.0 };
+    let slider = glass_ui::slider(ui, value, range, palette)
+        .on_hover_text(tr("双击恢复默认值", "Double-click to reset"));
+    if slider.double_clicked() {
+        *value = default;
+        true
+    } else {
+        slider.changed()
+    }
+}
+
+fn web_contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let luminance = |color: Color32| {
+        let linear = |v: u8| {
+            let c = v as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Lay out `n` swatches three to a row, each with a caption underneath.
@@ -5685,5 +6225,87 @@ mod tests {
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
         }
+    }
+
+    #[test]
+    fn settings_serde_defaults_new_appearance_fields() {
+        let mut storage = MemoryStorage::default();
+        storage.set_string(
+            "yejian-web",
+            r#"(lang:"en",background:"sea_salt",ink:"original")"#.to_string(),
+        );
+        let legacy: Settings = eframe::get_value(&storage, "yejian-web")
+            .expect("legacy web settings RON should deserialize with defaults");
+        assert!(legacy.preserve_images);
+        assert!(!legacy.smart_diagram_adaptive);
+        assert_eq!(legacy.contrast, 1.0);
+        assert_eq!(legacy.gamma, 1.0);
+        assert_eq!(legacy.sharpen, 0.0);
+        assert_eq!(legacy.ui_tone, UiTone::Auto);
+        assert_eq!(legacy.custom_paper_hex, "#FAF3E0");
+        assert_eq!(legacy.custom_ink_hex, "#2B2118");
+    }
+
+    #[test]
+    fn web_theme_render_key_invalidates_on_clarity_smart_images_and_custom_ink() {
+        let mut app = make_test_web_app();
+        let base_key = app.theme_render_key();
+
+        app.settings.preserve_images = false;
+        assert_ne!(app.theme_render_key(), base_key);
+        app.settings.preserve_images = true;
+
+        app.settings.smart_diagram_adaptive = true;
+        assert_ne!(app.theme_render_key(), base_key);
+        app.settings.smart_diagram_adaptive = false;
+
+        app.settings.contrast = 1.25;
+        assert_ne!(app.theme_render_key(), base_key);
+        app.settings.contrast = 1.0;
+
+        app.settings.gamma = 0.85;
+        assert_ne!(app.theme_render_key(), base_key);
+        app.settings.gamma = 1.0;
+
+        app.settings.sharpen = 0.4;
+        assert_ne!(app.theme_render_key(), base_key);
+        app.settings.sharpen = 0.0;
+
+        app.settings.ink = "custom".into();
+        app.settings.custom_paper_hex = "#121820".into();
+        app.settings.custom_ink_hex = "#EAECEF".into();
+        let custom_key = app.theme_render_key();
+        assert_ne!(custom_key, base_key);
+        assert_eq!(custom_key.paper_hex, "#121820");
+        assert_eq!(custom_key.ink_hex, "#EAECEF");
+
+        // Clamping preserves core ThemeRenderOptions ranges
+        app.settings.contrast = 9.0;
+        app.settings.gamma = 0.1;
+        app.settings.sharpen = 5.0;
+        let opts = app.theme_render_options();
+        assert_eq!(opts.contrast, 1.5);
+        assert_eq!(opts.gamma, 0.7);
+        assert_eq!(opts.sharpen, 1.0);
+
+        // Reset restores all appearance & clarity defaults
+        app.settings.ui_tone = UiTone::Dark;
+        app.reset_appearance_to_defaults();
+        assert_eq!(app.theme_render_key(), base_key);
+        assert_eq!(app.settings.ui_tone, UiTone::Auto);
+    }
+
+    #[test]
+    fn web_palette_respects_ui_tone_override() {
+        let mut app = make_test_web_app();
+        app.settings.background = "sea_salt".into(); // light backdrop
+        app.settings.ui_tone = UiTone::Auto;
+        assert!(!app.palette().is_dark);
+
+        app.settings.ui_tone = UiTone::Dark;
+        assert!(app.palette().is_dark);
+
+        app.settings.ui_tone = UiTone::Light;
+        assert!(!app.palette().is_dark);
     }
 }

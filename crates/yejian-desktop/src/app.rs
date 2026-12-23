@@ -245,6 +245,9 @@ impl YejianDesktopApp {
             if let Some(v) = prefs.single_key_shortcuts {
                 interface.single_key_shortcuts = v;
             }
+            if let Some(scale) = prefs.ui_scale {
+                interface.ui_scale = crate::state::clamp_ui_scale(scale);
+            }
             saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
                 default_appearance.preserve_images = pi;
@@ -344,6 +347,8 @@ impl YejianDesktopApp {
                 saved: Arc::new(AtomicBool::new(false)),
                 backend_name,
             });
+
+        cc.egui_ctx.set_zoom_factor(interface.ui_scale);
 
         let mut app = Self {
             #[cfg(target_os = "macos")]
@@ -1015,6 +1020,7 @@ impl YejianDesktopApp {
             brand_collapsed: Some(self.interface.brand_collapsed),
             single_key_shortcuts: Some(self.interface.single_key_shortcuts),
             timer_rect: self.focus_timer.saved_rect,
+            ui_scale: Some(self.interface.ui_scale),
         }
     }
 
@@ -2820,6 +2826,10 @@ impl eframe::App for YejianDesktopApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let target_scale = crate::state::clamp_ui_scale(self.interface.ui_scale);
+        if (ctx.zoom_factor() - target_scale).abs() > 1e-4 {
+            ctx.set_zoom_factor(target_scale);
+        }
         let previous = self
             .tabs
             .get(self.active_tab)
@@ -2945,13 +2955,17 @@ impl eframe::App for YejianDesktopApp {
                 .get(self.active_tab)
                 .map(|t| (t.tiled_mode_active, t.last_page_phys_px))
                 .unwrap_or((false, [0, 0]));
+            let screen_w = ctx.content_rect().width();
+            let max_w = (screen_w - 24.0).clamp(240.0, 392.0);
+            let default_w = 348.0_f32.min(max_w);
+            let min_w = 320.0_f32.min(max_w);
             let mut app_actions = Vec::new();
             let resp = egui::Panel::right("yejian_appearance_drawer")
                 .frame(right_frame)
                 .show_separator_line(false)
-                .default_size(348.0)
-                .min_size(320.0)
-                .max_size(392.0)
+                .default_size(default_w)
+                .min_size(min_w)
+                .max_size(max_w)
                 .show(ui, |ui| {
                     paint_panel_glass(ui, &palette);
                     let active_appearance = self
@@ -3563,6 +3577,7 @@ mod tests {
     fn appearance_reset_preserves_interface_preferences() {
         let interface = InterfacePreferences {
             language: crate::i18n::Lang::En,
+            ui_scale: 1.5,
             script_subtitle: false,
             brand_collapsed: true,
             ui_tone: UiTone::Dark,
@@ -3620,6 +3635,9 @@ mod tests {
         }
         if let Some(v) = prefs.single_key_shortcuts {
             interface.single_key_shortcuts = v;
+        }
+        if let Some(scale) = prefs.ui_scale {
+            interface.ui_scale = crate::state::clamp_ui_scale(scale);
         }
         if let Some(pi) = prefs.preserve_images {
             default_appearance.preserve_images = pi;
@@ -4431,6 +4449,35 @@ mod tests {
         // Restarted app restores single_key_shortcuts == false.
         let restarted = make_test_app(&dir);
         assert!(!restarted.interface.single_key_shortcuts);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_scale_defaults_to_100_clamps_and_persists_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-uiscale-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        {
+            let mut app = make_test_app(&dir);
+            assert_eq!(app.interface.ui_scale, 1.0);
+
+            app.interface.ui_scale = crate::state::clamp_ui_scale(1.5);
+            app.apply_appearance_actions(vec![AppearanceAction::InterfaceChanged]);
+            app.flush_pending_persistence_sync(None);
+        }
+
+        let restarted = make_test_app(&dir);
+        assert_eq!(restarted.interface.ui_scale, 1.5);
+        assert_eq!(crate::state::clamp_ui_scale(0.5), 1.0);
+        assert_eq!(crate::state::clamp_ui_scale(3.0), 2.0);
+        assert_eq!(crate::state::clamp_ui_scale(f32::NAN), 1.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
