@@ -1582,6 +1582,7 @@ impl A11yBridge {
             return;
         };
         let lang = snapshot.lang;
+        let en = lang == Lang::En;
         let open = snapshot.garden.is_some();
         if let Some(toggle) = self.ensure_button(
             &root,
@@ -1591,7 +1592,7 @@ impl A11yBridge {
             toggle.set_text_content(Some(if open {
                 pick(lang, "关闭宠物花园", "Close pet garden")
             } else {
-                pick(lang, "宠物花园", "Pet garden")
+                pick(lang, crate::pet::GARDEN_TITLE.0, crate::pet::GARDEN_TITLE.1)
             }));
             let _ = toggle.set_attribute("aria-expanded", bool_str(open));
             let _ = toggle.set_attribute("aria-controls", "yejian_pet_controls");
@@ -1603,7 +1604,10 @@ impl A11yBridge {
         let Some(garden) = &snapshot.garden else {
             return;
         };
-        let _ = panel.set_attribute("aria-label", pick(lang, "宠物花园", "Pet garden"));
+        let _ = panel.set_attribute(
+            "aria-label",
+            pick(lang, crate::pet::GARDEN_TITLE.0, crate::pet::GARDEN_TITLE.1),
+        );
         let button = |id: &str, label: &str, command: PetControl, visible: bool| {
             let btn = self.ensure_button(
                 &panel,
@@ -1630,59 +1634,36 @@ impl A11yBridge {
             let _ = status.set_attribute("aria-live", "polite");
             status.set_text_content(garden.pet.as_ref().map(|p| p.stats.as_str()));
         }
-        for (id, zh, en, action) in [
-            ("pat", "摸摸", "Pat", Action::Pat),
-            (
-                "cookie",
-                "苯环饼干",
-                "Benzene cookie",
-                Action::Feed(Snack::Cookie),
-            ),
-            (
-                "jelly",
-                "水分子果冻",
-                "Water jelly",
-                Action::Feed(Snack::Jelly),
-            ),
-            (
-                "candy",
-                "富勒烯糖球",
-                "Buckyball candy",
-                Action::Feed(Snack::Candy),
-            ),
-            (
-                "cake",
-                "草莓蛋糕，3 露珠",
-                "Strawberry cake, 3 dew",
-                Action::Feed(Snack::Cake),
-            ),
-            (
-                "cocoa",
-                "热可可，4 露珠",
-                "Hot cocoa, 4 dew",
-                Action::Feed(Snack::Cocoa),
-            ),
-            (
-                "star",
-                "星星糖，6 露珠",
-                "Star candy, 6 dew",
-                Action::Feed(Snack::Star),
-            ),
-            ("play", "玩耍", "Play", Action::Play),
-            ("sleep", "睡觉", "Sleep", Action::Sleep),
-            ("wake", "叫醒", "Wake", Action::Wake),
+        for (id, action) in [
+            ("pat", Action::Pat),
+            ("cookie", Action::Feed(Snack::Cookie)),
+            ("jelly", Action::Feed(Snack::Jelly)),
+            ("candy", Action::Feed(Snack::Candy)),
+            ("cake", Action::Feed(Snack::Cake)),
+            ("cocoa", Action::Feed(Snack::Cocoa)),
+            ("star", Action::Feed(Snack::Star)),
+            ("play", Action::Play),
+            ("sleep", Action::Sleep),
+            ("wake", Action::Wake),
         ] {
             let visible = match action {
                 Action::Pat => true,
                 Action::Wake => sleeping,
                 _ => !sleeping,
             };
-            button(
-                id,
-                pick(lang, zh, en),
-                PetControl::Care(action),
-                adopted && visible,
-            );
+            let label = match action {
+                Action::Feed(snack) if snack.price() > 0 => {
+                    let name = snack.name(en);
+                    let price = snack.price();
+                    if en {
+                        format!("{name}, {price} dew")
+                    } else {
+                        format!("{name}，{price} 露珠")
+                    }
+                }
+                _ => action.name(en).to_owned(),
+            };
+            button(id, &label, PetControl::Care(action), adopted && visible);
         }
         // Shop, wardrobe and wishes share one section that hides without a pet.
         if let Some(items) = self.ensure_el(&panel, "div", "yejian_pet_items", None) {
@@ -1732,7 +1713,11 @@ impl A11yBridge {
             set_hidden(&el, !adopted);
             self.sync_switch(
                 "yejian_pet_buddy",
-                pick(lang, "显示陪读伙伴", "Show reading buddy"),
+                pick(
+                    lang,
+                    crate::pet::SHOW_BUDDY_LABEL.0,
+                    crate::pet::SHOW_BUDDY_LABEL.1,
+                ),
                 garden.buddy,
             );
         }
@@ -1741,7 +1726,11 @@ impl A11yBridge {
         });
         self.sync_switch(
             "yejian_pet_still",
-            pick(lang, "减少动态效果", "Reduce motion"),
+            pick(
+                lang,
+                crate::pet::REDUCE_MOTION_LABEL.0,
+                crate::pet::REDUCE_MOTION_LABEL.1,
+            ),
             garden.reduced,
         );
     }
