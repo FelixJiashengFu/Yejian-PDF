@@ -28,6 +28,8 @@ fi
 cp "$CRATE/web/index.html" "$CRATE/web/manifest.webmanifest" "$OUT/"
 sed "s/__VERSION__/${VERSION}-$(date +%s)/" "$CRATE/web/sw.js" > "$OUT/sw.js"
 cp "$ROOT/media/demo/nahan-luxun.pdf" "$OUT/"
+mkdir -p "$OUT/pet"
+cp "$ROOT"/crates/yejian-desktop/assets/pet/*.glb "$OUT/pet/"
 python3 - "$ROOT/crates/yejian-desktop/assets/icon-1024.png" "$OUT/icons" <<'PY'
 import sys
 from PIL import Image

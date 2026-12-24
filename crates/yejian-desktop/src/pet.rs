@@ -53,36 +53,57 @@ pub struct Garden {
     greeted: Option<f64>,
     /// Progress from outside the panel that still has to be saved.
     dirty: bool,
+    /// Deferred error message from an asynchronous web 3D model export.
+    #[cfg(target_arch = "wasm32")]
+    export_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 fn now_ms() -> i64 {
     (yejian_core::current_unix_secs_f64() * 1000.) as i64
 }
 
-fn assets(kind: Kind) -> (&'static str, &'static [u8], &'static [u8]) {
-    macro_rules! mascot {
+fn portrait_asset(kind: Kind) -> (&'static str, &'static [u8]) {
+    macro_rules! portrait {
         ($name:literal) => {
             (
                 $name,
                 include_bytes!(concat!("../assets/pet/", $name, ".webp")),
-                include_bytes!(concat!("../assets/pet/", $name, ".glb")),
             )
         };
     }
     match kind {
-        Kind::Budi => mascot!("budi"),
-        Kind::BudiPlain => mascot!("budi-plain"),
-        Kind::BudiMidnight => mascot!("budi-midnight"),
-        Kind::BudiRose => mascot!("budi-rose"),
-        Kind::Astra => mascot!("astra"),
+        Kind::Budi => portrait!("budi"),
+        Kind::BudiPlain => portrait!("budi-plain"),
+        Kind::BudiMidnight => portrait!("budi-midnight"),
+        Kind::BudiRose => portrait!("budi-rose"),
+        Kind::Astra => portrait!("astra"),
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn model_asset_path(kind: Kind) -> String {
+    let (id, _) = portrait_asset(kind);
+    format!("pet/{id}.glb")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assets(kind: Kind) -> (&'static str, &'static [u8], &'static [u8]) {
+    let (id, portrait) = portrait_asset(kind);
+    let model: &'static [u8] = match kind {
+        Kind::Budi => include_bytes!("../assets/pet/budi.glb"),
+        Kind::BudiPlain => include_bytes!("../assets/pet/budi-plain.glb"),
+        Kind::BudiMidnight => include_bytes!("../assets/pet/budi-midnight.glb"),
+        Kind::BudiRose => include_bytes!("../assets/pet/budi-rose.glb"),
+        Kind::Astra => include_bytes!("../assets/pet/astra.glb"),
+    };
+    (id, portrait, model)
 }
 
 fn portrait(ui: &Ui, rect: Rect, kind: Kind) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let (name, bytes, _) = assets(kind);
+    let (name, bytes) = portrait_asset(kind);
     let id = egui::Id::unique(("yejian-pet", name));
     let texture = ui
         .ctx()
@@ -105,10 +126,10 @@ fn portrait(ui: &Ui, rect: Rect, kind: Kind) {
     egui::Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), size));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn export_model(kind: Kind) -> Result<(), String> {
     let (id, _, bytes) = assets(kind);
     let name = format!("{id}.glb");
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = rfd::FileDialog::new()
         .add_filter("glTF", &["glb"])
         .set_file_name(&name)
@@ -116,9 +137,6 @@ fn export_model(kind: Kind) -> Result<(), String> {
     {
         yejian_core::atomic_write_file(&path, bytes).map_err(|e| e.to_string())?;
     }
-    #[cfg(target_arch = "wasm32")]
-    crate::platform::download(&name, bytes, "model/gltf-binary")
-        .map_err(|_| tr("模型保存失败", "Could not download the model").to_owned())?;
     Ok(())
 }
 
@@ -223,7 +241,12 @@ impl Garden {
         allow_buddy: bool,
     ) -> bool {
         let before = self.home.buddy;
-        self.greet(now_ms(), ctx.input(|i| i.time));
+        let time = ctx.input(|i| i.time);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(error) = self.export_error.lock().ok().and_then(|mut e| e.take()) {
+            self.say(error, time);
+        }
+        self.greet(now_ms(), time);
         let due = std::mem::take(&mut self.dirty);
         if !self.open {
             let mut visibility_changed = false;
@@ -897,9 +920,25 @@ impl Garden {
         if ui
             .link(tr("保存 3D 模型 (.glb)", "Save 3D model (.glb)"))
             .clicked()
-            && let Err(error) = export_model(s.kind)
         {
-            self.say(error, ui.input(|i| i.time));
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Err(error) = export_model(s.kind) {
+                self.say(error, ui.input(|i| i.time));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let (id, _) = portrait_asset(s.kind);
+                let url = model_asset_path(s.kind);
+                let filename = format!("{id}.glb");
+                crate::platform::download_static_asset(
+                    url,
+                    filename,
+                    "model/gltf-binary",
+                    ui.ctx().clone(),
+                    self.export_error.clone(),
+                    tr("模型保存失败", "Could not download the model").to_owned(),
+                );
+            }
         }
         ui.separator();
         if self.confirm_reset {
