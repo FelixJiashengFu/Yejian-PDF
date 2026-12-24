@@ -36,6 +36,7 @@ impl Air {
     }
 
     /// Text that reads well on this sky.
+    #[allow(dead_code)]
     pub fn ink(self) -> Color32 {
         if self.sky().2 > 0.35 {
             Color32::WHITE

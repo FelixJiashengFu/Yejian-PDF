@@ -435,7 +435,7 @@ fn medal(p: &egui::Painter, rect: Rect, badge: Badge, own: bool, palette: &Yejia
             .collect::<Vec<_>>()
     };
     let (fill, line, ink) = if own {
-        (color(0xd9a53c), color(0xf6dc97), Color32::WHITE)
+        (color(0xd9a53c), color(0xf6dc97), color(0x2b1d06))
     } else {
         (palette.divider, palette.divider, palette.text_muted)
     };

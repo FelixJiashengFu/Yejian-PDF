@@ -474,3 +474,386 @@ fn every_tab_fits_a_phone_and_a_laptop() {
         }
     }
 }
+
+fn srgb_luminance(c: Color32) -> f64 {
+    let channel = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+fn composite_over(fg: Color32, bg: Color32) -> Color32 {
+    let [fr, fg_g, fb, fa] = fg.to_srgba_unmultiplied();
+    let [br, bg_g, bb, _] = bg.to_srgba_unmultiplied();
+    let a = f64::from(fa) / 255.0;
+    let blend = |f: u8, b: u8| (f64::from(f) * a + f64::from(b) * (1.0 - a)).round() as u8;
+    Color32::from_rgb(blend(fr, br), blend(fg_g, bg_g), blend(fb, bb))
+}
+
+fn contrast_ratio(fg: Color32, bg: Color32) -> f64 {
+    let l1 = srgb_luminance(composite_over(fg, bg));
+    let l2 = srgb_luminance(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn has_focus_ring(shapes: &[egui::epaint::ClippedShape], palette: &YejianPalette) -> bool {
+    fn visit(shape: &egui::Shape, accent: Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => {
+                r.stroke.color == accent && (r.stroke.width - 2.0).abs() < 0.01
+            }
+            egui::Shape::Vec(v) => v.iter().any(|s| visit(s, accent)),
+            _ => false,
+        }
+    }
+    shapes.iter().any(|cs| visit(&cs.shape, palette.accent))
+}
+
+fn accesskit_nodes(
+    output: &egui::FullOutput,
+) -> Vec<(egui::accesskit::NodeId, egui::accesskit::Role, Option<String>)> {
+    let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .map(|(id, node)| (*id, node.role(), node.label().map(str::to_owned)))
+        .collect()
+}
+
+fn focus_node(t: &mut TestGarden, target_node: egui::accesskit::NodeId) -> egui::FullOutput {
+    t.frame(vec![Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node,
+            data: None,
+        },
+    )]);
+    t.frame(vec![])
+}
+
+#[test]
+fn buddy_position_controls_nudge_dock_and_save() {
+    let mut t = TestGarden::with_buddy();
+    t.ctx.enable_accesskit();
+    let rect = t.buddy_rect();
+    t.click_at(rect.center());
+    assert!(t.garden.bubble);
+
+    // Dock top-left via single click on corner preset chip.
+    t.click("↖", "↖");
+    assert_eq!((t.garden.home.buddy.x, t.garden.home.buddy.y), (0., 0.));
+    assert!(t.saves >= 1);
+
+    // Dock bottom-right, then bottom-left, then top-right.
+    let before_saves = t.saves;
+    t.click("↘", "↘");
+    assert_eq!((t.garden.home.buddy.x, t.garden.home.buddy.y), (1., 1.));
+    assert!(t.saves > before_saves);
+
+    t.click("↙", "↙");
+    assert_eq!((t.garden.home.buddy.x, t.garden.home.buddy.y), (0., 1.));
+
+    t.click("↗", "↗");
+    assert_eq!((t.garden.home.buddy.x, t.garden.home.buddy.y), (1., 0.));
+
+    // Click directional move buttons via AccessKit bounds.
+    let find_button_center = |t: &mut TestGarden, zh: &str, en: &str| {
+        let out = t.frame(vec![]);
+        let update = out.platform_output.accesskit_update.as_ref().unwrap();
+        let (_, node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label().is_some_and(|l| l == zh || l == en)
+            })
+            .unwrap_or_else(|| panic!("Missing button {en}"));
+        let b = node.bounds().unwrap();
+        pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+    };
+    let left_pos = find_button_center(&mut t, "向左移动伙伴", "Move buddy left");
+    t.click_at(left_pos);
+    assert!(t.garden.home.buddy.x < 0.95);
+
+    let down_pos = find_button_center(&mut t, "向下移动伙伴", "Move buddy down");
+    t.click_at(down_pos);
+    assert!(t.garden.home.buddy.y > 0.05);
+}
+
+#[test]
+fn buddy_arrow_keys_nudge_when_focused_and_consume_in_handles_keyboard() {
+    let mut t = TestGarden::with_buddy();
+    t.ctx.enable_accesskit();
+    let _ = t.buddy_rect();
+
+    // Without focus on the buddy icon, ArrowLeft is NOT consumed by Garden::handles_keyboard.
+    let arrow_event = |key| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    t.time += 0.04;
+    let raw = RawInput {
+        screen_rect: Some(t.screen),
+        time: Some(t.time),
+        events: vec![arrow_event(egui::Key::ArrowLeft)],
+        ..Default::default()
+    };
+    let mut handled_unfocused = false;
+    let mut out = t.ctx.run_ui(raw, |ui| {
+        handled_unfocused = t.garden.handles_keyboard(ui.ctx());
+        t.garden.show(
+            ui.ctx(),
+            &YejianPalette::for_polarity(false),
+            t.screen,
+            true,
+        );
+    });
+    out.textures_delta.clear();
+    assert!(!handled_unfocused);
+    assert_eq!(t.garden.home.buddy.x, 1.0);
+
+    // Focus the buddy icon and press ArrowLeft + ArrowUp; handles_keyboard must consume them.
+    let out = t.frame(vec![]);
+    let buddy_node_id = accesskit_nodes(&out)
+        .into_iter()
+        .find_map(|(id, role, label)| {
+            (role == egui::accesskit::Role::Button
+                && label.as_deref().is_some_and(|l| l.contains('·')))
+            .then_some(id)
+        })
+        .expect("buddy button node");
+    let _ = focus_node(&mut t, buddy_node_id);
+
+    for (key, check) in [
+        (
+            egui::Key::ArrowLeft,
+            Box::new(|b: yejian_core::pet::BuddyLayout| b.x < 0.95)
+                as Box<dyn Fn(yejian_core::pet::BuddyLayout) -> bool>,
+        ),
+        (
+            egui::Key::ArrowUp,
+            Box::new(|b: yejian_core::pet::BuddyLayout| b.y < 0.95),
+        ),
+    ] {
+        t.time += 0.04;
+        let raw = RawInput {
+            screen_rect: Some(t.screen),
+            time: Some(t.time),
+            events: vec![arrow_event(key)],
+            ..Default::default()
+        };
+        let mut handled = false;
+        let mut key_still_pressed = true;
+        let mut saved = false;
+        let mut out = t.ctx.run_ui(raw, |ui| {
+            handled = t.garden.handles_keyboard(ui.ctx());
+            key_still_pressed = ui.ctx().input(|i| i.key_pressed(key));
+            saved = t.garden.show(
+                ui.ctx(),
+                &YejianPalette::for_polarity(false),
+                t.screen,
+                true,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(handled, "{key:?} should be handled when buddy is focused");
+        assert!(
+            !key_still_pressed,
+            "{key:?} should be consumed so reader page turns do not fire"
+        );
+        assert!(saved, "nudge should trigger save");
+        assert!(check(t.garden.home.buddy));
+    }
+}
+
+#[test]
+fn pet_garden_exposes_accesskit_labels_and_focus_rings() {
+    let prev_lang = crate::i18n::lang();
+    let palette = YejianPalette::for_polarity(false);
+
+    for (lang, pet_name_label, zoom_label, stage_hint) in [
+        (
+            crate::i18n::Lang::En,
+            "Pet name",
+            "Reset zoom, 100%",
+            "Drag to turn",
+        ),
+        (
+            crate::i18n::Lang::Zh,
+            "宠物名字",
+            "恢复原始大小，100%",
+            "拖动转身",
+        ),
+    ] {
+        crate::i18n::set_lang(lang);
+        let mut t = TestGarden::new(1024., 760.);
+        t.ctx.enable_accesskit();
+        // Run frames so Modal emits AccessKit children.
+        for _ in 0..3 {
+            t.frame(vec![]);
+        }
+        let out = t.frame(vec![]);
+        let nodes = accesskit_nodes(&out);
+
+        let name_id = nodes
+            .iter()
+            .find_map(|(id, role, label)| {
+                (*role == egui::accesskit::Role::TextInput
+                    && label.as_deref() == Some(pet_name_label))
+                .then_some(*id)
+            })
+            .unwrap_or_else(|| panic!("Missing TextInput label {pet_name_label}"));
+        let zoom_id = nodes
+            .iter()
+            .find_map(|(id, role, label)| {
+                (*role == egui::accesskit::Role::Button && label.as_deref() == Some(zoom_label))
+                    .then_some(*id)
+            })
+            .unwrap_or_else(|| panic!("Missing zoom reset label {zoom_label}"));
+        let stage_id = nodes
+            .iter()
+            .find_map(|(id, role, label)| {
+                (*role == egui::accesskit::Role::Button
+                    && label.as_deref().is_some_and(|l| l.contains(stage_hint)))
+                .then_some(*id)
+            })
+            .unwrap_or_else(|| panic!("Missing stage button containing {stage_hint}"));
+
+        // Verify focus rings paint for stage, zoom reset chip, and name input.
+        for (what, node_id) in [
+            ("stage", stage_id),
+            ("zoom reset", zoom_id),
+            ("pet name", name_id),
+        ] {
+            let focused = focus_node(&mut t, node_id);
+            assert!(
+                has_focus_ring(&focused.shapes, &palette),
+                "expected focus ring on {what} in {lang:?}"
+            );
+        }
+
+        // Adopt and check stat ProgressIndicators + Dew Catch canvas focus ring & timer bar.
+        t.click("领养", "Adopt");
+        for _ in 0..2 {
+            t.frame(vec![]);
+        }
+        let care_out = t.frame(vec![]);
+        let care_nodes = accesskit_nodes(&care_out);
+        let progress_count = care_nodes
+            .iter()
+            .filter(|(_, role, _)| *role == egui::accesskit::Role::ProgressIndicator)
+            .count();
+        assert_eq!(progress_count, 4, "expected 4 stat progress bars");
+
+        // Start Dew Catch and verify timer ProgressIndicator + canvas focus ring.
+        t.garden.preview("catch");
+        for _ in 0..2 {
+            t.frame(vec![]);
+        }
+        let catch_out = t.frame(vec![]);
+        let catch_nodes = accesskit_nodes(&catch_out);
+        assert!(
+            catch_nodes
+                .iter()
+                .any(|(_, role, _)| *role == egui::accesskit::Role::ProgressIndicator),
+            "Dew Catch should expose timer ProgressIndicator"
+        );
+        let catch_canvas_id = catch_nodes
+            .iter()
+            .find_map(|(id, role, label)| {
+                (*role == egui::accesskit::Role::Button
+                    && label
+                        .as_deref()
+                        .is_some_and(|l| l.contains("Dew catch") || l.contains("接露珠")))
+                .then_some(*id)
+            })
+            .expect("Dew Catch canvas button node");
+        let catch_focused = focus_node(&mut t, catch_canvas_id);
+        assert!(
+            has_focus_ring(&catch_focused.shapes, &palette),
+            "Dew Catch canvas should paint focus ring when focused"
+        );
+    }
+
+    crate::i18n::set_lang(prev_lang);
+}
+
+#[test]
+fn pet_garden_contrast_ratios_meet_wcag_aa() {
+    // 1. Stat bar track rims and fills vs dialog_frame in light and dark modes (>= 3:1).
+    for is_dark in [false, true] {
+        let p = YejianPalette::for_polarity(is_dark);
+        let bg = if is_dark {
+            Color32::from_rgb(24, 41, 46)
+        } else {
+            Color32::from_rgb(250, 250, 246)
+        };
+        let rim_cr = contrast_ratio(p.widget_rim(), bg);
+        assert!(
+            rim_cr >= 3.0,
+            "widget_rim contrast {rim_cr:.2} < 3.0 (is_dark={is_dark})"
+        );
+        for (idx, fill) in p.pet_stat_colors().into_iter().enumerate() {
+            let cr = contrast_ratio(fill, bg);
+            assert!(
+                cr >= 3.0,
+                "stat bar {idx} fill contrast {cr:.2} < 3.0 (is_dark={is_dark})"
+            );
+        }
+    }
+
+    // 2. Dew Catch HUD scrim plate over all sky hours (dawn, day, dusk, night).
+    let scrim = Color32::from_rgba_unmultiplied(20, 40, 61, 215);
+    let hud_p = YejianPalette::for_polarity(true);
+    let skies = [
+        ("night", Color32::from_rgb(0x14, 0x28, 0x3d)),
+        ("dawn", Color32::from_rgb(0x93, 0xbb, 0xda)),
+        ("day", Color32::from_rgb(0x9f, 0xd3, 0xe8)),
+        ("dusk", Color32::from_rgb(0x6f, 0x80, 0xb6)),
+    ];
+    for (name, sky) in skies {
+        let plate = composite_over(scrim, sky);
+        let text_cr = contrast_ratio(Color32::WHITE, plate);
+        assert!(
+            text_cr >= 4.5,
+            "Dew Catch HUD white text over {name} scrim: {text_cr:.2} < 4.5"
+        );
+        let accent_cr = contrast_ratio(hud_p.accent, plate);
+        assert!(
+            accent_cr >= 3.0,
+            "Dew Catch normal timer fill over {name} scrim: {accent_cr:.2} < 3.0"
+        );
+        let danger_cr = contrast_ratio(hud_p.danger, plate);
+        assert!(
+            danger_cr >= 3.0,
+            "Dew Catch low timer fill over {name} scrim: {danger_cr:.2} < 3.0"
+        );
+        let rim_cr = contrast_ratio(hud_p.widget_rim(), plate);
+        assert!(
+            rim_cr >= 3.0,
+            "Dew Catch timer track rim over {name} scrim: {rim_cr:.2} < 3.0"
+        );
+    }
+
+    // 3. Earned badge medal ink (#2b1d06) on gold (#d9a53c) >= 4.5:1.
+    let medal_cr = contrast_ratio(
+        Color32::from_rgb(0x2b, 0x1d, 0x06),
+        Color32::from_rgb(0xd9, 0xa5, 0x3c),
+    );
+    assert!(
+        medal_cr >= 4.5,
+        "Earned badge medal contrast {medal_cr:.2} < 4.5"
+    );
+}

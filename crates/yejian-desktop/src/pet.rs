@@ -202,6 +202,7 @@ impl Garden {
 
     /// Suppress reader shortcuts for the whole time the garden is open.
     /// Escape should dismiss a buddy bubble before it can close other controls.
+    /// Arrow keys nudge the Reading Buddy when its icon holds keyboard focus.
     pub fn handles_keyboard(&mut self, ctx: &egui::Context) -> bool {
         if self.open {
             return true;
@@ -209,6 +210,10 @@ impl Garden {
         if self.bubble && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.bubble = false;
+            return true;
+        }
+        if self.buddy_has_focus(ctx) && self.consume_buddy_arrows(ctx) {
+            self.dirty = true;
             return true;
         }
         false
@@ -238,6 +243,7 @@ impl Garden {
                 visibility_changed = self.home.hidden_on != was_hidden;
             } else {
                 self.bubble = false;
+                self.clear_buddy_focus_target();
             }
             return self.motion.save_due(ctx, self.home.buddy != before)
                 || visibility_changed
@@ -331,6 +337,7 @@ impl Garden {
             .stage
             .show(
                 ui,
+                p,
                 s,
                 self.home.reduce_motion,
                 scene::Air::at(now, p.is_dark),
@@ -360,8 +367,10 @@ impl Garden {
             {
                 self.stage.zoom_by(1. / 1.2);
             }
-            if ui
-                .add(egui::Button::new(format!("{:.0}%", self.stage.zoom() * 100.)).frame(false))
+            let pct = (self.stage.zoom() * 100.).round() as i32;
+            let zoom_text = format!("{pct}%");
+            let zoom_label = crate::trf!("恢复原始大小，{pct}%", "Reset zoom, {pct}%");
+            if glass_ui::chip_labeled(ui, None, &zoom_text, &zoom_label, false, p, 28.)
                 .on_hover_text(tr("恢复原始大小", "Reset zoom"))
                 .clicked()
             {
@@ -434,7 +443,7 @@ impl Garden {
             );
             ui.add_space(3.);
             ui.label(tr("给它起个名字", "Give it a name"));
-            let enter = self.edit_name(ui);
+            let enter = self.edit_name(ui, p);
             if primary(ui, p, tr("领养", "Adopt")) || enter {
                 self.adopt(self.pick, now, ui.input(|i| i.time));
             }
@@ -536,14 +545,13 @@ impl Garden {
         );
     }
 
-    fn edit_name(&mut self, ui: &mut Ui) -> bool {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut self.name)
-                .desired_width(ui.available_width())
-                .char_limit(12)
-                .hint_text(self.pick.name(is_en()))
-                .margin(egui::Margin::symmetric(10, 7)),
-        );
+    fn edit_name(&mut self, ui: &mut Ui, p: &YejianPalette) -> bool {
+        let edit = egui::TextEdit::singleline(&mut self.name)
+            .desired_width(ui.available_width())
+            .char_limit(12)
+            .hint_text(self.pick.name(is_en()))
+            .margin(egui::Margin::symmetric(10, 7));
+        let response = glass_ui::labeled_text_edit(ui, edit, tr("宠物名字", "Pet name"), p);
         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
 
@@ -601,29 +609,30 @@ impl Garden {
         let (from, to) = s.thresholds();
         let progress = (s.xp as f64 - from as f64) / (to - from) as f64;
         let today = s.today(&local_day(now));
+        let [full_color, joy_color, energy_color, bond_color] = p.pet_stat_colors();
         for (name, value, color, label) in [
             (
                 tr("饱腹", "Fullness"),
                 s.full,
-                Color32::from_rgb(218, 153, 62),
+                full_color,
                 format!("{:.0}", s.full),
             ),
             (
                 tr("心情", "Joy"),
                 s.joy,
-                Color32::from_rgb(218, 114, 146),
+                joy_color,
                 format!("{:.0}", s.joy),
             ),
             (
                 tr("精力", "Energy"),
                 s.energy,
-                Color32::from_rgb(49, 167, 151),
+                energy_color,
                 format!("{:.0}", s.energy),
             ),
             (
                 tr("亲密度", "Bond"),
                 progress * 100.,
-                Color32::from_rgb(132, 129, 215),
+                bond_color,
                 format!("{} / {to}", s.xp),
             ),
         ] {
@@ -632,25 +641,15 @@ impl Garden {
                     [54., 19.],
                     egui::Label::new(RichText::new(name).size(13.).color(p.text_secondary)),
                 );
-                let (rect, r) = ui.allocate_exact_size(
+                let bar_label = format!("{name} {label}");
+                glass_ui::progress_bar(
+                    ui,
                     vec2((ui.available_width() - 70.).max(24.), 7.),
-                    Sense::hover(),
+                    value as f32 / 100.,
+                    color,
+                    &bar_label,
+                    p,
                 );
-                ui.painter().rect_filled(rect, 4., p.divider);
-                let filled = Rect::from_min_size(
-                    rect.min,
-                    vec2(rect.width() * value as f32 / 100., rect.height()),
-                );
-                if filled.is_positive() {
-                    ui.painter().rect_filled(filled, 4., color);
-                }
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::ProgressIndicator,
-                        true,
-                        format!("{name} {label}"),
-                    )
-                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(label).size(12.5).strong());
                 });
@@ -838,7 +837,7 @@ impl Garden {
             let enter = ui
                 .allocate_ui(vec2((ui.available_width() - 98.).max(90.), 32.), |ui| {
                     ui.set_width(ui.available_width());
-                    self.edit_name(ui)
+                    self.edit_name(ui, p)
                 })
                 .inner;
             if (glass_ui::button(ui, tr("改名", "Rename"), false, p).clicked() || enter)
