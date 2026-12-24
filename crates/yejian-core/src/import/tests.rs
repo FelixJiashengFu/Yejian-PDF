@@ -532,3 +532,139 @@ fn svg_opens_behind_a_long_comment() {
         "inside a book"
     );
 }
+
+#[test]
+fn parts_charges_budget_on_oversized_reads_and_fails_fast() {
+    let big = vec![b'A'; 150];
+    let small = vec![b'B'; 40];
+    let bytes = archive(&[("big.txt", &big), ("small.txt", &small)]);
+    let mut parts = archive::Parts::open_with_limits(&bytes, 100, 250).unwrap();
+
+    // Missing optional resource is skipped without charging budget.
+    assert_eq!(parts.read("missing.txt").unwrap(), None);
+    assert_eq!(parts.left(), 250);
+
+    // Repeated reads of a valid small entry succeed within budget.
+    assert_eq!(parts.read("small.txt").unwrap().as_deref(), Some(&small[..]));
+    assert_eq!(parts.left(), 210);
+    assert_eq!(parts.read("small.txt").unwrap().as_deref(), Some(&small[..]));
+    assert_eq!(parts.left(), 170);
+
+    // Oversized read charges limit + 1 (101) bytes before returning Ok(None).
+    assert_eq!(parts.read("big.txt").unwrap(), None);
+    assert_eq!(parts.left(), 69);
+
+    // Repeated reference to the rejected entry charges without re-decompressing and fails once exhausted.
+    let err = parts.read("big.txt").unwrap_err();
+    assert!(
+        matches!(err, YejianError::Import(ref msg) if msg.contains("decompression limit")),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(parts.left(), 0);
+
+    // Once exhausted, subsequent reads fail fast without opening another entry.
+    let err = parts.read("small.txt").unwrap_err();
+    assert!(
+        matches!(err, YejianError::Import(ref msg) if msg.contains("decompression limit")),
+        "unexpected error: {err:?}"
+    );
+}
+
+fn archive_with_large_entry(
+    files: &[(&str, &[u8])],
+    large_name: &str,
+    large_bytes: usize,
+) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.start_file(large_name, SimpleFileOptions::default())
+        .unwrap();
+    let chunk = [b'A'; 64 * 1024];
+    let mut remaining = large_bytes;
+    while remaining > 0 {
+        let n = remaining.min(chunk.len());
+        zip.write_all(&chunk[..n]).unwrap();
+        remaining -= n;
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn epub_and_docx_reject_repeated_oversized_entries() {
+    let oversized = 161 * 1024 * 1024;
+
+    // Synthetic EPUB with one 161 MiB deflated entry referenced 8 times before ok.xhtml.
+    let itemrefs = "<itemref idref=\"b\"/>".repeat(8);
+    let opf = format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>
+            <item id="b" href="bomb.xhtml" media-type="application/xhtml+xml"/>
+            <item id="ok" href="ok.xhtml" media-type="application/xhtml+xml"/>
+        </manifest><spine>{itemrefs}<itemref idref="ok"/></spine></package>"#
+    );
+    let epub_bytes = archive_with_large_entry(
+        &[
+            ("mimetype", b"application/epub+zip"),
+            (
+                "META-INF/container.xml",
+                br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#,
+            ),
+            ("OEBPS/book.opf", opf.as_bytes()),
+            ("OEBPS/ok.xhtml", b"<html><body><p>OK</p></body></html>"),
+        ],
+        "OEBPS/bomb.xhtml",
+        oversized,
+    );
+    let err = archive::epub(&epub_bytes).err().expect("epub should fail");
+    assert!(
+        matches!(err, YejianError::Import(ref msg) if msg.contains("decompression limit")),
+        "unexpected epub error: {err:?}"
+    );
+
+    // Synthetic DOCX referencing one 161 MiB deflated drawing 8 times.
+    let drawings = r#"<w:p><w:r><w:drawing><a:blip r:embed="p1"/></w:drawing></w:r></w:p>"#.repeat(8);
+    let document = format!(
+        r#"<w:document xmlns:w="w" xmlns:r="r" xmlns:a="a"><w:body>{drawings}<w:p><w:r><w:t>OK</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let docx_bytes = archive_with_large_entry(
+        &[
+            ("word/document.xml", document.as_bytes()),
+            (
+                "word/_rels/document.xml.rels",
+                br#"<Relationships><Relationship Id="p1" Target="media/bomb.png"/></Relationships>"#,
+            ),
+        ],
+        "word/media/bomb.png",
+        oversized,
+    );
+    let err = archive::docx(&docx_bytes).err().expect("docx should fail");
+    assert!(
+        matches!(err, YejianError::Import(ref msg) if msg.contains("decompression limit")),
+        "unexpected docx error: {err:?}"
+    );
+}
+
+#[test]
+fn epub_skips_missing_image_and_allows_repeated_small_image() {
+    let small_png = picture(64, 64, image::ImageFormat::Png);
+    let ch = br#"<html><body><p>Hello</p><img src="img/missing.png"/><img src="img/small.png"/><img src="img/small.png"/></body></html>"#;
+    let bytes = archive(&[
+        ("mimetype", b"application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#,
+        ),
+        (
+            "OEBPS/book.opf",
+            br#"<package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#,
+        ),
+        ("OEBPS/ch.xhtml", ch),
+        ("OEBPS/img/small.png", &small_png),
+    ]);
+    let doc = PdfEngine::hayro_only()
+        .open_bytes(bytes, "images.epub", None)
+        .unwrap();
+    assert!(squeeze(&text(&doc)).contains("Hello"));
+}
