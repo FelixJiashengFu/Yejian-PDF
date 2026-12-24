@@ -1708,7 +1708,11 @@ impl YejianDesktopApp {
             (
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 redo,
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::P),
+                    allow_single_key,
+                ),
             )
         });
         let inking = self
@@ -1808,33 +1812,45 @@ impl YejianDesktopApp {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let no_alt = !i.modifiers.alt;
             let no_cmd = !cmd && no_alt;
-            let zoom_in = (cmd
-                && no_alt
-                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Equals), allow_single_key)
-                || shortcut_pressed_allow_shift(
-                    i.modifiers,
-                    i.key_pressed(egui::Key::Plus),
-                    allow_single_key,
-                );
-            let zoom_out = (cmd && no_alt && i.key_pressed(egui::Key::Minus))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Minus), allow_single_key);
-            let zoom_reset = (cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Num0), allow_single_key);
+            let zoom = crate::shared_ui::match_zoom_shortcuts(i, allow_single_key);
             (
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::B), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::T), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::D), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::F), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::R), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::B),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::T),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::D),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::F),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::R),
+                    allow_single_key,
+                ),
                 allow_single_key && no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::G),
+                    allow_single_key,
+                ),
                 no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
                 no_cmd
                     && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
-                zoom_in,
-                zoom_out,
-                zoom_reset,
+                zoom.zoom_in,
+                zoom.zoom_out,
+                zoom.zoom_reset,
                 no_cmd && i.key_pressed(egui::Key::ArrowUp),
                 no_cmd && i.key_pressed(egui::Key::ArrowDown),
             )
@@ -3394,37 +3410,6 @@ fn paint_panel_glass(ui: &egui::Ui, palette: &YejianPalette) {
     glass_ui::paint_resting_glass(ui, palette.glass(glass::Surface::Panel), card);
 }
 
-/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
-/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
-fn shortcut_pressed(
-    modifiers: egui::Modifiers,
-    key_pressed: bool,
-    single_key_shortcuts: bool,
-) -> bool {
-    if !key_pressed || modifiers.command || modifiers.ctrl {
-        return false;
-    }
-    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
-    let alt_shift = modifiers.alt && modifiers.shift;
-    bare || alt_shift
-}
-
-/// Variant of [`shortcut_pressed`] for keys that may require `Shift` on standard keyboard layouts
-/// (such as `+` via `Shift+=`): bare or `Shift+<key>` when `single_key_shortcuts` is enabled,
-/// or `Alt+Shift+<key>` regardless of the bare-key toggle.
-fn shortcut_pressed_allow_shift(
-    modifiers: egui::Modifiers,
-    key_pressed: bool,
-    single_key_shortcuts: bool,
-) -> bool {
-    if !key_pressed || modifiers.command || modifiers.ctrl {
-        return false;
-    }
-    let bare = single_key_shortcuts && !modifiers.alt;
-    let alt_shift = modifiers.alt && modifiers.shift;
-    bare || alt_shift
-}
-
 /// Pages dissolve into the backdrop where the viewport clips them (a scroll edge effect),
 /// so no hard cut shows between the glass toolbar and the reading canvas.
 fn paint_scroll_edge_fades(
@@ -4086,38 +4071,6 @@ mod tests {
             app.handle_keyboard_shortcuts(ui.ctx());
         });
         out.textures_delta.clear();
-    }
-
-    #[test]
-    fn desktop_shortcut_pressed_respects_single_key_and_alt_shift_fallback() {
-        let none = egui::Modifiers::NONE;
-        let shift = egui::Modifiers {
-            shift: true,
-            ..Default::default()
-        };
-        let alt_shift = egui::Modifiers {
-            alt: true,
-            shift: true,
-            ..Default::default()
-        };
-        let ctrl = egui::Modifiers {
-            ctrl: true,
-            ..Default::default()
-        };
-
-        assert!(shortcut_pressed(none, true, true));
-        assert!(!shortcut_pressed(shift, true, true));
-        assert!(shortcut_pressed(alt_shift, true, true));
-        assert!(!shortcut_pressed(ctrl, true, true));
-
-        assert!(!shortcut_pressed(none, true, false));
-        assert!(shortcut_pressed(alt_shift, true, false));
-
-        assert!(shortcut_pressed_allow_shift(none, true, true));
-        assert!(shortcut_pressed_allow_shift(shift, true, true));
-        assert!(!shortcut_pressed_allow_shift(none, true, false));
-        assert!(!shortcut_pressed_allow_shift(shift, true, false));
-        assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
     }
 
     #[test]

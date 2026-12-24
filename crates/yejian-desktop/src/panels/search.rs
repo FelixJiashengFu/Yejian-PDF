@@ -1,6 +1,6 @@
 //! Floating full-text search. The input stays put as the count and the list change.
 
-use eframe::egui::{self, Align2, FontId, Margin, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Margin, RichText, Ui, pos2};
 
 use crate::glass_ui;
 use crate::i18n::tr;
@@ -229,124 +229,33 @@ fn show_results(
         .max_height(height)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
+            let row_style = crate::shared_ui::SearchSnippetRowStyle {
+                row_height: 36.0,
+                row_width_inset: 5.0,
+                min_row_width: None,
+                badge_left_offset: 9.0,
+                badge_font_size: 11.5,
+                snippet_left_min_offset: 52.0,
+                snippet_font_size: 12.5,
+                pointing_hand_on_hover: false,
+            };
+            let query_trim = search.query.trim();
             for (i, hit) in search.flat_hits.iter().enumerate() {
-                let active = i == idx;
-                let (r, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width() - 5.0, 36.0), Sense::click());
-                if active && follow {
-                    resp.scroll_to_me(None);
-                }
-                if !ui.is_rect_visible(r) {
-                    continue;
-                }
-                if active || resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(
-                        r,
-                        8,
-                        if active {
-                            palette.accent.gamma_multiply(0.13)
-                        } else {
-                            palette.card_hover
-                        },
-                    );
-                }
-                let page = format!("P.{}", hit.page);
-                let page_rect = ui.painter().text(
-                    pos2(r.left() + 9.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    page,
-                    FontId::monospace(11.5),
-                    if active {
-                        palette.accent
-                    } else {
-                        palette.text_secondary
-                    },
-                );
-                let clip = Rect::from_min_max(
-                    pos2((r.left() + 52.0).max(page_rect.right() + 8.0), r.top()),
-                    pos2(r.right() - 8.0, r.bottom()),
-                );
-                let painter = ui.painter().with_clip_rect(clip);
-                let mut job = egui::text::LayoutJob::default();
-                let style = egui::TextFormat {
-                    font_id: FontId::proportional(12.5),
-                    color: palette.text_primary,
-                    ..Default::default()
-                };
-                let snippet = &hit.snippet;
-                // Keep the hit on screen even when the left context is a long CJK phrase.
-                let span = (!search.regex)
-                    .then(|| literal_span(snippet, search.query.trim(), search.case_sensitive))
-                    .flatten();
-                let start = span.as_ref().map_or(0, |s| s.start);
-                let end = span.as_ref().map_or(0, |s| s.end);
-                let prefix = &snippet[..start];
-                let prefix_width = painter
-                    .layout_no_wrap(prefix.to_owned(), style.font_id.clone(), style.color)
-                    .size()
-                    .x;
-                job.append(prefix, 0.0, style.clone());
-                if end > start {
-                    job.append(
-                        &snippet[start..end],
-                        0.0,
-                        egui::TextFormat {
-                            background: palette.search_fill,
-                            ..style.clone()
-                        },
-                    );
-                }
-                job.append(&snippet[end..], 0.0, style);
-                let galley = painter.layout_job(job);
-                let offset = (prefix_width - clip.width() * 0.3)
-                    .clamp(0.0, (galley.size().x - clip.width()).max(0.0));
-                painter.galley(
-                    pos2(
-                        clip.left() - offset,
-                        clip.center().y - galley.size().y * 0.5,
-                    ),
-                    galley,
-                    palette.text_primary,
-                );
-                if resp.on_hover_text(snippet).clicked() {
+                let page_badge = format!("P.{}", hit.page);
+                if crate::shared_ui::render_search_snippet_row(
+                    ui,
+                    &page_badge,
+                    &hit.snippet,
+                    query_trim,
+                    search.regex,
+                    search.case_sensitive,
+                    i == idx,
+                    follow,
+                    &row_style,
+                    palette,
+                ) {
                     actions.push(SearchAction::JumpToHit(i));
                 }
             }
         });
-}
-
-fn literal_span(
-    snippet: &str,
-    query: &str,
-    case_sensitive: bool,
-) -> Option<std::ops::Range<usize>> {
-    if query.is_empty() {
-        return None;
-    }
-    // ASCII folding keeps UTF-8 byte offsets intact. If a Unicode case fold changes
-    // length, leave the snippet as-is and let the PDF's search rectangles locate it.
-    let start = if case_sensitive {
-        snippet.find(query)
-    } else {
-        snippet
-            .to_ascii_lowercase()
-            .find(&query.to_ascii_lowercase())
-    }?;
-    Some(start..start + query.len())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn literal_hit_ranges_preserve_multibyte_boundaries() {
-        let text = "…云端读 PDF，慢一点。";
-        assert_eq!(
-            &text[literal_span(text, "读 pdf", false).unwrap()],
-            "读 PDF"
-        );
-        assert!(literal_span(text, "pdf", true).is_none());
-        assert!(literal_span(text, "", false).is_none());
-    }
 }
