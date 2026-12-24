@@ -11,7 +11,13 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use crate::i18n::Lang;
+use crate::sound::Cue;
 use yejian_core::pet::{Action, Decor, Kind, Outfit};
+use yejian_core::{FlightStage, FlyerTier, FocusTag, PassportStamp};
+
+#[cfg(target_arch = "wasm32")]
+#[path = "a11y_flight.rs"]
+mod flight_bridge;
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
@@ -141,10 +147,35 @@ pub enum A11yAction {
     RotateCw,
     CloseFlight,
     SelectFlightTab(A11yFlightTab),
+    FlightSetFrom(String),
+    FlightSetTo(String),
+    FlightSwapRoute,
+    FlightRandomRoute,
+    FlightToggleMystery,
+    FlightMatchDuration,
+    FlightSetDuration(u32),
+    FlightSetTag(FocusTag),
+    FlightSetSeatsOpen(bool),
+    FlightSetSeat(String),
+    FlightSetAutoHide(bool),
     FlightTakeoff,
+    FlightSetWindowView(bool),
     FlightTogglePause,
+    FlightRequestAbort,
+    FlightCancelAbort,
+    FlightConfirmDivert,
+    FlightConfirmDiscard,
+    #[allow(dead_code)]
     FlightEnd,
+    FlightLandedCollect,
+    FlightLandedOpenPassport,
+    FlightDeleteRecord(String),
     FlightExportMarkdown,
+    FlightSetSoundEnabled(bool),
+    FlightSetSoundVolume(u32),
+    FlightSetSoundCabin(bool),
+    FlightSetSoundReading(bool),
+    FlightPreviewCue(Cue),
     ToggleDrawer,
     CloseDrawer,
     SelectDrawerTab(A11yDrawerTab),
@@ -260,6 +291,74 @@ pub struct FailedPageSnapshot {
     pub error: String,
 }
 
+/// Snapshot of a landed Focus Flight celebration screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightLandedSnapshot {
+    pub flight_number: String,
+    pub from_iata: String,
+    pub to_iata: String,
+    pub seat: String,
+    pub mystery: bool,
+    pub distance_km_rounded: u32,
+    pub actual_mins: u64,
+    pub pages_read: u32,
+    pub is_new_city: bool,
+    pub upgraded_tier: Option<FlyerTier>,
+}
+
+/// Snapshot of the Frequent-Flyer Passport tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightPassportSnapshot {
+    pub tier: FlyerTier,
+    pub next_tier_remaining_km: Option<u32>,
+    pub total_distance_km_rounded: u32,
+    pub total_focus_secs: u64,
+    pub completed_flights: u32,
+    pub unique_cities: usize,
+    pub stamps: Vec<PassportStamp>,
+}
+
+impl Default for FlightPassportSnapshot {
+    fn default() -> Self {
+        Self {
+            tier: FlyerTier::Bronze,
+            next_tier_remaining_km: None,
+            total_distance_km_rounded: 0,
+            total_focus_secs: 0,
+            completed_flights: 0,
+            unique_cities: 0,
+            stamps: Vec::new(),
+        }
+    }
+}
+
+/// Snapshot of one logged Focus Flight record for the Log tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlightRecordSnapshot {
+    pub id: String,
+    pub flight_number: String,
+    pub from_iata: String,
+    pub to_iata: String,
+    pub seat: String,
+    pub tag: FocusTag,
+    pub date: String,
+    pub actual_mins: u64,
+    pub distance_km_rounded: u32,
+    pub pages_read: u32,
+    pub completed: bool,
+    pub doc_title: Option<String>,
+}
+
+/// Snapshot of the Focus Flight Sound tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlightSoundSnapshot {
+    pub enabled: bool,
+    pub volume: u8,
+    pub cabin: bool,
+    pub reading: bool,
+    pub audio_unavailable: bool,
+}
+
 /// Structured snapshot for the Focus Flight modal dialog.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FlightModalSnapshot {
@@ -267,10 +366,33 @@ pub struct FlightModalSnapshot {
     pub from_iata: String,
     pub to_iata: String,
     pub duration_mins: u32,
+    pub seat: String,
+    pub tag: FocusTag,
+    pub mystery_mode: bool,
+    pub auto_hide_on_takeoff: bool,
+    pub seats_open: bool,
+    pub recommended_mins: u32,
+    pub window_view: bool,
     pub paused: bool,
+    pub confirm_abort: bool,
     pub remaining_secs: u64,
+    pub active_flight_number: String,
+    pub active_seat: String,
+    pub active_mystery: bool,
+    pub active_stage: Option<FlightStage>,
+    pub altitude_m: u32,
+    pub flight_level: u32,
+    pub ground_speed_kmh: u32,
+    pub flown_km_rounded: u32,
+    pub total_km_rounded: u32,
+    pub pages_read: usize,
+    pub active_doc_title: Option<String>,
     pub has_landed: bool,
+    pub landed: Option<FlightLandedSnapshot>,
     pub record_count: usize,
+    pub passport: FlightPassportSnapshot,
+    pub records: Vec<FlightRecordSnapshot>,
+    pub sound: FlightSoundSnapshot,
 }
 
 /// Monotonic screen-reader live-region announcement owned by `WebReaderApp` and mirrored
@@ -307,6 +429,58 @@ pub fn format_live_region_text(text: &str, previous_rendered: Option<&str>) -> S
     } else {
         text.to_string()
     }
+}
+
+/// Target DOM ID for a live-region announcement (`#yejian_a11y_alert` for assertive,
+/// `#yejian_a11y_status` for polite) so `role` and `aria-live` never mutate at runtime.
+pub const fn live_region_target_id(assertive: bool) -> &'static str {
+    if assertive {
+        "yejian_a11y_alert"
+    } else {
+        "yejian_a11y_status"
+    }
+}
+
+/// Tracks the last rendered text independently for the polite and assertive live regions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveRegionTracker {
+    last_polite_rendered: Option<String>,
+    last_assertive_rendered: Option<String>,
+}
+
+impl LiveRegionTracker {
+    /// Route an announcement to its persistent live region and compute its deduplicated text.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn route(&mut self, announcement: &StatusAnnouncement) -> (&'static str, String) {
+        let target_id = live_region_target_id(announcement.assertive);
+        let slot = if announcement.assertive {
+            &mut self.last_assertive_rendered
+        } else {
+            &mut self.last_polite_rendered
+        };
+        let rendered = format_live_region_text(&announcement.text, slot.as_deref());
+        *slot = Some(rendered.clone());
+        (target_id, rendered)
+    }
+}
+
+/// Compute `(aria_checked, tabindex)` for an Ink toolbar brush radio button.
+///
+/// While `erasing` is true, no brush is checked (`aria-checked="false"`), but the last selected
+/// brush retains `tabindex="0"` so keyboard users can always re-enter `#yejian_a11y_ink_brushes`.
+pub fn ink_brush_roving_state(
+    brush: usize,
+    erasing: bool,
+    index: usize,
+    count: usize,
+) -> (bool, &'static str) {
+    let active = if count == 0 {
+        0
+    } else {
+        brush.min(count - 1)
+    };
+    let checked = !erasing && index == active;
+    (checked, roving_tabindex(index, active))
 }
 
 /// Keyboard navigation intent inside an ARIA `tablist` or `radiogroup`.
@@ -510,7 +684,7 @@ pub struct A11yBridge {
     document: web_sys::Document,
     inbox: A11yInbox,
     last: Option<A11ySnapshot>,
-    last_status_rendered: Option<String>,
+    live_regions: LiveRegionTracker,
     initialized: bool,
     return_focus_id: Option<String>,
 }
@@ -522,7 +696,7 @@ impl A11yBridge {
             document,
             inbox: A11yInbox::default(),
             last: None,
-            last_status_rendered: None,
+            live_regions: LiveRegionTracker::default(),
             initialized: false,
             return_focus_id: None,
         }
@@ -765,7 +939,14 @@ impl A11yBridge {
                     let _ = self.ensure_button(&tb, "yejian_a11y_ink_toggle", A11yAction::ToggleInk);
                     let _ = self.ensure_button(&tb, "yejian_a11y_rotate_cw", A11yAction::RotateCw);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_out", A11yAction::ZoomOut);
-                    let _ = self.ensure_range(&tb, "yejian_a11y_zoom_slider", 50, 400, 10);
+                    let _ = self.ensure_range(
+                        &tb,
+                        "yejian_a11y_zoom_slider",
+                        50,
+                        400,
+                        10,
+                        A11yAction::SetZoomPercent,
+                    );
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_in", A11yAction::ZoomIn);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_fit", A11yAction::ZoomFit);
                 }
@@ -912,33 +1093,15 @@ impl A11yBridge {
         }
 
         if let Some(ink_tb) = self.el("yejian_a11y_ink_toolbar") {
-            if let Some(brush_group) =
-                self.ensure_el(&ink_tb, "div", "yejian_a11y_ink_brushes", None)
-            {
-                let _ = brush_group.set_attribute("role", "radiogroup");
-                for i in 0..crate::ink::BRUSHES.len() {
-                    let id = format!("yejian_a11y_ink_brush_{i}");
-                    if let Some(btn) =
-                        self.ensure_button(&brush_group, &id, A11yAction::SelectInkBrush(i))
-                    {
-                        let _ = btn.set_attribute("role", "radio");
-                    }
-                }
-            }
+            let brush_items: Vec<(String, A11yAction)> = (0..crate::ink::BRUSHES.len())
+                .map(|i| (format!("yejian_a11y_ink_brush_{i}"), A11yAction::SelectInkBrush(i)))
+                .collect();
+            let _ = self.ensure_roving_radiogroup(&ink_tb, "yejian_a11y_ink_brushes", &brush_items);
             let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_eraser", A11yAction::ToggleInkEraser);
-            if let Some(size_group) =
-                self.ensure_el(&ink_tb, "div", "yejian_a11y_ink_sizes", None)
-            {
-                let _ = size_group.set_attribute("role", "radiogroup");
-                for i in 0..crate::ink::SIZES.len() {
-                    let id = format!("yejian_a11y_ink_size_{i}");
-                    if let Some(btn) =
-                        self.ensure_button(&size_group, &id, A11yAction::SelectInkSize(i))
-                    {
-                        let _ = btn.set_attribute("role", "radio");
-                    }
-                }
-            }
+            let size_items: Vec<(String, A11yAction)> = (0..crate::ink::SIZES.len())
+                .map(|i| (format!("yejian_a11y_ink_size_{i}"), A11yAction::SelectInkSize(i)))
+                .collect();
+            let _ = self.ensure_roving_radiogroup(&ink_tb, "yejian_a11y_ink_sizes", &size_items);
             let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_undo", A11yAction::InkUndo);
             let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_redo", A11yAction::InkRedo);
             let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_clear", A11yAction::RequestClearPage);
@@ -1072,32 +1235,7 @@ impl A11yBridge {
                 "yejian_a11y_flight_title",
                 A11yAction::CloseFlight,
             ) {
-                let _ = self.ensure_el(&dlg, "h2", "yejian_a11y_flight_title", Some("a11y-sr"));
-                let _ = self.ensure_el(&dlg, "p", "yejian_a11y_flight_summary", Some("a11y-sr"));
-                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_close", A11yAction::CloseFlight);
-                if let Some(tabs) = self.ensure_el(&dlg, "div", "yejian_a11y_flight_tabs", None) {
-                    let _ = tabs.set_attribute("role", "tablist");
-                    for (id, tab) in [
-                        ("yejian_a11y_flight_tab_flight", A11yFlightTab::Flight),
-                        ("yejian_a11y_flight_tab_passport", A11yFlightTab::Passport),
-                        ("yejian_a11y_flight_tab_log", A11yFlightTab::Log),
-                        ("yejian_a11y_flight_tab_sound", A11yFlightTab::Sound),
-                    ] {
-                        if let Some(btn) =
-                            self.ensure_button(&tabs, id, A11yAction::SelectFlightTab(tab))
-                        {
-                            let _ = btn.set_attribute("role", "tab");
-                        }
-                    }
-                }
-                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_takeoff", A11yAction::FlightTakeoff);
-                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_pause", A11yAction::FlightTogglePause);
-                let _ = self.ensure_button(&dlg, "yejian_a11y_flight_end", A11yAction::FlightEnd);
-                let _ = self.ensure_button(
-                    &dlg,
-                    "yejian_a11y_flight_export_md",
-                    A11yAction::FlightExportMarkdown,
-                );
+                self.init_flight_dom(&dlg);
             }
         }
     }
@@ -1757,36 +1895,46 @@ impl A11yBridge {
             return;
         }
         let ink = &s.ink_toolbar;
-        if let Some(group) = self.el("yejian_a11y_ink_brushes") {
-            let _ = group.set_attribute("aria-label", pick(l, "画笔颜色", "Brush color"));
-        }
-        for (i, brush) in crate::ink::BRUSHES.iter().enumerate() {
-            let id = format!("yejian_a11y_ink_brush_{i}");
-            if let Some(btn) = self.el(&id) {
-                btn.set_text_content(Some(pick(l, brush.name_zh, brush.name_en)));
-                let checked = !ink.erasing && ink.brush == i;
-                let _ = btn.set_attribute("aria-checked", bool_str(checked));
-            }
-        }
+        let brush_count = crate::ink::BRUSHES.len();
+        let active_brush = ink.brush.min(brush_count.saturating_sub(1));
+        let brush_entries: Vec<(String, &str, bool)> = crate::ink::BRUSHES
+            .iter()
+            .enumerate()
+            .map(|(i, brush)| {
+                let (checked, _) = ink_brush_roving_state(ink.brush, ink.erasing, i, brush_count);
+                (
+                    format!("yejian_a11y_ink_brush_{i}"),
+                    pick(l, brush.name_zh, brush.name_en),
+                    checked,
+                )
+            })
+            .collect();
+        let brush_refs: Vec<(&str, &str, bool)> = brush_entries
+            .iter()
+            .map(|(id, label, checked)| (id.as_str(), *label, *checked))
+            .collect();
+        self.sync_roving_radiogroup(
+            "yejian_a11y_ink_brushes",
+            pick(l, "画笔颜色", "Brush color"),
+            &brush_refs,
+            active_brush,
+        );
         if let Some(btn) = self.el("yejian_a11y_ink_eraser") {
             btn.set_text_content(Some(pick(l, "橡皮擦", "Eraser")));
             let _ = btn.set_attribute("aria-pressed", bool_str(ink.erasing));
         }
-        if let Some(group) = self.el("yejian_a11y_ink_sizes") {
-            let _ = group.set_attribute("aria-label", pick(l, "笔迹粗细", "Stroke size"));
-        }
-        let size_labels = [
-            (0usize, "细", "S"),
-            (1usize, "中", "M"),
-            (2usize, "粗", "L"),
+        let active_size = ink.size.min(crate::ink::SIZES.len().saturating_sub(1));
+        let size_items = [
+            ("yejian_a11y_ink_size_0", pick(l, "细", "S"), active_size == 0),
+            ("yejian_a11y_ink_size_1", pick(l, "中", "M"), active_size == 1),
+            ("yejian_a11y_ink_size_2", pick(l, "粗", "L"), active_size == 2),
         ];
-        for (i, zh, en) in size_labels {
-            let id = format!("yejian_a11y_ink_size_{i}");
-            if let Some(btn) = self.el(&id) {
-                btn.set_text_content(Some(pick(l, zh, en)));
-                let _ = btn.set_attribute("aria-checked", bool_str(ink.size.min(2) == i));
-            }
-        }
+        self.sync_roving_radiogroup(
+            "yejian_a11y_ink_sizes",
+            pick(l, "笔迹粗细", "Stroke size"),
+            &size_items,
+            active_size,
+        );
         if let Some(btn) = self.el("yejian_a11y_ink_undo") {
             btn.set_text_content(Some(pick(l, "撤销本页操作", "Undo on this page")));
             set_disabled(&btn, !ink.can_undo);
@@ -1928,101 +2076,6 @@ impl A11yBridge {
         set_dialog_open(&dlg, true);
     }
 
-    fn sync_flight_modal(&self, s: &A11ySnapshot) {
-        let l = s.lang;
-        let Some(dlg) = self.el("yejian_a11y_flight_dialog") else {
-            return;
-        };
-        if !s.flight_open {
-            set_dialog_open(&dlg, false);
-            return;
-        }
-        let fm = &s.flight_modal;
-        if let Some(title) = self.el("yejian_a11y_flight_title") {
-            title.set_text_content(Some(pick(l, "专注飞行", "Focus Flight")));
-        }
-        if let Some(summary) = self.el("yejian_a11y_flight_summary") {
-            let text = if s.flight_flying {
-                let mins = fm.remaining_secs / 60;
-                let secs = fm.remaining_secs % 60;
-                match (l, fm.paused) {
-                    (Lang::Zh, true) => format!(
-                        "航线 {} → {}，已暂停，剩余 {:02}:{:02}",
-                        fm.from_iata, fm.to_iata, mins, secs
-                    ),
-                    (Lang::Zh, false) => format!(
-                        "航线 {} → {}，飞行中，剩余 {:02}:{:02}",
-                        fm.from_iata, fm.to_iata, mins, secs
-                    ),
-                    (Lang::En, true) => format!(
-                        "Route {} to {}, paused, {:02}:{:02} remaining",
-                        fm.from_iata, fm.to_iata, mins, secs
-                    ),
-                    (Lang::En, false) => format!(
-                        "Route {} to {}, airborne, {:02}:{:02} remaining",
-                        fm.from_iata, fm.to_iata, mins, secs
-                    ),
-                }
-            } else if fm.has_landed {
-                match l {
-                    Lang::Zh => format!("已完成航程 {} → {}", fm.from_iata, fm.to_iata),
-                    Lang::En => format!("Landed {} to {}", fm.from_iata, fm.to_iata),
-                }
-            } else {
-                match l {
-                    Lang::Zh => format!(
-                        "航线 {} → {}，计划专注 {} 分钟，已记录 {} 次航程",
-                        fm.from_iata, fm.to_iata, fm.duration_mins, fm.record_count
-                    ),
-                    Lang::En => format!(
-                        "Route {} to {}, {} min focus, {} flights logged",
-                        fm.from_iata, fm.to_iata, fm.duration_mins, fm.record_count
-                    ),
-                }
-            };
-            summary.set_text_content(Some(&text));
-        }
-        if let Some(btn) = self.el("yejian_a11y_flight_close") {
-            btn.set_text_content(Some(pick(l, "关闭专注飞行", "Close Focus Flight")));
-        }
-        if let Some(tabs) = self.el("yejian_a11y_flight_tabs") {
-            let _ = tabs.set_attribute("aria-label", pick(l, "专注飞行标签页", "Focus Flight sections"));
-        }
-        for (id, tab, zh, en) in [
-            ("yejian_a11y_flight_tab_flight", A11yFlightTab::Flight, "航班", "Flight"),
-            ("yejian_a11y_flight_tab_passport", A11yFlightTab::Passport, "护照", "Passport"),
-            ("yejian_a11y_flight_tab_log", A11yFlightTab::Log, "日志", "Log"),
-            ("yejian_a11y_flight_tab_sound", A11yFlightTab::Sound, "声景", "Sound"),
-        ] {
-            if let Some(btn) = self.el(id) {
-                btn.set_text_content(Some(pick(l, zh, en)));
-                let _ = btn.set_attribute("aria-selected", bool_str(fm.tab == tab));
-            }
-        }
-        if let Some(btn) = self.el("yejian_a11y_flight_takeoff") {
-            btn.set_text_content(Some(pick(l, "起飞", "Take off")));
-            set_hidden(&btn, s.flight_flying);
-        }
-        if let Some(btn) = self.el("yejian_a11y_flight_pause") {
-            let label = if fm.paused {
-                pick(l, "继续飞行", "Resume flight")
-            } else {
-                pick(l, "暂停飞行", "Pause flight")
-            };
-            btn.set_text_content(Some(label));
-            set_hidden(&btn, !s.flight_flying);
-        }
-        if let Some(btn) = self.el("yejian_a11y_flight_end") {
-            btn.set_text_content(Some(pick(l, "结束航程", "End flight")));
-            set_hidden(&btn, !s.flight_flying);
-        }
-        if let Some(btn) = self.el("yejian_a11y_flight_export_md") {
-            btn.set_text_content(Some(pick(l, "导出 Markdown 日志", "Export Markdown log")));
-            set_disabled(&btn, fm.record_count == 0);
-        }
-        set_dialog_open(&dlg, true);
-    }
-
     fn sync_switch(&self, id: &str, label: &str, checked: bool) {
         let Some(el) = self.el(id) else { return };
         let _ = el.set_attribute("aria-label", label);
@@ -2035,24 +2088,14 @@ impl A11yBridge {
     }
 
     fn sync_status(&mut self, announcement: &StatusAnnouncement) {
-        let Some(status) = self.el("yejian_a11y_status") else {
+        let (target_id, rendered) = self.live_regions.route(announcement);
+        let Some(region) = self.el(target_id) else {
             return;
         };
-        let (role, live) = if announcement.assertive {
-            ("alert", "assertive")
-        } else {
-            ("status", "polite")
-        };
-        let _ = status.set_attribute("role", role);
-        let _ = status.set_attribute("aria-live", live);
-
-        let rendered =
-            format_live_region_text(&announcement.text, self.last_status_rendered.as_deref());
-        if status.text_content().as_deref() == Some(announcement.text.as_str()) {
-            status.set_text_content(Some(""));
+        if region.text_content().as_deref() == Some(announcement.text.as_str()) {
+            region.set_text_content(Some(""));
         }
-        status.set_text_content(Some(&rendered));
-        self.last_status_rendered = Some(rendered);
+        region.set_text_content(Some(&rendered));
     }
 
     fn set_inert_siblings(&self, modal_open: bool) {
@@ -2323,6 +2366,7 @@ impl A11yBridge {
         min: u32,
         max: u32,
         step: u32,
+        make_action: fn(u32) -> A11yAction,
     ) -> Option<web_sys::Element> {
         if let Some(existing) = self.el(id) {
             return Some(existing);
@@ -2342,7 +2386,7 @@ impl A11yBridge {
                         wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(target)
                     && let Ok(val) = input.value().parse::<u32>()
                 {
-                    inbox.push(A11yAction::SetZoomPercent(val));
+                    inbox.push(make_action(val));
                 }
             },
         );
@@ -2350,6 +2394,250 @@ impl A11yBridge {
         cb.forget();
         let _ = parent.append_child(&el);
         Some(el)
+    }
+
+    fn ensure_select(
+        &self,
+        parent: &web_sys::Element,
+        id: &str,
+        make_action: fn(String) -> A11yAction,
+    ) -> Option<web_sys::Element> {
+        if let Some(existing) = self.el(id) {
+            return Some(existing);
+        }
+        let el = self.document.create_element("select").ok()?;
+        let _ = el.set_attribute("id", id);
+        let _ = el.set_attribute("class", "a11y-sr");
+        let inbox = self.inbox.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |ev: web_sys::Event| {
+                if let Some(target) = ev.target()
+                    && let Ok(select) =
+                        wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlSelectElement>(target)
+                {
+                    inbox.push(make_action(select.value()));
+                }
+            },
+        );
+        let _ = el.add_event_listener_with_callback(
+            "change",
+            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+        );
+        cb.forget();
+        let _ = parent.append_child(&el);
+        Some(el)
+    }
+
+    fn sync_select_flat_options(
+        &self,
+        id: &str,
+        label: &str,
+        options: &[(String, String)],
+        selected: &str,
+    ) {
+        let Some(el) = self.el(id) else {
+            return;
+        };
+        let _ = el.set_attribute("aria-label", label);
+        let mut needs_rebuild = el.child_element_count() as usize != options.len();
+        if !needs_rebuild {
+            let mut child = el.first_element_child();
+            for (val, text) in options {
+                let Some(opt) = child else {
+                    needs_rebuild = true;
+                    break;
+                };
+                if opt.get_attribute("value").as_deref() != Some(val.as_str())
+                    || opt.text_content().as_deref() != Some(text.as_str())
+                {
+                    needs_rebuild = true;
+                    break;
+                }
+                child = opt.next_element_sibling();
+            }
+        }
+        if needs_rebuild {
+            while let Some(child) = el.first_child() {
+                let _ = el.remove_child(&child);
+            }
+            for (val, text) in options {
+                if let Ok(opt) = self.document.create_element("option") {
+                    let _ = opt.set_attribute("value", val);
+                    opt.set_text_content(Some(text));
+                    let _ = el.append_child(&opt);
+                }
+            }
+        }
+        if let Ok(select) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlSelectElement>(el)
+            && select.value() != selected
+        {
+            select.set_value(selected);
+        }
+    }
+
+    fn sync_select_grouped_options(
+        &self,
+        id: &str,
+        label: &str,
+        groups: &[(String, Vec<(String, String)>)],
+        selected: &str,
+    ) {
+        let Some(el) = self.el(id) else {
+            return;
+        };
+        let _ = el.set_attribute("aria-label", label);
+        let mut needs_rebuild = el.child_element_count() as usize != groups.len();
+        if !needs_rebuild {
+            let mut grp_child = el.first_element_child();
+            for (grp_label, opts) in groups {
+                let Some(grp_el) = grp_child else {
+                    needs_rebuild = true;
+                    break;
+                };
+                if grp_el.get_attribute("label").as_deref() != Some(grp_label.as_str())
+                    || grp_el.child_element_count() as usize != opts.len()
+                {
+                    needs_rebuild = true;
+                    break;
+                }
+                let mut opt_child = grp_el.first_element_child();
+                for (val, text) in opts {
+                    let Some(opt_el) = opt_child else {
+                        needs_rebuild = true;
+                        break;
+                    };
+                    if opt_el.get_attribute("value").as_deref() != Some(val.as_str())
+                        || opt_el.text_content().as_deref() != Some(text.as_str())
+                    {
+                        needs_rebuild = true;
+                        break;
+                    }
+                    opt_child = opt_el.next_element_sibling();
+                }
+                if needs_rebuild {
+                    break;
+                }
+                grp_child = grp_el.next_element_sibling();
+            }
+        }
+        if needs_rebuild {
+            while let Some(child) = el.first_child() {
+                let _ = el.remove_child(&child);
+            }
+            for (grp_label, opts) in groups {
+                if let Ok(grp_el) = self.document.create_element("optgroup") {
+                    let _ = grp_el.set_attribute("label", grp_label);
+                    for (val, text) in opts {
+                        if let Ok(opt_el) = self.document.create_element("option") {
+                            let _ = opt_el.set_attribute("value", val);
+                            opt_el.set_text_content(Some(text));
+                            let _ = grp_el.append_child(&opt_el);
+                        }
+                    }
+                    let _ = el.append_child(&grp_el);
+                }
+            }
+        }
+        if let Ok(select) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlSelectElement>(el)
+            && select.value() != selected
+        {
+            select.set_value(selected);
+        }
+    }
+
+    fn ensure_roving_radiogroup(
+        &self,
+        parent: &web_sys::Element,
+        id: &str,
+        items: &[(String, A11yAction)],
+    ) -> Option<web_sys::Element> {
+        if let Some(existing) = self.el(id) {
+            return Some(existing);
+        }
+        let group = self.ensure_el(parent, "div", id, None)?;
+        let _ = group.set_attribute("role", "radiogroup");
+        let mut roving = Vec::with_capacity(items.len());
+        for (item_id, action) in items {
+            if let Some(btn) = self.ensure_button(&group, item_id, action.clone()) {
+                let _ = btn.set_attribute("role", "radio");
+            }
+            roving.push((item_id.clone(), action.clone()));
+        }
+        self.attach_roving_keydown(&group, roving);
+        Some(group)
+    }
+
+    fn sync_roving_radiogroup(
+        &self,
+        group_id: &str,
+        group_label: &str,
+        items: &[(&str, &str, bool)],
+        active_tabindex_idx: usize,
+    ) {
+        if let Some(group) = self.el(group_id) {
+            let _ = group.set_attribute("aria-label", group_label);
+        }
+        for (idx, (id, label, checked)) in items.iter().enumerate() {
+            if let Some(btn) = self.el(id) {
+                btn.set_text_content(Some(label));
+                let _ = btn.set_attribute("aria-checked", bool_str(*checked));
+                let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_tabindex_idx));
+            }
+        }
+    }
+
+    fn ensure_tablist_with_panels(
+        &self,
+        parent: &web_sys::Element,
+        tablist_id: &str,
+        tabs: &[(&str, &str, A11yAction)],
+    ) -> Vec<Option<web_sys::Element>> {
+        let already_exists = self.el(tablist_id).is_some();
+        if let Some(tablist) = self.ensure_el(parent, "div", tablist_id, None) {
+            let _ = tablist.set_attribute("role", "tablist");
+            let mut roving = Vec::with_capacity(tabs.len());
+            for (tab_id, panel_id, action) in tabs {
+                if let Some(btn) = self.ensure_button(&tablist, tab_id, action.clone()) {
+                    let _ = btn.set_attribute("role", "tab");
+                    let _ = btn.set_attribute("aria-controls", panel_id);
+                }
+                roving.push(((*tab_id).to_string(), action.clone()));
+            }
+            if !already_exists {
+                self.attach_roving_keydown(&tablist, roving);
+            }
+        }
+        tabs.iter()
+            .map(|(tab_id, panel_id, _)| {
+                let panel = self.ensure_el(parent, "div", panel_id, None)?;
+                let _ = panel.set_attribute("role", "tabpanel");
+                let _ = panel.set_attribute("aria-labelledby", tab_id);
+                Some(panel)
+            })
+            .collect()
+    }
+
+    fn sync_tablist_with_panels(
+        &self,
+        tablist_id: &str,
+        tablist_label: &str,
+        tabs: &[(&str, &str, &str)],
+        active_idx: usize,
+    ) {
+        if let Some(tablist) = self.el(tablist_id) {
+            let _ = tablist.set_attribute("aria-label", tablist_label);
+        }
+        for (idx, (tab_id, panel_id, label)) in tabs.iter().enumerate() {
+            let is_active = idx == active_idx;
+            if let Some(btn) = self.el(tab_id) {
+                btn.set_text_content(Some(label));
+                let _ = btn.set_attribute("aria-selected", bool_str(is_active));
+                let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_idx));
+            }
+            if let Some(panel) = self.el(panel_id) {
+                set_hidden(&panel, !is_active);
+            }
+        }
     }
 }
 
@@ -2649,6 +2937,7 @@ mod tests {
             remaining_secs: 2700,
             has_landed: false,
             record_count: 2,
+            ..Default::default()
         };
         bridge.sync(&snap);
         assert_eq!(bridge.sync_count(), 13);
@@ -2772,5 +3061,148 @@ mod tests {
         assert_eq!(second, "Zoom 120%\u{200B}");
         let third = format_live_region_text("Zoom 120%", Some(&second));
         assert_eq!(third, "Zoom 120%");
+    }
+
+    #[test]
+    fn dual_live_region_routes_polite_and_assertive_independently() {
+        assert_eq!(live_region_target_id(false), "yejian_a11y_status");
+        assert_eq!(live_region_target_id(true), "yejian_a11y_alert");
+
+        let mut tracker = LiveRegionTracker::default();
+        let mut ann = StatusAnnouncement::default();
+
+        ann.enqueue("Page 2", false);
+        assert_eq!(
+            tracker.route(&ann),
+            ("yejian_a11y_status", "Page 2".to_string())
+        );
+
+        // Assertive announcement routes to #yejian_a11y_alert without disturbing polite history.
+        ann.enqueue("Wrong password.", true);
+        assert_eq!(
+            tracker.route(&ann),
+            ("yejian_a11y_alert", "Wrong password.".to_string())
+        );
+
+        // Repeating the same polite message still alternates ZWSP because polite state is tracked separately.
+        ann.enqueue("Page 2", false);
+        assert_eq!(
+            tracker.route(&ann),
+            ("yejian_a11y_status", "Page 2\u{200B}".to_string())
+        );
+
+        // Repeating the same assertive message alternates ZWSP independently.
+        ann.enqueue("Wrong password.", true);
+        assert_eq!(
+            tracker.route(&ann),
+            ("yejian_a11y_alert", "Wrong password.\u{200B}".to_string())
+        );
+    }
+
+    #[test]
+    fn ink_brush_roving_state_preserves_tabindex_while_erasing() {
+        let count = crate::ink::BRUSHES.len();
+        assert!(count >= 3);
+
+        // Drawing mode: brush 2 is checked and focusable.
+        assert_eq!(ink_brush_roving_state(2, false, 2, count), (true, "0"));
+        assert_eq!(ink_brush_roving_state(2, false, 0, count), (false, "-1"));
+
+        // Eraser mode: no brush is checked, yet brush 2 remains tabindex="0" for keyboard re-entry.
+        for i in 0..count {
+            let (checked, tabindex) = ink_brush_roving_state(2, true, i, count);
+            assert!(!checked, "no brush should be aria-checked while erasing");
+            assert_eq!(tabindex, if i == 2 { "0" } else { "-1" });
+        }
+
+        // Out-of-bounds brush index clamps to the last brush.
+        assert_eq!(
+            ink_brush_roving_state(99, true, count - 1, count),
+            (false, "0")
+        );
+    }
+
+    #[test]
+    fn flight_modal_snapshot_equality_and_action_dispatch_coverage() {
+        let inbox = A11yInbox::default();
+        let flight_actions = vec![
+            A11yAction::SelectFlightTab(A11yFlightTab::Flight),
+            A11yAction::FlightSetFrom("PEK".into()),
+            A11yAction::FlightSetTo("LHR".into()),
+            A11yAction::FlightSwapRoute,
+            A11yAction::FlightRandomRoute,
+            A11yAction::FlightToggleMystery,
+            A11yAction::FlightMatchDuration,
+            A11yAction::FlightSetDuration(60),
+            A11yAction::FlightSetTag(FocusTag::Research),
+            A11yAction::FlightSetSeatsOpen(true),
+            A11yAction::FlightSetSeat("1A".into()),
+            A11yAction::FlightSetAutoHide(false),
+            A11yAction::FlightTakeoff,
+            A11yAction::FlightSetWindowView(true),
+            A11yAction::FlightTogglePause,
+            A11yAction::FlightRequestAbort,
+            A11yAction::FlightCancelAbort,
+            A11yAction::FlightConfirmDivert,
+            A11yAction::FlightConfirmDiscard,
+            A11yAction::FlightLandedCollect,
+            A11yAction::FlightLandedOpenPassport,
+            A11yAction::FlightDeleteRecord("rec-1".into()),
+            A11yAction::FlightExportMarkdown,
+            A11yAction::FlightSetSoundEnabled(true),
+            A11yAction::FlightSetSoundVolume(70),
+            A11yAction::FlightSetSoundCabin(true),
+            A11yAction::FlightSetSoundReading(false),
+            A11yAction::FlightPreviewCue(Cue::Boarding),
+            A11yAction::FlightPreviewCue(Cue::Timer),
+        ];
+        for act in &flight_actions {
+            inbox.push(act.clone());
+        }
+        assert_eq!(inbox.drain(), flight_actions);
+
+        let mut bridge = A11yBridge::noop();
+        let mut snap = sample_snapshot();
+        snap.flight_open = true;
+        bridge.sync(&snap);
+        let base_count = bridge.sync_count();
+
+        snap.flight_modal.seat = "1A".into();
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), base_count + 1);
+
+        snap.flight_modal.mystery_mode = true;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), base_count + 2);
+
+        snap.flight_modal.confirm_abort = true;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), base_count + 3);
+
+        snap.flight_modal.sound.enabled = true;
+        snap.flight_modal.sound.volume = 55;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), base_count + 4);
+
+        snap.flight_modal.records.push(FlightRecordSnapshot {
+            id: "rec-1".into(),
+            flight_number: "YJ101".into(),
+            from_iata: "PVG".into(),
+            to_iata: "NRT".into(),
+            seat: "3A".into(),
+            tag: FocusTag::DeepRead,
+            date: "2026-12-23".into(),
+            actual_mins: 45,
+            distance_km_rounded: 1794,
+            pages_read: 12,
+            completed: true,
+            doc_title: Some("Sample".into()),
+        });
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), base_count + 5);
+
+        // Identical snapshot does not trigger a resync.
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), base_count + 5);
     }
 }
