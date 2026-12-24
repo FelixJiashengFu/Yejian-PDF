@@ -17,10 +17,40 @@ pub(super) struct MotionState {
     bubble_anchor: Option<Rect>,
     /// When the reader last did anything. The companion dozes off after a while.
     awake: f64,
+    /// Bounded animation window `(start, end)` in egui `time` seconds.
+    anim_window: Option<(f64, f64)>,
+    /// Last observed pet mood so mood transitions wake the companion.
+    last_mood: Option<Mood>,
+    /// Tracks whether the Pet Garden modal was open on the previous frame.
+    was_garden_open: bool,
+    /// Tracks bubble open/closed transitions (including Escape dismissal).
+    was_bubble: bool,
 }
 
 /// Seconds without input before the companion takes a nap.
 const DOZE: f64 = 240.;
+/// Bounded duration of the reading buddy's gentle bobbing window after events.
+pub(super) const ANIMATE_WINDOW: f64 = 3.0;
+/// Repaint interval while the reading buddy is actively bobbing.
+pub(super) const ANIMATE_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Smooth cosine ease-out envelope from `1.0` down to `0.0` across `ANIMATE_WINDOW`.
+pub(super) fn bob_envelope(elapsed: f64) -> f32 {
+    if elapsed < 0.0 || elapsed >= ANIMATE_WINDOW {
+        return 0.0;
+    }
+    let progress = (elapsed / ANIMATE_WINDOW) as f32;
+    0.5 * (1.0 + (std::f32::consts::PI * progress).cos())
+}
+
+/// Vertical bobbing offset in logical pixels, easing cleanly to `0.0` at rest.
+pub(super) fn buddy_bob_dy(elapsed: f64) -> f32 {
+    let env = bob_envelope(elapsed);
+    if env == 0.0 {
+        return 0.0;
+    }
+    (elapsed as f32 * 2.2).sin() * 2.0 * env
+}
 
 fn hit(ctx: &Context, pos: Pos2, id: &'static str) -> bool {
     ctx.layer_id_at(pos) == Some(egui::LayerId::new(Order::Foreground, Id::unique(id)))
@@ -81,6 +111,34 @@ fn scale_at(bounds: Rect, layout: &mut BuddyLayout, factor: f32, anchor: Pos2) {
 
 /// One gesture gets one write, including the tail of a smooth wheel gesture.
 impl MotionState {
+    pub(super) fn wake(&mut self, time: f64) {
+        self.anim_window = Some((time, time + ANIMATE_WINDOW));
+    }
+
+    pub(super) fn elapsed(&mut self, time: f64) -> Option<f64> {
+        let (start, end) = self.anim_window?;
+        if time >= end {
+            self.anim_window = None;
+            return None;
+        }
+        Some((time - start).max(0.0))
+    }
+
+    pub(super) fn is_animating(&self, time: f64) -> bool {
+        self.anim_window.is_some_and(|(_, end)| time < end)
+    }
+
+    pub(super) fn mark_garden_open(&mut self) {
+        self.was_garden_open = true;
+    }
+
+    pub(super) fn check_garden_closed(&mut self, time: f64) {
+        if self.was_garden_open {
+            self.was_garden_open = false;
+            self.wake(time);
+        }
+    }
+
     pub fn save_due(&mut self, ctx: &Context, changed: bool) -> bool {
         let (time, down, scrolling) = ctx.input(|i| {
             (
@@ -136,6 +194,7 @@ impl Garden {
         let pinching = multi.is_some() && owns_zoom(ctx);
         let suppress = self.motion.pinch || pinching;
         self.motion.pinch = suppress && down;
+        let layout_before_scale = self.home.buddy;
         if pinching || anchor.is_some_and(|pos| hit(ctx, pos, ICON)) && multi.is_none() {
             let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
             let factor = ctx.input_mut(|i| {
@@ -150,14 +209,32 @@ impl Garden {
                 scale_at(bounds, &mut self.home.buddy, factor, at);
             }
         }
+        if self.home.buddy != layout_before_scale {
+            self.motion.wake(time);
+        }
         if ctx.input(|i| !i.events.is_empty()) {
             self.motion.awake = time;
         }
+        let mood = s.mood();
+        if self.motion.last_mood.is_some_and(|prev| prev != mood) {
+            self.motion.wake(time);
+        }
+        self.motion.last_mood = Some(mood);
+        if self.motion.was_bubble != self.bubble {
+            self.motion.wake(time);
+        }
         let still = self.home.reduce_motion;
+        let focused = ctx.input(|i| i.focused);
         let dozing = !still && time - self.motion.awake > DOZE;
         let reaction = running(&mut self.react, time);
+        let elapsed = if still {
+            None
+        } else {
+            self.motion.elapsed(time)
+        };
         let layout = &mut self.home.buddy;
         let icon = icon_rect(bounds, *layout);
+        let mut dragging_now = false;
         let response = egui::Area::new(Id::unique(ICON))
             .order(Order::Foreground)
             .fixed_pos(icon.min)
@@ -166,26 +243,25 @@ impl Garden {
             .show(ctx, |ui| {
                 ui.set_width(icon.width());
                 let (rect, r) = ui.allocate_exact_size(icon.size(), Sense::click_and_drag());
-                let label = format!("{} · {}", s.name, mood_name(s.mood()));
+                let label = format!("{} · {}", s.name, mood_name(mood));
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, self.bubble, &label)
                 });
-                let focused = ctx.input(|i| i.focused);
-                let t = if still || !focused {
-                    0.
-                } else {
-                    (time % 3600.) as f32
-                };
                 let mut body = s.clone();
                 body.asleep |= dozing;
-                let mut pose = Pose::rest(&body, t);
-                let mut busy = reaction.is_some();
                 let dragging = r.dragged_by(egui::PointerButton::Primary);
+                dragging_now = dragging;
+                let busy = reaction.is_some();
+                let active_motion = !still && focused && (busy || dragging);
+                let t = if active_motion {
+                    (time % 3600.) as f32
+                } else {
+                    0.
+                };
+                let mut pose = Pose::rest(&body, t);
+                let mut dy = 0.0_f32;
                 if !still && focused {
-                    if !busy && !dragging {
-                        busy = pose.idle(&body, t);
-                    }
-                    // Turn towards the pointer.
+                    // Turn towards the pointer (driven by PointerMoved events, no timer needed).
                     if !body.asleep
                         && let Some(at) = ctx.input(|i| i.pointer.hover_pos())
                     {
@@ -195,21 +271,21 @@ impl Garden {
                         pose.wave = 1.2;
                         pose.jump = 0.8;
                     }
-                    // Smooth while it moves, slow while it only breathes.
-                    ctx.request_repaint_after(Duration::from_millis(if busy || dragging {
-                        33
-                    } else if body.asleep {
-                        160
-                    } else {
-                        90
-                    }));
+                    if active_motion {
+                        ctx.request_repaint_after(Duration::from_millis(33));
+                    } else if let Some(e) = elapsed {
+                        let env = bob_envelope(e);
+                        dy = buddy_bob_dy(e);
+                        pose.stretch *= 1. + 0.016 * (e as f32 * 2.3).sin() * env;
+                        ctx.request_repaint_after(ANIMATE_INTERVAL);
+                    }
                 }
                 let (scale, foot) = if s.kind == Kind::Astra {
                     (rect.width() / 25., 0.9)
                 } else {
                     (rect.height() / 19.5, 0.93)
                 };
-                let ground = pos2(rect.center().x, rect.top() + rect.height() * foot);
+                let ground = pos2(rect.center().x, rect.top() + rect.height() * foot + dy);
                 paint_pet(
                     ui.painter(),
                     ground,
@@ -219,7 +295,7 @@ impl Garden {
                     reaction.filter(|_| !still),
                     t,
                 );
-                if matches!(s.mood(), Mood::Hungry | Mood::Tired | Mood::Sad) {
+                if matches!(mood, Mood::Hungry | Mood::Tired | Mood::Sad) {
                     ui.painter().circle(
                         rect.right_top() + vec2(-8., 7.),
                         5.,
@@ -255,16 +331,29 @@ impl Garden {
                 });
                 move_to(bounds, layout, pos - grab);
             }
+            if response.drag_stopped_by(egui::PointerButton::Primary) {
+                self.motion.wake(time);
+            }
         } else if response.clicked() {
             self.bubble = !self.bubble;
             self.motion.bubble_anchor = Some(icon);
             self.seed = now as usize;
+            self.motion.wake(time);
         }
         if !down {
             self.motion.grab = None;
         }
         if !self.bubble {
+            self.motion.was_bubble = false;
             self.speak(ctx, p, icon, time);
+            if !still
+                && focused
+                && !dragging_now
+                && reaction.is_none()
+                && self.motion.is_animating(time)
+            {
+                ctx.request_repaint_after(ANIMATE_INTERVAL);
+            }
             return;
         }
         // Keep controls stationary while their slider changes the portrait.
@@ -281,6 +370,7 @@ impl Garden {
         } else {
             anchor.center_bottom() + vec2(0., 6.)
         };
+        let layout_before_bubble = self.home.buddy;
         let bubble = egui::Area::new(Id::unique(BUBBLE))
             .order(Order::Foreground)
             .pivot(pivot)
@@ -291,7 +381,7 @@ impl Garden {
                 dialog_frame(p).show(ui, |ui| {
                     ui.set_width(234_f32.min(screen.width() - 40.));
                     ui.label(
-                        RichText::new(format!("{} · {}", s.name, mood_name(s.mood()))).strong(),
+                        RichText::new(format!("{} · {}", s.name, mood_name(mood))).strong(),
                     );
                     ui.label(lines::line(&s, self.seed));
                     ui.add_space(3.);
@@ -307,12 +397,31 @@ impl Garden {
                     });
                 });
             });
+        if self.home.buddy != layout_before_bubble {
+            self.motion.wake(time);
+        }
         if ctx.input(|i| i.pointer.any_pressed())
             && let Some(pos) = ctx.pointer_interact_pos()
             && !response.rect.contains(pos)
             && !bubble.response.rect.contains(pos)
         {
             self.bubble = false;
+            self.motion.wake(time);
+        }
+        self.motion.was_bubble = self.bubble;
+        let hidden_today = self
+            .home
+            .hidden_on
+            .as_ref()
+            .is_some_and(|day| *day == local_day(now));
+        if !hidden_today
+            && !still
+            && focused
+            && !dragging_now
+            && reaction.is_none()
+            && self.motion.is_animating(time)
+        {
+            ctx.request_repaint_after(ANIMATE_INTERVAL);
         }
     }
 
