@@ -12,7 +12,7 @@ const SNOW: u32 = 0xfbf8f1;
 const STONE: u32 = 0x9aa5a2;
 
 /// Local month and hour. A dark interface always gets the night garden.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Air {
     month: i8,
     hour: f32,
@@ -99,7 +99,7 @@ fn columns(width: f32) -> Vec<f32> {
 }
 
 /// Fill between a curve and the bottom of the rounded picture.
-fn band(p: &Painter, rect: Rect, top: impl Fn(f32) -> f32, high: Color32, low: Color32) {
+fn band_shape(rect: Rect, top: impl Fn(f32) -> f32, high: Color32, low: Color32) -> Shape {
     let mut mesh = Mesh::default();
     for (i, x) in columns(rect.width()).into_iter().enumerate() {
         let edge = (ROUND - x.min(rect.width() - x)).max(0.);
@@ -113,17 +113,164 @@ fn band(p: &Painter, rect: Rect, top: impl Fn(f32) -> f32, high: Color32, low: C
             mesh.add_triangle(j - 1, j, j + 1);
         }
     }
-    p.add(mesh);
+    Shape::mesh(mesh)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct StaticKey {
+    rect: Rect,
+    air: Air,
+    rainbow: bool,
+}
+
+struct CachedStatic {
+    key: StaticKey,
+    sky: Shape,
+    sun: Vec<Shape>,
+    rainbow: Vec<Shape>,
+    hills: [Shape; 2],
+    border: Shape,
+}
+
+/// Caches the static background shapes (sky, sun/moon, rainbow, hills, border)
+/// so 30 FPS repaints only re-submit Arc-backed `Shape::Mesh` clones instead of
+/// rebuilding hill meshes and trigonometric curves every 33ms.
+#[derive(Default)]
+pub(super) struct SceneCache {
+    cached: Option<CachedStatic>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl SceneCache {
+    #[cfg(test)]
+    pub(super) fn rebuilds(&self) -> usize {
+        self.rebuilds
+    }
+
+    fn get_or_build(&mut self, rect: Rect, air: Air, rainbow: bool) -> &CachedStatic {
+        let key = StaticKey { rect, air, rainbow };
+        let stale = self.cached.as_ref().is_none_or(|c| c.key != key);
+        if stale {
+            let point = |x: f32, y: f32| rect.min + vec2(rect.width() * x, rect.height() * y);
+            let unit = rect.height() / 268.;
+            let (top, horizon, night) = air.sky();
+            let season = air.season();
+
+            let sky = band_shape(rect, |_| 0., top, horizon);
+
+            let sun_pos = point(0.82, 0.2);
+            let mut sun = Vec::with_capacity(if night > 0.7 { 4 } else { 3 });
+            for (r, a) in [(41., 0.09), (29., 0.17), (18., 1.)] {
+                sun.push(Shape::circle_filled(
+                    sun_pos,
+                    r * unit,
+                    color(0xffe9b0).gamma_multiply(a),
+                ));
+            }
+            if night > 0.7 {
+                // A crescent: cover the disc with the sky behind it.
+                sun.push(Shape::circle_filled(
+                    sun_pos + vec2(-7., -5.) * unit,
+                    15.5 * unit,
+                    mix(top, horizon, 0.2),
+                ));
+            }
+
+            let mut rainbow_shapes = Vec::new();
+            if rainbow {
+                rainbow_shapes.reserve(6);
+                let (centre, r) = (
+                    point(0.42, 0.72),
+                    0.4 * rect.width().min(rect.height() * 1.4),
+                );
+                for (i, c) in [0xe8705f, 0xf2a154, 0xf4d06a, 0x7cc08a, 0x6aa9d8, 0x9a86d2]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let r = r - i as f32 * 4.6 * unit;
+                    let arc = (0..=48)
+                        .map(|k| {
+                            let a = PI * k as f32 / 48.;
+                            centre + vec2(-a.cos(), -a.sin()) * r
+                        })
+                        .collect();
+                    rainbow_shapes.push(Shape::line(
+                        arc,
+                        Stroke::new(
+                            5. * unit,
+                            color(c).gamma_multiply(if night > 0.6 { 0.38 } else { 0.62 }),
+                        ),
+                    ));
+                }
+            }
+
+            let hill_colors = match season {
+                Season::Spring => [(0x9ad4bd, 0x235a58), (0x6fc096, 0x266957)],
+                Season::Summer => [(0x91cec0, 0x235a58), (0x63b698, 0x266957)],
+                Season::Autumn => [(0xdccb90, 0x545a48), (0xc3b368, 0x5b6646)],
+                Season::Winter => [(0xcfe3ea, 0x4d7286), (0xeef5f6, 0x7295a4)],
+            };
+            let make_hill = |k: usize, level: f32, phase: f32| {
+                let tint = mix(color(hill_colors[k].0), color(hill_colors[k].1), night);
+                band_shape(
+                    rect,
+                    |x| level + 0.04 * (x * 7. + phase).sin(),
+                    tint,
+                    mix(
+                        tint,
+                        color(if night > 0.5 { 0x16373a } else { 0x3f9679 }),
+                        0.16,
+                    ),
+                )
+            };
+            let hills = [make_hill(0, 0.61, 0.), make_hill(1, 0.72, 3.4)];
+            let border = Shape::rect_stroke(
+                rect,
+                ROUND,
+                Stroke::new(1., Color32::from_black_alpha(26)),
+                egui::StrokeKind::Inside,
+            );
+            self.cached = Some(CachedStatic {
+                key,
+                sky,
+                sun,
+                rainbow: rainbow_shapes,
+                hills,
+                border,
+            });
+            #[cfg(test)]
+            {
+                self.rebuilds += 1;
+            }
+        }
+        self.cached.as_ref().expect("just populated")
+    }
 }
 
 /// Paint sky, hills, weather and decorations. `t` stands still when motion is reduced.
 pub(super) fn paint(p: &Painter, rect: Rect, air: Air, life: Option<&Life>, t: f32) {
+    let mut cache = SceneCache::default();
+    paint_cached(p, rect, air, life, t, &mut cache);
+}
+
+/// Paint sky, hills, weather and decorations, reusing cached static shapes when
+/// `rect`, `air`, and rainbow visibility have not changed.
+pub(super) fn paint_cached(
+    p: &Painter,
+    rect: Rect,
+    air: Air,
+    life: Option<&Life>,
+    t: f32,
+    cache: &mut SceneCache,
+) {
     let point = |x: f32, y: f32| rect.min + vec2(rect.width() * x, rect.height() * y);
     let unit = rect.height() / 268.;
-    let (top, horizon, night) = air.sky();
+    let (_, _, night) = air.sky();
     let season = air.season();
     let shows = |d: Decor| life.is_some_and(|l| l.shows(d));
-    band(p, rect, |_| 0., top, horizon);
+    let cached = cache.get_or_build(rect, air, shows(Decor::Rainbow));
+    p.add(cached.sky.clone());
     if night > 0.25 {
         for i in 0..26 {
             let at = point(0.03 + 0.94 * noise(i), 0.04 + 0.44 * noise(i + 60));
@@ -135,17 +282,8 @@ pub(super) fn paint(p: &Painter, rect: Rect, air: Air, life: Option<&Life>, t: f
             );
         }
     }
-    let sun = point(0.82, 0.2);
-    for (r, a) in [(41., 0.09), (29., 0.17), (18., 1.)] {
-        p.circle_filled(sun, r * unit, color(0xffe9b0).gamma_multiply(a));
-    }
-    if night > 0.7 {
-        // A crescent: cover the disc with the sky behind it.
-        p.circle_filled(
-            sun + vec2(-7., -5.) * unit,
-            15.5 * unit,
-            mix(top, horizon, 0.2),
-        );
+    for shape in &cached.sun {
+        p.add(shape.clone());
     }
     if night < 0.6 {
         for (x, y, k, speed) in [(0.19, 0.2, 1., 0.0021), (0.62, 0.13, 0.7, 0.0034)] {
@@ -163,50 +301,11 @@ pub(super) fn paint(p: &Painter, rect: Rect, air: Air, life: Option<&Life>, t: f
             }
         }
     }
-    if shows(Decor::Rainbow) {
-        let (centre, r) = (
-            point(0.42, 0.72),
-            0.4 * rect.width().min(rect.height() * 1.4),
-        );
-        for (i, c) in [0xe8705f, 0xf2a154, 0xf4d06a, 0x7cc08a, 0x6aa9d8, 0x9a86d2]
-            .into_iter()
-            .enumerate()
-        {
-            let r = r - i as f32 * 4.6 * unit;
-            let arc = (0..=48)
-                .map(|k| {
-                    let a = PI * k as f32 / 48.;
-                    centre + vec2(-a.cos(), -a.sin()) * r
-                })
-                .collect();
-            p.add(Shape::line(
-                arc,
-                Stroke::new(
-                    5. * unit,
-                    color(c).gamma_multiply(if night > 0.6 { 0.38 } else { 0.62 }),
-                ),
-            ));
-        }
+    for shape in &cached.rainbow {
+        p.add(shape.clone());
     }
-    let hills = match season {
-        Season::Spring => [(0x9ad4bd, 0x235a58), (0x6fc096, 0x266957)],
-        Season::Summer => [(0x91cec0, 0x235a58), (0x63b698, 0x266957)],
-        Season::Autumn => [(0xdccb90, 0x545a48), (0xc3b368, 0x5b6646)],
-        Season::Winter => [(0xcfe3ea, 0x4d7286), (0xeef5f6, 0x7295a4)],
-    };
-    for (k, (level, phase)) in [(0.61, 0.), (0.72, 3.4)].into_iter().enumerate() {
-        let tint = mix(color(hills[k].0), color(hills[k].1), night);
-        band(
-            p,
-            rect,
-            |x| level + 0.04 * (x * 7. + phase).sin(),
-            tint,
-            mix(
-                tint,
-                color(if night > 0.5 { 0x16373a } else { 0x3f9679 }),
-                0.16,
-            ),
-        );
+    for hill in &cached.hills {
+        p.add(hill.clone());
     }
     if season != Season::Winter {
         flowers(p, &point, unit, t, &shows);
@@ -226,12 +325,7 @@ pub(super) fn paint(p: &Painter, rect: Rect, air: Air, life: Option<&Life>, t: f
         }
     }
     weather(p, rect, season, night, unit, t);
-    p.rect_stroke(
-        rect,
-        ROUND,
-        Stroke::new(1., Color32::from_black_alpha(26)),
-        egui::StrokeKind::Inside,
-    );
+    p.add(cached.border.clone());
 }
 
 fn flowers(
