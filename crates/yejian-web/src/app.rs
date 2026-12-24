@@ -2843,26 +2843,31 @@ impl WebReaderApp {
                                     });
                                     ui.add_space(10.0);
                                 } else {
-                                    let reading_page =
-                                        outline_reading_page(&outline, self.current_page);
+                                    let reading_page = crate::shared_ui::outline_reading_page(
+                                        &outline,
+                                        self.current_page,
+                                    );
                                     egui::ScrollArea::vertical()
                                         .id_salt(("web-outline-scroll", &doc_key))
                                         .max_height(max_h)
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
-                                            for (idx, node) in outline.iter().enumerate() {
-                                                let path = format!("{idx}");
-                                                render_web_outline_node(
-                                                    ui,
-                                                    reading_page,
-                                                    node,
-                                                    &path,
-                                                    0,
-                                                    &mut self.outline_expanded,
-                                                    palette,
-                                                    &mut jump_page,
-                                                );
+                                            let resp = crate::shared_ui::render_outline_tree(
+                                                ui,
+                                                &outline,
+                                                (reading_page > 0).then_some(reading_page),
+                                                true,
+                                                palette,
+                                                &|path| self.outline_expanded.contains(path),
+                                            );
+                                            if let Some(path) = resp.toggle_path
+                                                && !self.outline_expanded.remove(&path)
+                                            {
+                                                self.outline_expanded.insert(path);
+                                            }
+                                            if let Some(page) = resp.jump_page {
+                                                jump_page = Some(page);
                                             }
                                         });
                                 }
@@ -3249,101 +3254,34 @@ impl WebReaderApp {
                                 .max_height(list_h)
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 3.0;
+                                    let row_style = crate::shared_ui::SearchSnippetRowStyle {
+                                        row_height: 34.0,
+                                        row_width_inset: 4.0,
+                                        min_row_width: Some(120.0),
+                                        badge_left_offset: 8.0,
+                                        badge_font_size: 11.0,
+                                        snippet_left_min_offset: 50.0,
+                                        snippet_font_size: 12.0,
+                                        pointing_hand_on_hover: true,
+                                    };
                                     for (i, hit) in self.search.flat_hits.iter().enumerate() {
-                                        let active = i == idx;
-                                        let (r, resp) = ui.allocate_exact_size(
-                                            vec2((ui.available_width() - 4.0).max(120.0), 34.0),
-                                            Sense::click(),
-                                        );
-                                        if !ui.is_rect_visible(r) {
-                                            continue;
-                                        }
-                                        if active || resp.hovered() || resp.has_focus() {
-                                            ui.painter().rect_filled(
-                                                r,
-                                                8,
-                                                if active {
-                                                    palette.accent.gamma_multiply(0.13)
-                                                } else {
-                                                    palette.card_hover
-                                                },
-                                            );
-                                        }
                                         let page_badge = if hit.page_matches > 1 {
                                             format!("P.{} ({})", hit.page, hit.page_matches)
                                         } else {
                                             format!("P.{}", hit.page)
                                         };
-                                        let page_rect = ui.painter().text(
-                                            pos2(r.left() + 8.0, r.center().y),
-                                            Align2::LEFT_CENTER,
-                                            page_badge,
-                                            egui::FontId::monospace(11.0),
-                                            if active {
-                                                palette.accent
-                                            } else {
-                                                palette.text_secondary
-                                            },
-                                        );
-                                        let clip = Rect::from_min_max(
-                                            pos2(
-                                                (r.left() + 50.0).max(page_rect.right() + 8.0),
-                                                r.top(),
-                                            ),
-                                            pos2(r.right() - 8.0, r.bottom()),
-                                        );
-                                        let painter = ui.painter().with_clip_rect(clip);
-                                        let mut job = egui::text::LayoutJob::default();
-                                        let style = egui::TextFormat {
-                                            font_id: egui::FontId::proportional(12.0),
-                                            color: palette.text_primary,
-                                            ..Default::default()
-                                        };
-                                        let snippet = &hit.snippet;
-                                        let span = (!is_regex)
-                                            .then(|| {
-                                                literal_span(snippet, &query_trim, case_sensitive)
-                                            })
-                                            .flatten();
-                                        let start = span.as_ref().map_or(0, |s| s.start);
-                                        let end = span.as_ref().map_or(0, |s| s.end);
-                                        let prefix = &snippet[..start];
-                                        let prefix_w = painter
-                                            .layout_no_wrap(
-                                                prefix.to_owned(),
-                                                style.font_id.clone(),
-                                                style.color,
-                                            )
-                                            .size()
-                                            .x;
-                                        job.append(prefix, 0.0, style.clone());
-                                        if end > start {
-                                            job.append(
-                                                &snippet[start..end],
-                                                0.0,
-                                                egui::TextFormat {
-                                                    background: palette.search_fill,
-                                                    ..style.clone()
-                                                },
-                                            );
-                                        }
-                                        job.append(&snippet[end..], 0.0, style);
-                                        let galley = painter.layout_job(job);
-                                        let offset = (prefix_w - clip.width() * 0.3)
-                                            .clamp(0.0, (galley.size().x - clip.width()).max(0.0));
-                                        painter.galley(
-                                            pos2(
-                                                clip.left() - offset,
-                                                clip.center().y - galley.size().y * 0.5,
-                                            ),
-                                            galley,
-                                            palette.text_primary,
-                                        );
-                                        if resp.hovered() {
-                                            ui.ctx()
-                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                        if resp.on_hover_text(snippet).clicked() {
+                                        if crate::shared_ui::render_search_snippet_row(
+                                            ui,
+                                            &page_badge,
+                                            &hit.snippet,
+                                            &query_trim,
+                                            is_regex,
+                                            case_sensitive,
+                                            i == idx,
+                                            false,
+                                            &row_style,
+                                            palette,
+                                        ) {
                                             jump_idx = Some(i);
                                         }
                                     }
@@ -4072,24 +4010,20 @@ impl eframe::App for WebReaderApp {
                     && !i.modifiers.shift
                     && !i.modifiers.alt
                     && i.key_pressed(egui::Key::Y));
-            let zoom_in = (cmd
-                && no_alt
-                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Equals), allow_single_key)
-                || shortcut_pressed_allow_shift(
-                    i.modifiers,
-                    i.key_pressed(egui::Key::Plus),
-                    allow_single_key,
-                );
-            let zoom_out = (cmd && no_alt && i.key_pressed(egui::Key::Minus))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Minus), allow_single_key);
-            let zoom_reset = (cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Num0), allow_single_key);
+            let zoom = crate::shared_ui::match_zoom_shortcuts(i, allow_single_key);
             (
                 i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
                 i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::P),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::G),
+                    allow_single_key,
+                ),
                 i.key_pressed(egui::Key::Escape),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 redo,
@@ -4101,9 +4035,9 @@ impl eframe::App for WebReaderApp {
                     && no_alt
                     && i.modifiers.shift
                     && i.key_pressed(egui::Key::R),
-                zoom_in,
-                zoom_out,
-                zoom_reset,
+                zoom.zoom_in,
+                zoom.zoom_out,
+                zoom.zoom_reset,
             )
         });
         let typing = ctx.egui_wants_keyboard_input();
@@ -4214,201 +4148,6 @@ impl WebReaderApp {
             self.ink.live = None;
         }
     }
-}
-
-/// Start page of the outline entry that contains `current_page` (0 when none does).
-fn outline_reading_page(nodes: &[OutlineNode], current_page: u32) -> u32 {
-    fn walk(nodes: &[OutlineNode], current_page: u32, best: &mut u32) {
-        for n in nodes {
-            if let Some(p) = n.page
-                && p <= current_page
-                && p >= *best
-            {
-                *best = p;
-            }
-            walk(&n.children, current_page, best);
-        }
-    }
-    let mut best = 0;
-    walk(nodes, current_page, &mut best);
-    best
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_web_outline_node(
-    ui: &mut egui::Ui,
-    current_page: u32,
-    node: &OutlineNode,
-    path: &str,
-    depth: usize,
-    expanded_set: &mut HashSet<String>,
-    palette: &YejianPalette,
-    jump_page: &mut Option<u32>,
-) {
-    let has_children = !node.children.is_empty();
-    let is_expanded = if depth == 0 {
-        !expanded_set.contains(path)
-    } else {
-        expanded_set.contains(path)
-    };
-    let is_current = node.page == Some(current_page) && current_page > 0;
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        let indent = (depth as f32 * 12.0).min(48.0);
-        if indent > 0.0 {
-            ui.add_space(indent);
-        }
-
-        if has_children {
-            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-            paint_icon(
-                ui.painter(),
-                cr.shrink(3.5),
-                if is_expanded {
-                    IconKind::ChevronDown
-                } else {
-                    IconKind::ChevronRight
-                },
-                palette.text_muted,
-            );
-            if cresp.clicked() {
-                if expanded_set.contains(path) {
-                    expanded_set.remove(path);
-                } else {
-                    expanded_set.insert(path.to_string());
-                }
-            }
-        } else {
-            ui.add_space(18.0);
-        }
-
-        let row_w = (ui.available_width() - 4.0).max(80.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
-        if is_current {
-            ui.painter()
-                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
-            ui.painter().rect_filled(
-                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
-                2,
-                palette.accent,
-            );
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect, 8, palette.card_hover);
-        }
-
-        let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
-        let right_reserve = if page_str.is_empty() {
-            6.0
-        } else {
-            15.0 + 7.0 * page_str.len() as f32
-        };
-        let title_clip = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.top()),
-            pos2(
-                (rect.right() - right_reserve).max(rect.left() + 12.0),
-                rect.bottom(),
-            ),
-        );
-        ui.painter().with_clip_rect(title_clip).text(
-            pos2(title_clip.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &node.title,
-            egui::FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
-            if is_current {
-                palette.text_primary
-            } else {
-                palette.text_secondary
-            },
-        );
-        if !page_str.is_empty() {
-            ui.painter().text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                page_str,
-                egui::FontId::monospace(11.0),
-                if is_current {
-                    palette.accent
-                } else {
-                    palette.text_secondary
-                },
-            );
-        }
-
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.on_hover_text(&node.title).clicked()
-            && let Some(p) = node.page
-        {
-            *jump_page = Some(p);
-        }
-    });
-
-    if has_children && is_expanded {
-        for (i, child) in node.children.iter().enumerate() {
-            let cpath = format!("{path}.{i}");
-            render_web_outline_node(
-                ui,
-                current_page,
-                child,
-                &cpath,
-                depth + 1,
-                expanded_set,
-                palette,
-                jump_page,
-            );
-        }
-    }
-}
-
-fn literal_span(
-    snippet: &str,
-    query: &str,
-    case_sensitive: bool,
-) -> Option<std::ops::Range<usize>> {
-    if query.is_empty() {
-        return None;
-    }
-    let start = if case_sensitive {
-        snippet.find(query)
-    } else {
-        snippet
-            .to_ascii_lowercase()
-            .find(&query.to_ascii_lowercase())
-    }?;
-    Some(start..start + query.len())
-}
-
-/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
-/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
-fn shortcut_pressed(
-    modifiers: egui::Modifiers,
-    key_pressed: bool,
-    single_key_shortcuts: bool,
-) -> bool {
-    if !key_pressed || modifiers.command || modifiers.ctrl {
-        return false;
-    }
-    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
-    let alt_shift = modifiers.alt && modifiers.shift;
-    bare || alt_shift
-}
-
-/// Variant of [`shortcut_pressed`] for keys that may require `Shift` on standard keyboard layouts
-/// (such as `+` via `Shift+=`): bare or `Shift+<key>` when `single_key_shortcuts` is enabled,
-/// or `Alt+Shift+<key>` regardless of the bare-key toggle.
-fn shortcut_pressed_allow_shift(
-    modifiers: egui::Modifiers,
-    key_pressed: bool,
-    single_key_shortcuts: bool,
-) -> bool {
-    if !key_pressed || modifiers.command || modifiers.ctrl {
-        return false;
-    }
-    let bare = single_key_shortcuts && !modifiers.alt;
-    let alt_shift = modifiers.alt && modifiers.shift;
-    bare || alt_shift
 }
 
 /// Lay out `n` swatches three to a row, each with a caption underneath.
@@ -4719,43 +4458,6 @@ mod tests {
         let roundtrip: Settings =
             eframe::get_value(&storage, "yejian-web").expect("updated settings should reload");
         assert!(!roundtrip.single_key_shortcuts);
-    }
-
-    #[test]
-    fn shortcut_pressed_respects_single_key_setting_and_alt_shift_fallback() {
-        let none = egui::Modifiers::NONE;
-        let alt_shift = egui::Modifiers {
-            alt: true,
-            shift: true,
-            ..egui::Modifiers::NONE
-        };
-        let alt_only = egui::Modifiers {
-            alt: true,
-            ..egui::Modifiers::NONE
-        };
-        let shift_only = egui::Modifiers {
-            shift: true,
-            ..egui::Modifiers::NONE
-        };
-        let ctrl_only = egui::Modifiers {
-            ctrl: true,
-            ..egui::Modifiers::NONE
-        };
-
-        // Bare shortcuts enabled
-        assert!(shortcut_pressed(none, true, true));
-        assert!(shortcut_pressed(alt_shift, true, true));
-        assert!(!shortcut_pressed(alt_only, true, true));
-        assert!(!shortcut_pressed(shift_only, true, true));
-        assert!(!shortcut_pressed(ctrl_only, true, true));
-        assert!(!shortcut_pressed(none, false, true));
-
-        // Bare shortcuts disabled: bare keys are ignored, Alt+Shift still works
-        assert!(!shortcut_pressed(none, true, false));
-        assert!(shortcut_pressed(alt_shift, true, false));
-        assert!(!shortcut_pressed(alt_only, true, false));
-        assert!(!shortcut_pressed(shift_only, true, false));
-        assert!(!shortcut_pressed(ctrl_only, true, false));
     }
 
     #[test]
@@ -5075,33 +4777,6 @@ mod tests {
         assert_eq!(s.last_pages.len(), 200);
         assert!(!s.last_pages.contains_key("legacy-001.pdf::10"));
         assert!(s.last_pages.contains_key("legacy-210.pdf::10"));
-    }
-
-    #[test]
-    fn shortcut_pressed_allow_shift_handles_plus_and_alt_shift_fallback() {
-        let none = egui::Modifiers::NONE;
-        let shift = egui::Modifiers {
-            shift: true,
-            ..Default::default()
-        };
-        let alt_shift = egui::Modifiers {
-            alt: true,
-            shift: true,
-            ..Default::default()
-        };
-        let ctrl = egui::Modifiers {
-            ctrl: true,
-            ..Default::default()
-        };
-
-        assert!(shortcut_pressed_allow_shift(none, true, true));
-        assert!(shortcut_pressed_allow_shift(shift, true, true));
-        assert!(shortcut_pressed_allow_shift(alt_shift, true, true));
-        assert!(!shortcut_pressed_allow_shift(ctrl, true, true));
-
-        assert!(!shortcut_pressed_allow_shift(none, true, false));
-        assert!(!shortcut_pressed_allow_shift(shift, true, false));
-        assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
     }
 
     #[test]
