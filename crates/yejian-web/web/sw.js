@@ -32,8 +32,8 @@ self.addEventListener("fetch", (event) => {
     caches.match(req, { ignoreSearch: true }).then((hit) =>
       hit ||
       fetch(req).then((resp) => {
-        // The sample book is cached the first time it is opened.
-        if (resp.ok && req.url.endsWith(".pdf")) {
+        // The sample book and exported 3D mascot models are cached on first use.
+        if (resp.ok && (req.url.endsWith(".pdf") || req.url.endsWith(".glb"))) {
           const copy = resp.clone();
           caches.open(CACHE).then((c) => c.put(req, copy));
         }
