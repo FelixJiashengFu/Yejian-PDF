@@ -21,8 +21,15 @@ pub(super) struct Parts<'a> {
     zip: ZipArchive<Cursor<&'a [u8]>>,
     /// Lower-case path to the stored name. Books often disagree with themselves on case.
     names: HashMap<String, String>,
+    /// Lower-case paths of parts rejected for exceeding limits or failing to decompress,
+    /// mapped to the bytes charged so repeated references fail fast without re-decompressing.
+    rejected: HashMap<String, u64>,
+    max_part: u64,
     left: u64,
+    exhausted: bool,
 }
+
+const BUDGET_EXCEEDED: &str = "archive exceeds decompression limit";
 
 fn bad(reason: impl std::fmt::Display) -> YejianError {
     YejianError::Import(reason.to_string())
@@ -30,6 +37,10 @@ fn bad(reason: impl std::fmt::Display) -> YejianError {
 
 impl<'a> Parts<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
+        Self::open_with_limits(bytes, MAX_PART, MAX_TOTAL)
+    }
+
+    pub(super) fn open_with_limits(bytes: &'a [u8], max_part: u64, max_total: u64) -> Result<Self> {
         let zip = ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
         if zip.len() > MAX_PARTS {
             return Err(bad("too many files in the archive"));
@@ -42,34 +53,73 @@ impl<'a> Parts<'a> {
         Ok(Self {
             zip,
             names,
-            left: MAX_TOTAL,
+            rejected: HashMap::new(),
+            max_part,
+            left: max_total,
+            exhausted: false,
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn left(&self) -> u64 {
+        self.left
+    }
+
+    fn check_budget(&self) -> Result<()> {
+        if self.exhausted {
+            Err(bad(BUDGET_EXCEEDED))
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn has(&self, name: &str) -> bool {
-        self.names.contains_key(&name.to_lowercase())
+        self.names
+            .contains_key(&name.replace('\\', "/").to_lowercase())
     }
 
     pub fn list(&self) -> Vec<String> {
         self.names.values().cloned().collect()
     }
 
-    pub fn read(&mut self, name: &str) -> Option<Vec<u8>> {
-        let stored = self.names.get(&name.to_lowercase())?;
-        let file = self.zip.by_name(stored).ok()?;
-        let limit = MAX_PART.min(self.left);
+    pub fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+        if self.exhausted || self.left == 0 {
+            self.exhausted = true;
+            return Err(bad(BUDGET_EXCEEDED));
+        }
+        let key = name.replace('\\', "/").to_lowercase();
+        if let Some(&cost) = self.rejected.get(&key) {
+            self.left = self.left.saturating_sub(cost);
+            if self.left == 0 {
+                self.exhausted = true;
+                return Err(bad(BUDGET_EXCEEDED));
+            }
+            return Ok(None);
+        }
+        let Some(stored) = self.names.get(&key) else {
+            return Ok(None);
+        };
+        let Ok(file) = self.zip.by_name(stored) else {
+            return Ok(None);
+        };
+        let limit = self.max_part.min(self.left);
         let mut out = Vec::new();
         // Count real bytes. The size in the header can lie.
-        file.take(limit + 1).read_to_end(&mut out).ok()?;
-        if out.len() as u64 > limit {
-            return None;
+        let read_res = file.take(limit + 1).read_to_end(&mut out);
+        self.left = self.left.saturating_sub(out.len() as u64);
+        if read_res.is_err() || out.len() as u64 > limit {
+            self.rejected.insert(key, out.len() as u64);
+            if self.left == 0 {
+                self.exhausted = true;
+                return Err(bad(BUDGET_EXCEEDED));
+            }
+            return Ok(None);
         }
-        self.left -= out.len() as u64;
-        Some(out)
+        Ok(Some(out))
     }
 
-    fn text(&mut self, name: &str) -> Option<String> {
-        self.read(name).map(|b| super::decode_text(&b))
+    fn text(&mut self, name: &str) -> Result<Option<String>> {
+        Ok(self.read(name)?.map(|b| super::decode_text(&b)))
     }
 }
 
@@ -114,7 +164,7 @@ fn attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 
 pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
     let mut parts = Parts::open(bytes)?;
-    if let Some(rights) = parts.text("META-INF/encryption.xml") {
+    if let Some(rights) = parts.text("META-INF/encryption.xml")? {
         let locked = xml(&rights).is_ok_and(|doc| {
             doc.descendants()
                 .filter(|n| n.tag_name().name() == "EncryptionMethod")
@@ -128,7 +178,7 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
         }
     }
     let container = parts
-        .text("META-INF/container.xml")
+        .text("META-INF/container.xml")?
         .ok_or_else(|| bad("META-INF/container.xml"))?;
     let root = xml(&container)?
         .descendants()
@@ -136,7 +186,7 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
         .and_then(|n| attr(n, "full-path"))
         .map(percent_decode)
         .ok_or_else(|| bad("rootfile"))?;
-    let opf = parts.text(&root).ok_or_else(|| bad(&root))?;
+    let opf = parts.text(&root)?.ok_or_else(|| bad(&root))?;
     let opf = xml(&opf)?;
     let meta = |name: &str| {
         opf.descendants()
@@ -177,14 +227,14 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
     let mut sheets: Vec<&Item> = items.values().filter(|i| i.kind == "text/css").collect();
     sheets.sort_by(|a, b| a.path.cmp(&b.path));
     for item in sheets {
-        if let Some(css) = parts.text(&item.path) {
+        if let Some(css) = parts.text(&item.path)? {
             sheet.add(&css);
         }
     }
     let shared = std::cell::RefCell::new(&mut parts);
     let read = |path: &str| shared.borrow_mut().read(path);
     for item in &spine {
-        let Some(bytes) = read(&item.path) else {
+        let Some(bytes) = read(&item.path)? else {
             continue;
         };
         book.blocks.push(Block::PageBreak);
@@ -197,7 +247,11 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
             continue;
         }
         let source = super::decode_text(&bytes);
-        let find = |src: &str| read(&resolve(&item.path, src.split('#').next()?));
+        let find = |src: &str| {
+            read(&resolve(&item.path, src.split('#').next()?))
+                .ok()
+                .flatten()
+        };
         let link = |href: &str| {
             web_link(href).or_else(|| {
                 let (file, id) = href.split_once('#').unwrap_or((href, ""));
@@ -221,6 +275,7 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
         let anchor = |id: &str| format!("{}#{id}", item.path.to_lowercase()).into();
         let mut reader = Reader::new(&find, &sheet, &link, &anchor, true);
         reader.html(&source, true);
+        shared.borrow().check_budget()?;
         book.blocks.append(&mut reader.blocks);
     }
 
@@ -235,7 +290,7 @@ pub(super) fn epub(bytes: &[u8]) -> Result<Book> {
                 .find(|i| i.kind == "application/x-dtbncx+xml")
         });
     for item in items.values().filter(|i| i.nav).chain(ncx) {
-        if let Some(source) = read(&item.path).map(|b| super::decode_text(&b)) {
+        if let Some(source) = read(&item.path)?.map(|b| super::decode_text(&b)) {
             book.toc = contents(&source, &item.path);
             if !book.toc.is_empty() {
                 break;
@@ -343,7 +398,7 @@ fn on(props: Option<Node<'_, '_>>, name: &str) -> bool {
 pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
     let mut parts = Parts::open(bytes)?;
     let source = parts
-        .text("word/document.xml")
+        .text("word/document.xml")?
         .ok_or_else(|| bad("word/document.xml"))?;
     let mut word = Word {
         targets: HashMap::new(),
@@ -352,7 +407,7 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
         notes: Vec::new(),
         parts: &mut parts,
     };
-    if let Some(rels) = word.parts.text("word/_rels/document.xml.rels")
+    if let Some(rels) = word.parts.text("word/_rels/document.xml.rels")?
         && let Ok(doc) = xml(&rels)
     {
         for n in doc
@@ -364,7 +419,7 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
             }
         }
     }
-    if let Some(styles) = word.parts.text("word/styles.xml")
+    if let Some(styles) = word.parts.text("word/styles.xml")?
         && let Ok(doc) = xml(&styles)
     {
         for n in doc.descendants().filter(|n| n.has_tag_name_local("style")) {
@@ -395,7 +450,7 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
             }
         }
     }
-    if let Some(numbering) = word.parts.text("word/numbering.xml")
+    if let Some(numbering) = word.parts.text("word/numbering.xml")?
         && let Ok(doc) = xml(&numbering)
     {
         let mut shapes: HashMap<&str, Vec<(u8, String)>> = HashMap::new();
@@ -426,7 +481,7 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
     }
     let doc = xml(&source)?;
     let mut book = Book::default();
-    if let Some(core) = word.parts.text("docProps/core.xml")
+    if let Some(core) = word.parts.text("docProps/core.xml")?
         && let Ok(doc) = xml(&core)
     {
         let get = |name: &str| {
@@ -442,9 +497,9 @@ pub(super) fn docx(bytes: &[u8]) -> Result<Book> {
         .descendants()
         .find(|n| n.has_tag_name_local("body"))
         .ok_or_else(|| bad("body"))?;
-    word.body(body, &mut book.blocks, 0);
+    word.body(body, &mut book.blocks, 0)?;
     if !word.notes.is_empty()
-        && let Some(notes) = word.parts.text("word/footnotes.xml")
+        && let Some(notes) = word.parts.text("word/footnotes.xml")?
         && let Ok(doc) = xml(&notes)
     {
         book.blocks.push(Block::Rule);
@@ -481,23 +536,24 @@ impl LocalName for Node<'_, '_> {
 }
 
 impl Word<'_, '_> {
-    fn body(&mut self, node: Node<'_, '_>, out: &mut Vec<Block>, depth: u8) {
+    fn body(&mut self, node: Node<'_, '_>, out: &mut Vec<Block>, depth: u8) -> Result<()> {
         if depth > 24 {
-            return;
+            return Ok(());
         }
         for n in node.children().filter(Node::is_element) {
             match n.tag_name().name() {
-                "p" => self.para(n, out),
-                "tbl" => self.table(n, out, depth),
+                "p" => self.para(n, out)?,
+                "tbl" => self.table(n, out, depth)?,
                 "sdt" | "sdtContent" | "ins" | "smartTag" | "customXml" => {
-                    self.body(n, out, depth + 1);
+                    self.body(n, out, depth + 1)?;
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
-    fn para(&mut self, node: Node<'_, '_>, out: &mut Vec<Block>) {
+    fn para(&mut self, node: Node<'_, '_>, out: &mut Vec<Block>) -> Result<()> {
         let props = child(node, "pPr");
         let val = |name: &str| {
             props
@@ -550,8 +606,9 @@ impl Word<'_, '_> {
         if props.is_some_and(|p| on(Some(p), "pageBreakBefore")) {
             out.push(Block::PageBreak);
         }
-        self.runs(node, &Style::default(), &mut para, out, 0);
+        self.runs(node, &Style::default(), &mut para, out, 0)?;
         flush(&mut para, out);
+        Ok(())
     }
 
     fn runs(
@@ -561,9 +618,9 @@ impl Word<'_, '_> {
         para: &mut Para,
         out: &mut Vec<Block>,
         depth: u8,
-    ) {
+    ) -> Result<()> {
         if depth > 24 {
-            return;
+            return Ok(());
         }
         for n in node.children().filter(Node::is_element) {
             match n.tag_name().name() {
@@ -585,7 +642,7 @@ impl Word<'_, '_> {
                         Some("subscript") => -1,
                         _ => 0,
                     };
-                    self.run(n, &style, para, out, depth + 1);
+                    self.run(n, &style, para, out, depth + 1)?;
                 }
                 "hyperlink" => {
                     let to = attr(n, "id")
@@ -596,7 +653,7 @@ impl Word<'_, '_> {
                         link: to,
                         ..base.clone()
                     };
-                    self.runs(n, &style, para, out, depth + 1);
+                    self.runs(n, &style, para, out, depth + 1)?;
                 }
                 "bookmarkStart" => {
                     if let Some(name) = attr(n, "name") {
@@ -616,11 +673,12 @@ impl Word<'_, '_> {
                     para.pieces.push(Piece::Text(text, style));
                 }
                 "ins" | "smartTag" | "sdt" | "sdtContent" | "fldSimple" | "dir" | "bdo" => {
-                    self.runs(n, base, para, out, depth + 1);
+                    self.runs(n, base, para, out, depth + 1)?;
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     fn run(
@@ -630,9 +688,9 @@ impl Word<'_, '_> {
         para: &mut Para,
         out: &mut Vec<Block>,
         depth: u8,
-    ) {
+    ) -> Result<()> {
         if depth > 24 {
-            return;
+            return Ok(());
         }
         for n in node.children().filter(Node::is_element) {
             let mut say = |text: &str| {
@@ -671,19 +729,20 @@ impl Word<'_, '_> {
                         para.pieces.push(Piece::Text(text, mark));
                     }
                 }
-                "drawing" | "pict" | "object" => self.drawing(n, para, out),
+                "drawing" | "pict" | "object" => self.drawing(n, para, out)?,
                 // The fallback repeats the choice for old readers.
                 "AlternateContent" => {
                     if let Some(choice) = child(n, "Choice") {
-                        self.run(choice, style, para, out, depth + 1);
+                        self.run(choice, style, para, out, depth + 1)?;
                     }
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
-    fn drawing(&mut self, node: Node<'_, '_>, para: &mut Para, out: &mut Vec<Block>) {
+    fn drawing(&mut self, node: Node<'_, '_>, para: &mut Para, out: &mut Vec<Block>) -> Result<()> {
         // Extents are in EMU: 9,525 to a CSS pixel.
         let extent = node
             .descendants()
@@ -699,10 +758,10 @@ impl Word<'_, '_> {
                 "imagedata" => attr(n, "id"),
                 "txbxContent" => {
                     let mut inner = Vec::new();
-                    self.body(n, &mut inner, 12);
+                    self.body(n, &mut inner, 12)?;
                     flush(para, out);
                     out.append(&mut inner);
-                    return;
+                    return Ok(());
                 }
                 _ => None,
             };
@@ -712,7 +771,7 @@ impl Word<'_, '_> {
             let path = resolve("word/document.xml", target);
             let loaded = self
                 .parts
-                .read(&path)
+                .read(&path)?
                 .and_then(|bytes| Picture::load(&bytes).ok());
             let Some(mut picture) = loaded else {
                 let style = Style {
@@ -733,15 +792,16 @@ impl Word<'_, '_> {
                 out.push(Block::Picture(picture));
             }
         }
+        Ok(())
     }
 
-    fn table(&mut self, node: Node<'_, '_>, out: &mut Vec<Block>, depth: u8) {
+    fn table(&mut self, node: Node<'_, '_>, out: &mut Vec<Block>, depth: u8) -> Result<()> {
         let mut rows = Vec::new();
         for tr in node.children().filter(|n| n.has_tag_name_local("tr")) {
             let mut cells = Vec::new();
             for tc in tr.children().filter(|n| n.has_tag_name_local("tc")) {
                 let mut inner = Vec::new();
-                self.body(tc, &mut inner, depth + 1);
+                self.body(tc, &mut inner, depth + 1)?;
                 let mut cell = Para::default();
                 for block in inner {
                     match block {
@@ -778,6 +838,7 @@ impl Word<'_, '_> {
         } else {
             out.push(Block::Table(rows));
         }
+        Ok(())
     }
 }
 
@@ -887,7 +948,7 @@ pub(super) fn comic(bytes: &[u8]) -> Result<Vec<(Option<String>, Picture)>> {
     let mut out = Vec::new();
     let mut folder = String::new();
     for name in names {
-        let Some(bytes) = parts.read(&name) else {
+        let Some(bytes) = parts.read(&name)? else {
             return Err(bad("the comic unpacks to more than 1 GB"));
         };
         // One damaged page should not close the whole comic.
