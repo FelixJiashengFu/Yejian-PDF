@@ -471,6 +471,7 @@ pub struct WebReaderApp {
     visible_pages: (u32, u32),
     inbox: Inbox,
     a11y: A11yBridge,
+    last_a11y_fingerprint: Option<u64>,
     backdrop: Option<Backdrop>,
     drawer_open: bool,
     drawer_tab: DrawerTab,
@@ -670,6 +671,7 @@ impl WebReaderApp {
             visible_pages: (1, 1),
             inbox: Inbox::default(),
             a11y,
+            last_a11y_fingerprint: None,
             backdrop: None,
             drawer_open: dev.appearance,
             drawer_tab: if dev.interface {
@@ -2122,7 +2124,201 @@ impl WebReaderApp {
         self.garden.home != before
     }
 
-    fn sync_a11y(&mut self) {
+    /// Zero-allocation fingerprint of every field that feeds into [`A11ySnapshot`].
+    ///
+    /// Computing this hash before constructing `A11ySnapshot` avoids allocating
+    /// `Vec<PageTextSection>` and cloning `self.page_texts` strings on unchanged frames.
+    fn a11y_fingerprint(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut h = DefaultHasher::new();
+        std::mem::discriminant(&self.lang()).hash(&mut h);
+        self.settings.brand_collapsed.hash(&mut h);
+
+        let (has_doc, page_count, doc_key) = match &self.doc {
+            Some(d) => {
+                true.hash(&mut h);
+                d.doc.file_name().hash(&mut h);
+                let count = d.doc.page_count();
+                count.hash(&mut h);
+                let key = d.doc.doc_key();
+                key.hash(&mut h);
+                (true, count, Some(key))
+            }
+            None => {
+                false.hash(&mut h);
+                (false, 0, None)
+            }
+        };
+
+        self.current_page.hash(&mut h);
+        ((self.zoom * 100.0).round() as u32).hash(&mut h);
+        let ink_active = self.ink.active();
+        ink_active.hash(&mut h);
+        self.nav_drawer_open.hash(&mut h);
+        std::mem::discriminant(&self.nav_tab).hash(&mut h);
+        self.search.open.hash(&mut h);
+        self.is_page_bookmarked(self.current_page).hash(&mut h);
+        self.current_rotation().degrees().hash(&mut h);
+
+        if let Some(key) = doc_key
+            && ink_active
+        {
+            true.hash(&mut h);
+            let page = self.current_page;
+            self.ink.brush.hash(&mut h);
+            (self.ink.mode == InkMode::Erase).hash(&mut h);
+            self.ink.size.hash(&mut h);
+            self.ink_histories
+                .get(key)
+                .is_some_and(|hist| hist.can_undo_page(page))
+                .hash(&mut h);
+            self.ink_histories
+                .get(key)
+                .is_some_and(|hist| hist.can_redo_page(page))
+                .hash(&mut h);
+            self.strokes
+                .get(key)
+                .map_or(0usize, |v| v.iter().filter(|s| s.page == page).count())
+                .hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+
+        self.ink.confirm_clear_page.hash(&mut h);
+        self.drawer_open.hash(&mut h);
+        std::mem::discriminant(&self.drawer_tab).hash(&mut h);
+        self.settings.background.hash(&mut h);
+        self.settings.ink.hash(&mut h);
+        ((self.settings.ui_scale * 100.0).round() as u32).hash(&mut h);
+        self.settings.script_subtitle.hash(&mut h);
+        self.settings.pencil_writes.hash(&mut h);
+        self.settings.single_key_shortcuts.hash(&mut h);
+        let backup_stroke_count: usize = self.strokes.values().map(Vec::len).sum();
+        backup_stroke_count.hash(&mut h);
+
+        self.focus_flight.open.hash(&mut h);
+        self.focus_flight.is_flying().hash(&mut h);
+        std::mem::discriminant(&self.focus_flight.tab).hash(&mut h);
+        self.focus_flight.from_iata.hash(&mut h);
+        self.focus_flight.to_iata.hash(&mut h);
+        self.focus_flight.duration_mins.hash(&mut h);
+        self.focus_flight
+            .active
+            .as_ref()
+            .is_some_and(|f| f.paused)
+            .hash(&mut h);
+        self.focus_flight
+            .active
+            .as_ref()
+            .map_or(0u64, |f| f.remaining_secs())
+            .hash(&mut h);
+        self.focus_flight.landed.is_some().hash(&mut h);
+        self.focus_flight.log.records.len().hash(&mut h);
+
+        if let Some(m) = &self.password_modal {
+            true.hash(&mut h);
+            m.name.hash(&mut h);
+            m.error_message.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+
+        if let Some(detail) = &self.storage_error {
+            true.hash(&mut h);
+            self.idb_unavailable.hash(&mut h);
+            detail.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+
+        let mut failed_count: usize = 0;
+        let mut failed_acc: u64 = 0;
+        for (&page, state) in &self.pages {
+            if let PageRenderState::Failed { error, .. } = state {
+                let mut fh = DefaultHasher::new();
+                page.hash(&mut fh);
+                error.hash(&mut fh);
+                failed_acc = failed_acc.wrapping_add(fh.finish());
+                failed_count += 1;
+            }
+        }
+        failed_count.hash(&mut h);
+        failed_acc.hash(&mut h);
+
+        self.loading.hash(&mut h);
+        self.status_announcement.seq.hash(&mut h);
+        self.status_announcement.text.hash(&mut h);
+        self.status_announcement.assertive.hash(&mut h);
+
+        if has_doc && page_count > 0 {
+            let lo = self.visible_pages.0.clamp(1, page_count);
+            let hi = self.visible_pages.1.clamp(lo, page_count);
+            lo.hash(&mut h);
+            hi.hash(&mut h);
+            for page in lo..=hi {
+                page.hash(&mut h);
+                self.page_texts
+                    .get(&page)
+                    .map(String::as_str)
+                    .hash(&mut h);
+            }
+        }
+
+        let garden_open =
+            self.garden.open && self.password_modal.is_none() && !self.focus_flight.open;
+        garden_open.hash(&mut h);
+        if garden_open {
+            use yejian_core::pet::{Decor, Outfit};
+            let now = (current_unix_secs_f64() * 1000.) as i64;
+            let day = yejian_core::pet::local_day(now);
+            let home = &self.garden.home;
+            let buddy_visible = !home.hide_buddy
+                && !home.hidden_on.as_ref().is_some_and(|d| *d == day);
+            buddy_visible.hash(&mut h);
+            home.reduce_motion.hash(&mut h);
+            if let Some(pet) = &home.pet {
+                true.hash(&mut h);
+                let s = pet.at(now);
+                s.name.hash(&mut h);
+                s.level().hash(&mut h);
+                (s.full.round() as i64).hash(&mut h);
+                (s.joy.round() as i64).hash(&mut h);
+                (s.energy.round() as i64).hash(&mut h);
+                s.xp.hash(&mut h);
+                s.life.dew.hash(&mut h);
+                s.asleep.hash(&mut h);
+                std::mem::discriminant(&s.acc).hash(&mut h);
+                for o in Outfit::ALL {
+                    (s.level() >= o.unlock_at()).hash(&mut h);
+                    s.can_wear(o).hash(&mut h);
+                }
+                for d in Decor::ALL {
+                    s.life.shows(d).hash(&mut h);
+                    s.life.decor.contains(&d).hash(&mut h);
+                }
+                let wishes = s.wishes(&day);
+                for (i, wish) in wishes.iter().enumerate() {
+                    std::mem::discriminant(wish).hash(&mut h);
+                    wish.goal().hash(&mut h);
+                    s.wish_progress(*wish, &day).hash(&mut h);
+                    s.wish_granted(i, &day).hash(&mut h);
+                }
+            } else {
+                false.hash(&mut h);
+            }
+        }
+
+        h.finish()
+    }
+
+    fn sync_a11y(&mut self) -> bool {
+        let fingerprint = self.a11y_fingerprint();
+        if self.last_a11y_fingerprint == Some(fingerprint) {
+            return false;
+        }
+        self.last_a11y_fingerprint = Some(fingerprint);
         let lang = self.lang();
         let (has_doc, doc_name, page_count, doc_key) = match &self.doc {
             Some(d) => (
@@ -2295,6 +2491,7 @@ impl WebReaderApp {
             visible_pages,
         };
         self.a11y.sync(&snapshot);
+        true
     }
 
     // --------------------------------------------------------------- top bar
@@ -4864,6 +5061,7 @@ mod tests {
             visible_pages: (1, 1),
             inbox: Inbox::default(),
             a11y: A11yBridge::noop(),
+            last_a11y_fingerprint: None,
             backdrop: None,
             drawer_open: false,
             drawer_tab: DrawerTab::Backdrop,
@@ -5713,5 +5911,103 @@ mod tests {
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
         }
+    }
+
+    #[test]
+    fn sync_a11y_skips_unchanged_frames_and_rebuilds_on_state_changes() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        app.visible_pages = (1, 1);
+        app.page_texts.insert(1, "Page one text".into());
+
+        // First sync builds the snapshot.
+        assert!(app.sync_a11y());
+        let syncs = app.a11y.sync_count();
+
+        // Consecutive unchanged frames skip rebuilding A11ySnapshot completely.
+        assert!(!app.sync_a11y());
+        assert!(!app.sync_a11y());
+        assert_eq!(app.a11y.sync_count(), syncs);
+
+        // Changing current_page rebuilds immediately.
+        app.current_page = 2;
+        assert!(app.sync_a11y());
+        assert_eq!(app.a11y.last_snapshot().unwrap().current_page, 2);
+        assert!(!app.sync_a11y());
+
+        // Changing visible_pages rebuilds immediately.
+        app.visible_pages = (1, 2);
+        assert!(app.sync_a11y());
+        assert_eq!(app.a11y.last_snapshot().unwrap().visible_pages.len(), 2);
+        assert!(!app.sync_a11y());
+
+        // Extracted page_texts arriving for a visible page rebuilds immediately.
+        app.page_texts.insert(2, "Extracted page two".into());
+        assert!(app.sync_a11y());
+        assert_eq!(
+            app.a11y.last_snapshot().unwrap().visible_pages[1].text,
+            "Extracted page two"
+        );
+        assert!(!app.sync_a11y());
+
+        // Triggering a toast rebuilds immediately via status_announcement.
+        app.toast(&ctx, "Bookmarked page 2");
+        assert!(app.sync_a11y());
+        assert_eq!(
+            app.a11y.last_snapshot().unwrap().status_announcement.text,
+            "Bookmarked page 2"
+        );
+        assert!(!app.sync_a11y());
+
+        // Changing loading state rebuilds immediately.
+        app.loading = true;
+        assert!(app.sync_a11y());
+        assert!(app.a11y.last_snapshot().unwrap().loading);
+        app.loading = false;
+        assert!(app.sync_a11y());
+        assert!(!app.a11y.last_snapshot().unwrap().loading);
+        assert!(!app.sync_a11y());
+
+        // Opening Pet Garden and updating its state rebuilds immediately.
+        app.garden.visit();
+        assert!(app.sync_a11y());
+        assert!(app.a11y.last_snapshot().unwrap().garden.is_some());
+        assert!(!app.sync_a11y());
+
+        app.garden
+            .adopt(yejian_core::pet::Kind::Budi, 1_797_984_000_000, 1.0);
+        assert!(app.sync_a11y());
+        assert!(
+            app.a11y
+                .last_snapshot()
+                .unwrap()
+                .garden
+                .as_ref()
+                .unwrap()
+                .pet
+                .is_some()
+        );
+        assert!(!app.sync_a11y());
+
+        app.garden.home.reduce_motion = true;
+        assert!(app.sync_a11y());
+        assert!(
+            app.a11y
+                .last_snapshot()
+                .unwrap()
+                .garden
+                .as_ref()
+                .unwrap()
+                .reduced
+        );
+        assert!(!app.sync_a11y());
+
+        // Closing Pet Garden rebuilds immediately and settles back to skipping.
+        app.garden.open = false;
+        assert!(app.sync_a11y());
+        assert!(app.a11y.last_snapshot().unwrap().garden.is_none());
+        assert!(!app.sync_a11y());
     }
 }

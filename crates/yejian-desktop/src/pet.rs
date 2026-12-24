@@ -223,9 +223,11 @@ impl Garden {
         allow_buddy: bool,
     ) -> bool {
         let before = self.home.buddy;
-        self.greet(now_ms(), ctx.input(|i| i.time));
+        let time = ctx.input(|i| i.time);
+        self.greet(now_ms(), time);
         let due = std::mem::take(&mut self.dirty);
         if !self.open {
+            self.motion.check_garden_closed(time);
             let mut visibility_changed = false;
             if allow_buddy
                 && !self.home.hide_buddy
@@ -243,6 +245,7 @@ impl Garden {
                 || visibility_changed
                 || due;
         }
+        self.motion.mark_garden_open();
         let mut old = self.home.clone();
         let screen = ctx.content_rect();
         let width = (screen.width() - 60.).clamp(120., 736.);
@@ -530,6 +533,7 @@ impl Garden {
         self.home.hide_buddy = false;
         self.home.hidden_on = None;
         self.stage.play(Motion::Hello, time);
+        self.motion.wake(time);
         self.say(
             tr("你好呀！以后一起读书吧。", "Hello! Let's read together.").to_owned(),
             time,

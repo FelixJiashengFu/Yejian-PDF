@@ -474,3 +474,141 @@ fn every_tab_fits_a_phone_and_a_laptop() {
         }
     }
 }
+
+impl TestGarden {
+    fn steady_frame(&mut self) -> egui::FullOutput {
+        // egui requests immediate (0ns) repaints while a newly shown Area settles its sizing/fade.
+        let mut out = self.frame(vec![]);
+        for _ in 0..10 {
+            if out.viewport_output[&egui::ViewportId::ROOT].repaint_delay != Duration::ZERO {
+                break;
+            }
+            out = self.frame(vec![]);
+        }
+        out
+    }
+}
+
+#[test]
+fn buddy_animates_for_window_then_sleeps_at_60s_interval() {
+    let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+
+    // Bobbing envelope eases smoothly to 0.0 at and past ANIMATE_WINDOW.
+    assert!(buddy::bob_envelope(0.0) > 0.99);
+    assert!(buddy::bob_envelope(buddy::ANIMATE_WINDOW * 0.5) > 0.45);
+    assert!(buddy::bob_envelope(buddy::ANIMATE_WINDOW * 0.5) < 0.55);
+    assert_eq!(buddy::bob_envelope(buddy::ANIMATE_WINDOW), 0.0);
+    assert_eq!(buddy::buddy_bob_dy(buddy::ANIMATE_WINDOW), 0.0);
+    assert_eq!(buddy::buddy_bob_dy(buddy::ANIMATE_WINDOW + 10.0), 0.0);
+    assert!(buddy::buddy_bob_dy(0.5).abs() > 0.0);
+
+    // After adoption, repaint_delay is 100ms during the 3-second window.
+    let mut t = TestGarden::with_buddy();
+    t.garden.message = None;
+    let during = t.steady_frame();
+    assert_eq!(delay(&during), Duration::from_millis(100));
+
+    // Once simulated time advances past the 3-second window, repaint_delay becomes 60s.
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled = t.steady_frame();
+    assert_eq!(delay(&settled), Duration::from_secs(60));
+    assert!(!t.garden.motion.is_animating(t.time));
+
+    // Over 10 seconds of static passive reading, zero wakeups occur because delay stays 60s.
+    let mut sim_time = t.time;
+    let end_time = sim_time + 10.0;
+    let mut idle_frames = 0usize;
+    let mut next_wakeup = sim_time + delay(&settled).as_secs_f64();
+    while next_wakeup < end_time {
+        sim_time = next_wakeup;
+        t.time = sim_time;
+        let out = t.frame(vec![]);
+        idle_frames += 1;
+        next_wakeup = sim_time + delay(&out).as_secs_f64();
+    }
+    assert_eq!(
+        idle_frames, 0,
+        "expected 0 idle frames over 10s of passive reading"
+    );
+
+    // Clicking the buddy wakes the 3-second window again, then settles back to 60s.
+    let center = t.buddy_rect().center();
+    t.click_at(center);
+    assert!(t.garden.bubble);
+    let after_click = t.steady_frame();
+    assert_eq!(delay(&after_click), Duration::from_millis(100));
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled_again = t.steady_frame();
+    assert_eq!(delay(&settled_again), Duration::from_secs(60));
+
+    // Closing the bubble wakes the 3-second window, then settles back to 60s.
+    t.click_at(center);
+    assert!(!t.garden.bubble);
+    let after_close = t.steady_frame();
+    assert_eq!(delay(&after_close), Duration::from_millis(100));
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled_closed = t.steady_frame();
+    assert_eq!(delay(&settled_closed), Duration::from_secs(60));
+
+    // Drag release wakes the 3-second window, then settles back to 60s.
+    let start = t.buddy_rect().center();
+    t.drag(start, pos2(380., 360.));
+    let after_drag = t.steady_frame();
+    assert_eq!(delay(&after_drag), Duration::from_millis(100));
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled_drag = t.steady_frame();
+    assert_eq!(delay(&settled_drag), Duration::from_secs(60));
+
+    // Resize wakes the 3-second window, then settles back to 60s.
+    let at = t.buddy_rect().center();
+    t.frame(vec![Event::PointerMoved(at), Event::Zoom(1.25)]);
+    let after_resize = t.steady_frame();
+    assert_eq!(delay(&after_resize), Duration::from_millis(100));
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled_resize = t.steady_frame();
+    assert_eq!(delay(&settled_resize), Duration::from_secs(60));
+
+    // Returning from the Pet Garden wakes the 3-second window, then settles back to 60s.
+    t.garden.visit();
+    t.frame(vec![]);
+    t.garden.open = false;
+    let after_return = t.steady_frame();
+    assert_eq!(delay(&after_return), Duration::from_millis(100));
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled_return = t.steady_frame();
+    assert_eq!(delay(&settled_return), Duration::from_secs(60));
+
+    // Mood transition wakes the 3-second window, then settles back to 60s.
+    t.garden.home.pet.as_mut().unwrap().asleep = true;
+    let after_mood = t.steady_frame();
+    assert_eq!(delay(&after_mood), Duration::from_millis(100));
+    t.time += buddy::ANIMATE_WINDOW + 0.1;
+    let settled_mood = t.steady_frame();
+    assert_eq!(delay(&settled_mood), Duration::from_secs(60));
+}
+
+#[test]
+fn reduce_motion_never_requests_short_buddy_repaints() {
+    let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+
+    let mut t = TestGarden::with_buddy();
+    t.garden.message = None;
+    t.garden.home.reduce_motion = true;
+
+    // Immediately after adoption, reduce_motion keeps repaint_delay at 60s.
+    let initial = t.steady_frame();
+    assert_eq!(delay(&initial), Duration::from_secs(60));
+
+    // Even immediately after clicking the buddy, reduce_motion never schedules a 100ms repaint.
+    let center = t.buddy_rect().center();
+    t.click_at(center);
+    let after_click = t.steady_frame();
+    assert_eq!(delay(&after_click), Duration::from_secs(60));
+
+    // Returning from the Pet Garden with reduce_motion also keeps repaint_delay at 60s.
+    t.garden.visit();
+    t.frame(vec![]);
+    t.garden.open = false;
+    let after_return = t.steady_frame();
+    assert_eq!(delay(&after_return), Duration::from_secs(60));
+}
