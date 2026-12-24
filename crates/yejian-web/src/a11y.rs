@@ -122,6 +122,24 @@ pub fn dialog_initial_focus_target(kind: A11yModalKind) -> &'static str {
     }
 }
 
+/// Focus transition derived from consecutive open states of a non-modal panel
+/// (`#yejian_a11y_drawer`, `#yejian_a11y_nav`, `#yejian_a11y_search`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelFocusTransition {
+    None,
+    FocusOpen,
+    RestoreTrigger,
+}
+
+/// Compute whether focus should move into a newly opened non-modal panel or return to its trigger.
+pub fn panel_focus_transition(prev_open: Option<bool>, next_open: bool) -> PanelFocusTransition {
+    match (prev_open, next_open) {
+        (Some(false), true) => PanelFocusTransition::FocusOpen,
+        (Some(true), false) => PanelFocusTransition::RestoreTrigger,
+        _ => PanelFocusTransition::None,
+    }
+}
+
 /// User actions triggered from semantic DOM controls and dispatched to `WebReaderApp`.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq)]
@@ -136,7 +154,18 @@ pub enum A11yAction {
     ToggleNavDrawer,
     CloseNavDrawer,
     SelectNavTab(A11yNavTab),
+    ToggleOutlineExpanded(String),
+    RemoveBookmark(String),
     ToggleSearch,
+    CloseSearch,
+    SetSearchQuery(String),
+    SearchSubmit { reverse: bool },
+    ToggleSearchCaseSensitive,
+    ToggleSearchRegex,
+    PrevSearchHit,
+    NextSearchHit,
+    ToggleSearchSnippets,
+    JumpToSearchHit(usize),
     ToggleBookmark,
     RotateCw,
     CloseFlight,
@@ -273,6 +302,62 @@ pub struct FlightModalSnapshot {
     pub record_count: usize,
 }
 
+/// One search hit mirrored into the `#yejian_a11y_search` results list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHitSnapshot {
+    pub page: u32,
+    pub snippet: String,
+    pub page_matches: usize,
+}
+
+/// Structured snapshot for the full-text search overlay (`#yejian_a11y_search`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchSnapshot {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub regex: bool,
+    pub searching: bool,
+    pub searched_pages: u32,
+    pub total_pages: u32,
+    pub completed: bool,
+    pub total_matches: usize,
+    pub active_hit_idx: usize,
+    pub show_snippets: bool,
+    pub error: Option<String>,
+    pub hits: Vec<SearchHitSnapshot>,
+}
+
+/// One visible outline node mirrored into `#yejian_a11y_nav_panel_outline`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineItemSnapshot {
+    /// Stable hierarchical path key (e.g. `"0"`, `"0.1"`).
+    pub path: String,
+    pub title: String,
+    pub page: Option<u32>,
+    pub depth: usize,
+    pub has_children: bool,
+    pub expanded: bool,
+    pub is_current: bool,
+}
+
+/// One bookmark row mirrored into `#yejian_a11y_nav_panel_bookmarks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkItemSnapshot {
+    /// Stable unique bookmark identifier.
+    pub id: String,
+    pub page: u32,
+    pub title: String,
+    pub is_current: bool,
+}
+
+/// Structured snapshot for the navigator drawer (`#yejian_a11y_nav`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NavSnapshot {
+    pub has_outline: bool,
+    pub outline_items: Vec<OutlineItemSnapshot>,
+    pub bookmarks: Vec<BookmarkItemSnapshot>,
+}
+
 /// Monotonic screen-reader live-region announcement owned by `WebReaderApp` and mirrored
 /// exclusively by [`A11yBridge`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -357,6 +442,15 @@ pub const fn drawer_tab_element_id(tab: A11yDrawerTab) -> &'static str {
     }
 }
 
+/// DOM element ID for a navigator `role="tab"` button.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub const fn nav_tab_element_id(tab: A11yNavTab) -> &'static str {
+    match tab {
+        A11yNavTab::Outline => "yejian_a11y_nav_tab_outline",
+        A11yNavTab::Bookmarks => "yejian_a11y_nav_tab_bookmarks",
+    }
+}
+
 /// Immutable snapshot of reader state mirrored into the semantic DOM overlay.
 ///
 /// The reconciler compares consecutive snapshots and updates only the DOM nodes whose fields
@@ -374,7 +468,9 @@ pub struct A11ySnapshot {
     pub ink_active: bool,
     pub nav_drawer_open: bool,
     pub nav_tab: A11yNavTab,
+    pub nav: NavSnapshot,
     pub search_open: bool,
+    pub search: SearchSnapshot,
     pub current_page_bookmarked: bool,
     pub rotation_degrees: u16,
     pub ink_toolbar: InkToolbarSnapshot,
@@ -458,6 +554,204 @@ pub fn resolved_page_text(section: &PageTextSection, lang: Lang) -> String {
         empty_page_fallback(section.page, lang)
     } else {
         section.text.clone()
+    }
+}
+
+/// Localized summary text for the search overlay (`#yejian_a11y_search_summary`).
+pub fn format_search_summary(search: &SearchSnapshot, lang: Lang) -> String {
+    if search.searching {
+        return match lang {
+            Lang::Zh => format!(
+                "正在查找… {} / {} 页",
+                search.searched_pages, search.total_pages
+            ),
+            Lang::En => format!(
+                "Searching… {} / {} pages",
+                search.searched_pages, search.total_pages
+            ),
+        };
+    }
+    if !search.hits.is_empty() {
+        let hit_count = search.hits.len();
+        let active_idx = search.active_hit_idx.min(hit_count - 1);
+        let page = search.hits[active_idx].page;
+        return match lang {
+            Lang::Zh => {
+                if search.total_matches > hit_count {
+                    format!(
+                        "第 {} / {} 处（共 {} 处），第 {} 页",
+                        active_idx + 1,
+                        hit_count,
+                        search.total_matches,
+                        page
+                    )
+                } else {
+                    format!("第 {} / {} 处，第 {} 页", active_idx + 1, hit_count, page)
+                }
+            }
+            Lang::En => {
+                if search.total_matches > hit_count {
+                    format!(
+                        "Match {} of {} ({} total), page {}",
+                        active_idx + 1,
+                        hit_count,
+                        search.total_matches,
+                        page
+                    )
+                } else {
+                    format!("Match {} of {}, page {}", active_idx + 1, hit_count, page)
+                }
+            }
+        };
+    }
+    if search.completed && search.error.is_none() {
+        return match lang {
+            Lang::Zh => "未找到匹配项，试试更短的关键词。".to_string(),
+            Lang::En => "No matches. Try a shorter phrase.".to_string(),
+        };
+    }
+    String::new()
+}
+
+/// Localized accessible label for a search snippet result button.
+pub fn format_search_hit_label(hit: &SearchHitSnapshot, index: usize, total: usize, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => {
+            if hit.page_matches > 1 {
+                format!(
+                    "第 {} / {} 处，第 {} 页（本页 {} 处）：{}",
+                    index + 1,
+                    total,
+                    hit.page,
+                    hit.page_matches,
+                    hit.snippet
+                )
+            } else {
+                format!("第 {} / {} 处，第 {} 页：{}", index + 1, total, hit.page, hit.snippet)
+            }
+        }
+        Lang::En => {
+            if hit.page_matches > 1 {
+                format!(
+                    "Match {} of {}, page {} ({} on page): {}",
+                    index + 1,
+                    total,
+                    hit.page,
+                    hit.page_matches,
+                    hit.snippet
+                )
+            } else {
+                format!(
+                    "Match {} of {}, page {}: {}",
+                    index + 1,
+                    total,
+                    hit.page,
+                    hit.snippet
+                )
+            }
+        }
+    }
+}
+
+/// Localized accessible label for an outline chapter jump button, including heading depth context.
+pub fn format_outline_jump_label(item: &OutlineItemSnapshot, lang: Lang) -> String {
+    let level = item.depth + 1;
+    match (lang, item.page) {
+        (Lang::Zh, Some(page)) => format!("第 {level} 级，{}，第 {page} 页", item.title),
+        (Lang::Zh, None) => format!("第 {level} 级，{}", item.title),
+        (Lang::En, Some(page)) => format!("Level {level}, {}, page {page}", item.title),
+        (Lang::En, None) => format!("Level {level}, {}", item.title),
+    }
+}
+
+/// Localized accessible label for an outline node expand/collapse button.
+pub fn format_outline_toggle_label(item: &OutlineItemSnapshot, lang: Lang) -> String {
+    match (lang, item.expanded) {
+        (Lang::Zh, true) => format!("收起 {}", item.title),
+        (Lang::Zh, false) => format!("展开 {}", item.title),
+        (Lang::En, true) => format!("Collapse {}", item.title),
+        (Lang::En, false) => format!("Expand {}", item.title),
+    }
+}
+
+fn bookmark_has_custom_title(bm: &BookmarkItemSnapshot) -> bool {
+    let trimmed = bm.title.trim();
+    !trimmed.is_empty()
+        && trimmed != format!("第 {} 页", bm.page)
+        && trimmed != format!("Page {}", bm.page)
+}
+
+/// Localized accessible label for a bookmark page-jump button.
+pub fn format_bookmark_jump_label(bm: &BookmarkItemSnapshot, lang: Lang) -> String {
+    if bookmark_has_custom_title(bm) {
+        match lang {
+            Lang::Zh => format!("跳转到第 {} 页：{}", bm.page, bm.title.trim()),
+            Lang::En => format!("Go to page {}: {}", bm.page, bm.title.trim()),
+        }
+    } else {
+        match lang {
+            Lang::Zh => format!("跳转到第 {} 页", bm.page),
+            Lang::En => format!("Go to page {}", bm.page),
+        }
+    }
+}
+
+/// Localized accessible label for a bookmark delete button naming both page and title.
+pub fn format_bookmark_delete_label(bm: &BookmarkItemSnapshot, lang: Lang) -> String {
+    if bookmark_has_custom_title(bm) {
+        match lang {
+            Lang::Zh => format!("删除第 {} 页书签：{}", bm.page, bm.title.trim()),
+            Lang::En => format!("Delete bookmark for page {}: {}", bm.page, bm.title.trim()),
+        }
+    } else {
+        match lang {
+            Lang::Zh => format!("删除第 {} 页书签", bm.page),
+            Lang::En => format!("Delete bookmark for page {}", bm.page),
+        }
+    }
+}
+
+/// Localized polite live-region announcement when a search completes.
+pub fn format_search_completed_announcement(
+    hit_count: usize,
+    total_matches: usize,
+    first_page: Option<u32>,
+    lang: Lang,
+) -> String {
+    if hit_count == 0 {
+        return match lang {
+            Lang::Zh => "未找到匹配项".to_string(),
+            Lang::En => "No matches found".to_string(),
+        };
+    }
+    let page = first_page.unwrap_or(1);
+    match lang {
+        Lang::Zh => {
+            if total_matches > hit_count {
+                format!("找到 {total_matches} 处匹配（显示 {hit_count} 条），当前第 1 条，第 {page} 页")
+            } else {
+                format!("找到 {hit_count} 处匹配，当前第 1 处，第 {page} 页")
+            }
+        }
+        Lang::En => {
+            if total_matches > hit_count {
+                format!(
+                    "Found {total_matches} matches ({hit_count} shown), match 1 on page {page}"
+                )
+            } else if hit_count == 1 {
+                format!("Found 1 match, on page {page}")
+            } else {
+                format!("Found {hit_count} matches, match 1 on page {page}")
+            }
+        }
+    }
+}
+
+/// Localized polite live-region announcement when stepping to a search hit.
+pub fn format_search_hit_announcement(idx: usize, total: usize, page: u32, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!("第 {} / {total} 处匹配，第 {page} 页", idx + 1),
+        Lang::En => format!("Match {} of {total}, page {page}", idx + 1),
     }
 }
 
@@ -586,9 +880,26 @@ impl A11yBridge {
                 || p.has_doc != snapshot.has_doc
                 || p.nav_drawer_open != snapshot.nav_drawer_open
                 || p.nav_tab != snapshot.nav_tab
+                || p.nav != snapshot.nav
                 || p.current_page_bookmarked != snapshot.current_page_bookmarked
         }) {
-            self.sync_nav_drawer(snapshot);
+            self.sync_nav_drawer(
+                snapshot,
+                prev.map(|p| p.has_doc && p.nav_drawer_open),
+                from_overlay,
+            );
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang
+                || p.has_doc != snapshot.has_doc
+                || p.search_open != snapshot.search_open
+                || p.search != snapshot.search
+        }) {
+            self.sync_search(
+                snapshot,
+                prev.map(|p| p.has_doc && p.search_open),
+                from_overlay,
+            );
         }
         if prev.is_none_or(|p| {
             p.lang != snapshot.lang
@@ -623,7 +934,7 @@ impl A11yBridge {
                 || p.single_key_shortcuts != snapshot.single_key_shortcuts
                 || p.backup_stroke_count != snapshot.backup_stroke_count
         }) {
-            self.sync_drawer(snapshot, prev.map(|p| p.drawer_open));
+            self.sync_drawer(snapshot, prev.map(|p| p.drawer_open), from_overlay);
         }
         if prev.is_none_or(|p| {
             p.lang != snapshot.lang
@@ -698,7 +1009,9 @@ impl A11yBridge {
             if let Some(btn) = self.ensure_button(&header, "yejian_a11y_nav_btn", A11yAction::ToggleNavDrawer) {
                 let _ = btn.set_attribute("aria-controls", "yejian_a11y_nav");
             }
-            let _ = self.ensure_button(&header, "yejian_a11y_search_btn", A11yAction::ToggleSearch);
+            if let Some(btn) = self.ensure_button(&header, "yejian_a11y_search_btn", A11yAction::ToggleSearch) {
+                let _ = btn.set_attribute("aria-controls", "yejian_a11y_search");
+            }
             let _ = self.ensure_button(&header, "yejian_a11y_bookmark_btn", A11yAction::ToggleBookmark);
             let _ = self.ensure_button(&header, "yejian_a11y_open_btn", A11yAction::OpenPdf);
             let _ = self.ensure_button(&header, "yejian_a11y_close_doc", A11yAction::CloseDocument);
@@ -709,18 +1022,185 @@ impl A11yBridge {
         }
 
         if let Some(nav) = self.el("yejian_a11y_nav") {
+            self.attach_escape(&nav, A11yAction::CloseNavDrawer);
             let _ = self.ensure_el(&nav, "h2", "yejian_a11y_nav_h2", Some("a11y-sr"));
             let _ = self.ensure_button(&nav, "yejian_a11y_nav_close", A11yAction::CloseNavDrawer);
             if let Some(tabs) = self.ensure_el(&nav, "div", "yejian_a11y_nav_tabs", None) {
                 let _ = tabs.set_attribute("role", "tablist");
-                for (id, tab) in [
-                    ("yejian_a11y_nav_tab_outline", A11yNavTab::Outline),
-                    ("yejian_a11y_nav_tab_bookmarks", A11yNavTab::Bookmarks),
-                ] {
-                    if let Some(btn) = self.ensure_button(&tabs, id, A11yAction::SelectNavTab(tab)) {
+                let nav_tab_items = [
+                    (
+                        "yejian_a11y_nav_tab_outline",
+                        "yejian_a11y_nav_panel_outline",
+                        A11yNavTab::Outline,
+                    ),
+                    (
+                        "yejian_a11y_nav_tab_bookmarks",
+                        "yejian_a11y_nav_panel_bookmarks",
+                        A11yNavTab::Bookmarks,
+                    ),
+                ];
+                let mut roving = Vec::with_capacity(nav_tab_items.len());
+                for (id, panel_id, tab) in nav_tab_items {
+                    let action = A11yAction::SelectNavTab(tab);
+                    if let Some(btn) = self.ensure_button(&tabs, id, action.clone()) {
                         let _ = btn.set_attribute("role", "tab");
+                        let _ = btn.set_attribute("aria-controls", panel_id);
                     }
+                    roving.push((id.to_string(), action));
                 }
+                self.attach_roving_keydown(&tabs, roving);
+            }
+            if let Some(outline_panel) =
+                self.ensure_el(&nav, "div", "yejian_a11y_nav_panel_outline", None)
+            {
+                let _ = outline_panel.set_attribute("role", "tabpanel");
+                let _ = outline_panel
+                    .set_attribute("aria-labelledby", "yejian_a11y_nav_tab_outline");
+                if let Some(empty) =
+                    self.ensure_el(&outline_panel, "div", "yejian_a11y_outline_empty", None)
+                {
+                    let _ = self.ensure_el(
+                        &empty,
+                        "p",
+                        "yejian_a11y_outline_empty_note",
+                        Some("a11y-sr"),
+                    );
+                    let _ = self.ensure_button(
+                        &empty,
+                        "yejian_a11y_outline_to_bookmarks",
+                        A11yAction::SelectNavTab(A11yNavTab::Bookmarks),
+                    );
+                }
+                if let Some(list) =
+                    self.ensure_el(&outline_panel, "div", "yejian_a11y_outline_list", None)
+                {
+                    let _ = list.set_attribute("role", "list");
+                }
+            }
+            if let Some(bm_panel) =
+                self.ensure_el(&nav, "div", "yejian_a11y_nav_panel_bookmarks", None)
+            {
+                let _ = bm_panel.set_attribute("role", "tabpanel");
+                let _ = bm_panel
+                    .set_attribute("aria-labelledby", "yejian_a11y_nav_tab_bookmarks");
+                let _ = self.ensure_button(
+                    &bm_panel,
+                    "yejian_a11y_nav_toggle_bookmark",
+                    A11yAction::ToggleBookmark,
+                );
+                let _ = self.ensure_el(
+                    &bm_panel,
+                    "p",
+                    "yejian_a11y_bookmarks_count",
+                    Some("a11y-sr"),
+                );
+                let _ = self.ensure_el(
+                    &bm_panel,
+                    "p",
+                    "yejian_a11y_bookmarks_empty",
+                    Some("a11y-sr"),
+                );
+                if let Some(list) =
+                    self.ensure_el(&bm_panel, "div", "yejian_a11y_bookmarks_list", None)
+                {
+                    let _ = list.set_attribute("role", "list");
+                }
+            }
+        }
+
+        if let Some(search) = self.el("yejian_a11y_search") {
+            self.attach_escape(&search, A11yAction::CloseSearch);
+            let _ = self.ensure_el(&search, "h2", "yejian_a11y_search_h2", Some("a11y-sr"));
+            let _ = self.ensure_button(&search, "yejian_a11y_search_close", A11yAction::CloseSearch);
+            if let Some(input) =
+                self.ensure_text_input(&search, "yejian_a11y_search_input", "search")
+            {
+                let _ = input.set_attribute("autocomplete", "off");
+                let inbox_input = self.inbox.clone();
+                let on_input = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                    move |ev: web_sys::Event| {
+                        if let Some(target) = ev.target()
+                            && let Ok(inp) =
+                                wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(target)
+                        {
+                            inbox_input.push(A11yAction::SetSearchQuery(inp.value()));
+                        }
+                    },
+                );
+                let _ = input.add_event_listener_with_callback(
+                    "input",
+                    wasm_bindgen::JsCast::unchecked_ref(on_input.as_ref()),
+                );
+                on_input.forget();
+
+                let inbox_key = self.inbox.clone();
+                let on_keydown =
+                    wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+                        move |ev: web_sys::KeyboardEvent| {
+                            if ev.key() == "Enter"
+                                && !ev.alt_key()
+                                && !ev.ctrl_key()
+                                && !ev.meta_key()
+                                && let Some(target) = ev.target()
+                                && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
+                                    web_sys::HtmlInputElement,
+                                >(target)
+                            {
+                                ev.prevent_default();
+                                inbox_key.push(A11yAction::SetSearchQuery(inp.value()));
+                                inbox_key.push(A11yAction::SearchSubmit {
+                                    reverse: ev.shift_key(),
+                                });
+                            }
+                        },
+                    );
+                let _ = input.add_event_listener_with_callback(
+                    "keydown",
+                    wasm_bindgen::JsCast::unchecked_ref(on_keydown.as_ref()),
+                );
+                on_keydown.forget();
+            }
+            let _ = self.ensure_button(
+                &search,
+                "yejian_a11y_search_find",
+                A11yAction::SearchSubmit { reverse: false },
+            );
+            let _ = self.ensure_button(
+                &search,
+                "yejian_a11y_search_case",
+                A11yAction::ToggleSearchCaseSensitive,
+            );
+            let _ = self.ensure_button(
+                &search,
+                "yejian_a11y_search_regex",
+                A11yAction::ToggleSearchRegex,
+            );
+            let _ = self.ensure_el(&search, "p", "yejian_a11y_search_summary", Some("a11y-sr"));
+            let _ = self.ensure_button(
+                &search,
+                "yejian_a11y_search_prev",
+                A11yAction::PrevSearchHit,
+            );
+            let _ = self.ensure_button(
+                &search,
+                "yejian_a11y_search_next",
+                A11yAction::NextSearchHit,
+            );
+            if let Some(btn) = self.ensure_button(
+                &search,
+                "yejian_a11y_search_snippets_toggle",
+                A11yAction::ToggleSearchSnippets,
+            ) {
+                let _ = btn.set_attribute("aria-controls", "yejian_a11y_search_results");
+            }
+            if let Some(err) = self.ensure_alert(&search, "yejian_a11y_search_error") {
+                let _ = err.set_attribute("class", "a11y-sr");
+                set_hidden(&err, true);
+            }
+            if let Some(results) =
+                self.ensure_el(&search, "div", "yejian_a11y_search_results", None)
+            {
+                let _ = results.set_attribute("role", "list");
             }
         }
 
@@ -774,7 +1254,7 @@ impl A11yBridge {
         }
 
         if let Some(drawer) = self.el("yejian_a11y_drawer") {
-            self.attach_drawer_escape(&drawer);
+            self.attach_escape(&drawer, A11yAction::CloseDrawer);
             let _ = self.ensure_el(&drawer, "h2", "yejian_a11y_drawer_h2", Some("a11y-sr"));
             let _ = self.ensure_button(&drawer, "yejian_a11y_drawer_close", A11yAction::CloseDrawer);
 
@@ -1113,6 +1593,9 @@ impl A11yBridge {
         if let Some(n) = self.el("yejian_a11y_nav") {
             let _ = n.set_attribute("aria-label", pick(lang, "阅读导航", "Navigator"));
         }
+        if let Some(s) = self.el("yejian_a11y_search") {
+            let _ = s.set_attribute("aria-label", pick(lang, "全文搜索", "Search full text"));
+        }
         if let Some(m) = self.el("yejian_a11y_main") {
             let _ = m.set_attribute("aria-label", pick(lang, "阅读区域", "Reading area"));
         }
@@ -1155,7 +1638,7 @@ impl A11yBridge {
         }
         if let Some(btn) = self.el("yejian_a11y_search_btn") {
             btn.set_text_content(Some(pick(l, "全文搜索", "Search full text")));
-            let _ = btn.set_attribute("aria-pressed", bool_str(s.search_open));
+            let _ = btn.set_attribute("aria-expanded", bool_str(s.has_doc && s.search_open));
             set_hidden(&btn, !s.has_doc);
         }
         if let Some(btn) = self.el("yejian_a11y_bookmark_btn") {
@@ -1194,10 +1677,16 @@ impl A11yBridge {
         }
     }
 
-    fn sync_nav_drawer(&self, s: &A11ySnapshot) {
+    fn sync_nav_drawer(
+        &self,
+        s: &A11ySnapshot,
+        prev_nav_open: Option<bool>,
+        from_overlay: bool,
+    ) {
         let l = s.lang;
+        let nav_open = s.has_doc && s.nav_drawer_open;
         if let Some(nav) = self.el("yejian_a11y_nav") {
-            set_hidden(&nav, !s.has_doc || !s.nav_drawer_open);
+            set_hidden(&nav, !nav_open);
         }
         if let Some(h2) = self.el("yejian_a11y_nav_h2") {
             h2.set_text_content(Some(pick(l, "阅读导航", "Navigator")));
@@ -1208,13 +1697,488 @@ impl A11yBridge {
         if let Some(tabs) = self.el("yejian_a11y_nav_tabs") {
             let _ = tabs.set_attribute("aria-label", pick(l, "导航分类", "Navigator sections"));
         }
-        for (id, tab, zh, en) in [
+        let tab_specs = [
             ("yejian_a11y_nav_tab_outline", A11yNavTab::Outline, "目录", "Outline"),
             ("yejian_a11y_nav_tab_bookmarks", A11yNavTab::Bookmarks, "书签", "Bookmarks"),
-        ] {
+        ];
+        let active_tab_idx = tab_specs
+            .iter()
+            .position(|(_, tab, _, _)| *tab == s.nav_tab)
+            .unwrap_or(0);
+        for (idx, (id, tab, zh, en)) in tab_specs.iter().enumerate() {
             if let Some(btn) = self.el(id) {
                 btn.set_text_content(Some(pick(l, zh, en)));
-                let _ = btn.set_attribute("aria-selected", bool_str(s.nav_tab == tab));
+                let _ = btn.set_attribute("aria-selected", bool_str(s.nav_tab == *tab));
+                let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_tab_idx));
+            }
+        }
+
+        if let Some(outline_panel) = self.el("yejian_a11y_nav_panel_outline") {
+            set_hidden(&outline_panel, s.nav_tab != A11yNavTab::Outline);
+        }
+        if let Some(empty) = self.el("yejian_a11y_outline_empty") {
+            set_hidden(&empty, s.nav.has_outline);
+        }
+        if let Some(note) = self.el("yejian_a11y_outline_empty_note") {
+            note.set_text_content(Some(pick(
+                l,
+                "此文档没有内嵌目录。按 ⌘D / Ctrl+D 收藏当前页，在书签中快速返回。",
+                "No embedded outline. Press ⌘D / Ctrl+D to bookmark pages for quick return.",
+            )));
+        }
+        if let Some(btn) = self.el("yejian_a11y_outline_to_bookmarks") {
+            btn.set_text_content(Some(pick(l, "查看书签", "View bookmarks")));
+        }
+        if let Some(list) = self.el("yejian_a11y_outline_list") {
+            set_hidden(&list, !s.nav.has_outline);
+            self.reconcile_outline_list(&list, &s.nav.outline_items, l);
+        }
+
+        if let Some(bm_panel) = self.el("yejian_a11y_nav_panel_bookmarks") {
+            set_hidden(&bm_panel, s.nav_tab != A11yNavTab::Bookmarks);
+        }
+        if let Some(btn) = self.el("yejian_a11y_nav_toggle_bookmark") {
+            let label = if s.current_page_bookmarked {
+                pick(l, "已收藏本页", "Bookmarked")
+            } else {
+                pick(l, "收藏当前页", "Bookmark page")
+            };
+            btn.set_text_content(Some(label));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.current_page_bookmarked));
+        }
+        if let Some(count_el) = self.el("yejian_a11y_bookmarks_count") {
+            let count_text = match l {
+                Lang::Zh => format!("共 {} 条书签", s.nav.bookmarks.len()),
+                Lang::En => format!("{} saved", s.nav.bookmarks.len()),
+            };
+            if count_el.text_content().as_deref() != Some(count_text.as_str()) {
+                count_el.set_text_content(Some(&count_text));
+            }
+        }
+        if let Some(empty_el) = self.el("yejian_a11y_bookmarks_empty") {
+            empty_el.set_text_content(Some(pick(
+                l,
+                "还没有书签。点击上方按钮或按 ⌘D / Ctrl+D 收藏页面。",
+                "No bookmarks yet. Tap above or press ⌘D / Ctrl+D to save a page.",
+            )));
+            set_hidden(&empty_el, !s.nav.bookmarks.is_empty());
+        }
+        if let Some(list) = self.el("yejian_a11y_bookmarks_list") {
+            set_hidden(&list, s.nav.bookmarks.is_empty());
+            self.reconcile_bookmarks_list(&list, &s.nav.bookmarks, l);
+        }
+
+        self.apply_panel_focus_transition(
+            from_overlay,
+            prev_nav_open,
+            nav_open,
+            nav_tab_element_id(s.nav_tab),
+            Some("yejian_a11y_nav_close"),
+            "yejian_a11y_nav_btn",
+        );
+    }
+
+    fn reconcile_outline_list(
+        &self,
+        container: &web_sys::Element,
+        items: &[OutlineItemSnapshot],
+        lang: Lang,
+    ) {
+        let mut existing = std::collections::HashMap::new();
+        let mut child = container.first_element_child();
+        while let Some(el) = child {
+            let next = el.next_element_sibling();
+            if let Some(key) = el.get_attribute("data-key")
+                && items.iter().any(|item| item.path == key)
+            {
+                existing.insert(key, el);
+            } else {
+                let _ = container.remove_child(&el);
+            }
+            child = next;
+        }
+
+        let mut cursor = container.first_element_child();
+        for item in items {
+            let row = match existing.remove(&item.path) {
+                Some(el) => el,
+                None => {
+                    let Ok(row) = self.document.create_element("div") else {
+                        continue;
+                    };
+                    let _ = row.set_attribute("role", "listitem");
+                    let _ = row.set_attribute("data-key", &item.path);
+
+                    if let Ok(jump_btn) = self.document.create_element("button") {
+                        let _ = jump_btn.set_attribute("type", "button");
+                        let _ = jump_btn.set_attribute("class", "a11y-sr");
+                        let _ = jump_btn.set_attribute("data-role", "jump");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |ev: web_sys::Event| {
+                                if let Some(target) = ev.current_target()
+                                    && let Ok(el) =
+                                        wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                                    && let Some(page_str) = el.get_attribute("data-page")
+                                    && let Ok(page) = page_str.parse::<u32>()
+                                {
+                                    inbox.push(A11yAction::JumpToPage(page));
+                                }
+                            },
+                        );
+                        let _ = jump_btn.add_event_listener_with_callback(
+                            "click",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&jump_btn);
+                    }
+
+                    if let Ok(toggle_btn) = self.document.create_element("button") {
+                        let _ = toggle_btn.set_attribute("type", "button");
+                        let _ = toggle_btn.set_attribute("class", "a11y-sr");
+                        let _ = toggle_btn.set_attribute("data-role", "toggle");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |ev: web_sys::Event| {
+                                if let Some(target) = ev.current_target()
+                                    && let Ok(el) =
+                                        wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                                    && let Some(path) = el.get_attribute("data-path")
+                                {
+                                    inbox.push(A11yAction::ToggleOutlineExpanded(path));
+                                }
+                            },
+                        );
+                        let _ = toggle_btn.add_event_listener_with_callback(
+                            "click",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&toggle_btn);
+                    }
+
+                    row
+                }
+            };
+
+            if let Some(jump_btn) = row.first_element_child() {
+                let jump_label = format_outline_jump_label(item, lang);
+                if jump_btn.text_content().as_deref() != Some(jump_label.as_str()) {
+                    jump_btn.set_text_content(Some(&jump_label));
+                }
+                if let Some(page) = item.page {
+                    let _ = jump_btn.set_attribute("data-page", &page.to_string());
+                    set_disabled(&jump_btn, false);
+                } else {
+                    let _ = jump_btn.remove_attribute("data-page");
+                    set_disabled(&jump_btn, true);
+                }
+                if item.is_current {
+                    let _ = jump_btn.set_attribute("aria-current", "location");
+                } else {
+                    let _ = jump_btn.remove_attribute("aria-current");
+                }
+
+                if let Some(toggle_btn) = jump_btn.next_element_sibling() {
+                    set_hidden(&toggle_btn, !item.has_children);
+                    if item.has_children {
+                        let _ = toggle_btn.set_attribute("data-path", &item.path);
+                        let _ = toggle_btn.set_attribute("aria-expanded", bool_str(item.expanded));
+                        let toggle_label = format_outline_toggle_label(item, lang);
+                        if toggle_btn.text_content().as_deref() != Some(toggle_label.as_str()) {
+                            toggle_btn.set_text_content(Some(&toggle_label));
+                        }
+                    }
+                }
+            }
+
+            if cursor.as_ref() == Some(&row) {
+                cursor = row.next_element_sibling();
+            } else {
+                let _ = container
+                    .insert_before(&row, cursor.as_ref().map(AsRef::<web_sys::Node>::as_ref));
+            }
+        }
+    }
+
+    fn reconcile_bookmarks_list(
+        &self,
+        container: &web_sys::Element,
+        bookmarks: &[BookmarkItemSnapshot],
+        lang: Lang,
+    ) {
+        let mut existing = std::collections::HashMap::new();
+        let mut child = container.first_element_child();
+        while let Some(el) = child {
+            let next = el.next_element_sibling();
+            if let Some(key) = el.get_attribute("data-key")
+                && bookmarks.iter().any(|bm| bm.id == key)
+            {
+                existing.insert(key, el);
+            } else {
+                let _ = container.remove_child(&el);
+            }
+            child = next;
+        }
+
+        let mut cursor = container.first_element_child();
+        for bm in bookmarks {
+            let row = match existing.remove(&bm.id) {
+                Some(el) => el,
+                None => {
+                    let Ok(row) = self.document.create_element("div") else {
+                        continue;
+                    };
+                    let _ = row.set_attribute("role", "listitem");
+                    let _ = row.set_attribute("data-key", &bm.id);
+
+                    if let Ok(jump_btn) = self.document.create_element("button") {
+                        let _ = jump_btn.set_attribute("type", "button");
+                        let _ = jump_btn.set_attribute("class", "a11y-sr");
+                        let _ = jump_btn.set_attribute("data-role", "jump");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |ev: web_sys::Event| {
+                                if let Some(target) = ev.current_target()
+                                    && let Ok(el) =
+                                        wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                                    && let Some(page_str) = el.get_attribute("data-page")
+                                    && let Ok(page) = page_str.parse::<u32>()
+                                {
+                                    inbox.push(A11yAction::JumpToPage(page));
+                                }
+                            },
+                        );
+                        let _ = jump_btn.add_event_listener_with_callback(
+                            "click",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&jump_btn);
+                    }
+
+                    if let Ok(del_btn) = self.document.create_element("button") {
+                        let _ = del_btn.set_attribute("type", "button");
+                        let _ = del_btn.set_attribute("class", "a11y-sr");
+                        let _ = del_btn.set_attribute("data-role", "delete");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |ev: web_sys::Event| {
+                                if let Some(target) = ev.current_target()
+                                    && let Ok(el) =
+                                        wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                                    && let Some(bm_id) = el.get_attribute("data-bookmark-id")
+                                {
+                                    inbox.push(A11yAction::RemoveBookmark(bm_id));
+                                }
+                            },
+                        );
+                        let _ = del_btn.add_event_listener_with_callback(
+                            "click",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&del_btn);
+                    }
+
+                    row
+                }
+            };
+
+            if let Some(jump_btn) = row.first_element_child() {
+                let jump_label = format_bookmark_jump_label(bm, lang);
+                if jump_btn.text_content().as_deref() != Some(jump_label.as_str()) {
+                    jump_btn.set_text_content(Some(&jump_label));
+                }
+                let _ = jump_btn.set_attribute("data-page", &bm.page.to_string());
+                if bm.is_current {
+                    let _ = jump_btn.set_attribute("aria-current", "location");
+                } else {
+                    let _ = jump_btn.remove_attribute("aria-current");
+                }
+
+                if let Some(del_btn) = jump_btn.next_element_sibling() {
+                    let del_label = format_bookmark_delete_label(bm, lang);
+                    if del_btn.text_content().as_deref() != Some(del_label.as_str()) {
+                        del_btn.set_text_content(Some(&del_label));
+                    }
+                    let _ = del_btn.set_attribute("data-bookmark-id", &bm.id);
+                }
+            }
+
+            if cursor.as_ref() == Some(&row) {
+                cursor = row.next_element_sibling();
+            } else {
+                let _ = container
+                    .insert_before(&row, cursor.as_ref().map(AsRef::<web_sys::Node>::as_ref));
+            }
+        }
+    }
+
+    fn sync_search(
+        &self,
+        s: &A11ySnapshot,
+        prev_search_open: Option<bool>,
+        from_overlay: bool,
+    ) {
+        let l = s.lang;
+        let search_open = s.has_doc && s.search_open;
+        if let Some(panel) = self.el("yejian_a11y_search") {
+            set_hidden(&panel, !search_open);
+        }
+        if let Some(h2) = self.el("yejian_a11y_search_h2") {
+            h2.set_text_content(Some(pick(l, "全文搜索", "Search full text")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_close") {
+            btn.set_text_content(Some(pick(l, "关闭搜索", "Close search")));
+        }
+        if let Some(el) = self.el("yejian_a11y_search_input") {
+            let _ = el.set_attribute("aria-label", pick(l, "搜索全文", "Search document"));
+            let is_focused = self
+                .document
+                .active_element()
+                .is_some_and(|active| active.id() == "yejian_a11y_search_input");
+            if !is_focused
+                && let Ok(input) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el)
+                && input.value() != s.search.query
+            {
+                input.set_value(&s.search.query);
+            }
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_find") {
+            btn.set_text_content(Some(pick(l, "查找", "Find")));
+            set_disabled(&btn, s.search.query.trim().is_empty());
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_case") {
+            btn.set_text_content(Some(pick(l, "区分大小写 (Aa)", "Match case (Aa)")));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.search.case_sensitive));
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_regex") {
+            btn.set_text_content(Some(pick(l, "正则表达式 (.*)", "Regular expression (.*)")));
+            let _ = btn.set_attribute("aria-pressed", bool_str(s.search.regex));
+        }
+        if let Some(summary_el) = self.el("yejian_a11y_search_summary") {
+            let summary = format_search_summary(&s.search, l);
+            set_hidden(&summary_el, summary.is_empty());
+            if summary_el.text_content().as_deref() != Some(summary.as_str()) {
+                summary_el.set_text_content(Some(&summary));
+            }
+        }
+        let has_hits = !s.search.hits.is_empty();
+        if let Some(btn) = self.el("yejian_a11y_search_prev") {
+            btn.set_text_content(Some(pick(l, "上一处匹配", "Previous match")));
+            set_disabled(&btn, !has_hits);
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_next") {
+            btn.set_text_content(Some(pick(l, "下一处匹配", "Next match")));
+            set_disabled(&btn, !has_hits);
+        }
+        if let Some(btn) = self.el("yejian_a11y_search_snippets_toggle") {
+            btn.set_text_content(Some(pick(l, "展开或收起匹配列表", "Show or hide matches")));
+            let _ = btn.set_attribute("aria-expanded", bool_str(s.search.show_snippets));
+            set_hidden(&btn, !has_hits);
+        }
+        if let Some(err_el) = self.el("yejian_a11y_search_error") {
+            if let Some(err) = &s.search.error {
+                set_hidden(&err_el, false);
+                if err_el.text_content().as_deref() != Some(err.as_str()) {
+                    err_el.set_text_content(Some(err));
+                }
+            } else {
+                if err_el.text_content().as_deref() != Some("") {
+                    err_el.set_text_content(Some(""));
+                }
+                set_hidden(&err_el, true);
+            }
+        }
+        if let Some(results) = self.el("yejian_a11y_search_results") {
+            let show_list = has_hits && s.search.show_snippets;
+            set_hidden(&results, !show_list);
+            self.reconcile_search_hits(&results, &s.search, l);
+        }
+
+        self.apply_panel_focus_transition(
+            from_overlay,
+            prev_search_open,
+            search_open,
+            "yejian_a11y_search_input",
+            Some("yejian_a11y_search_close"),
+            "yejian_a11y_search_btn",
+        );
+    }
+
+    fn reconcile_search_hits(
+        &self,
+        container: &web_sys::Element,
+        search: &SearchSnapshot,
+        lang: Lang,
+    ) {
+        let total = search.hits.len();
+        let mut existing = std::collections::HashMap::new();
+        let mut child = container.first_element_child();
+        while let Some(el) = child {
+            let next = el.next_element_sibling();
+            if let Some(idx) = el
+                .get_attribute("data-key")
+                .and_then(|v| v.parse::<usize>().ok())
+                && idx < total
+            {
+                existing.insert(idx, el);
+            } else {
+                let _ = container.remove_child(&el);
+            }
+            child = next;
+        }
+
+        let mut cursor = container.first_element_child();
+        for (idx, hit) in search.hits.iter().enumerate() {
+            let row = match existing.remove(&idx) {
+                Some(el) => el,
+                None => {
+                    let Ok(row) = self.document.create_element("div") else {
+                        continue;
+                    };
+                    let _ = row.set_attribute("role", "listitem");
+                    let _ = row.set_attribute("data-key", &idx.to_string());
+                    if let Ok(btn) = self.document.create_element("button") {
+                        let _ = btn.set_attribute("id", &format!("yejian_a11y_search_hit_{idx}"));
+                        let _ = btn.set_attribute("type", "button");
+                        let _ = btn.set_attribute("class", "a11y-sr");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |_| {
+                                inbox.push(A11yAction::JumpToSearchHit(idx));
+                            },
+                        );
+                        let _ = btn.add_event_listener_with_callback(
+                            "click",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&btn);
+                    }
+                    row
+                }
+            };
+
+            if let Some(btn) = row.first_element_child() {
+                let label = format_search_hit_label(hit, idx, total, lang);
+                if btn.text_content().as_deref() != Some(label.as_str()) {
+                    btn.set_text_content(Some(&label));
+                }
+                if idx == search.active_hit_idx {
+                    let _ = btn.set_attribute("aria-current", "true");
+                } else {
+                    let _ = btn.remove_attribute("aria-current");
+                }
+            }
+
+            if cursor.as_ref() == Some(&row) {
+                cursor = row.next_element_sibling();
+            } else {
+                let _ = container
+                    .insert_before(&row, cursor.as_ref().map(AsRef::<web_sys::Node>::as_ref));
             }
         }
     }
@@ -1421,7 +2385,12 @@ impl A11yBridge {
         }
     }
 
-    fn sync_drawer(&self, s: &A11ySnapshot, prev_drawer_open: Option<bool>) {
+    fn sync_drawer(
+        &self,
+        s: &A11ySnapshot,
+        prev_drawer_open: Option<bool>,
+        from_overlay: bool,
+    ) {
         let l = s.lang;
         if let Some(drawer) = self.el("yejian_a11y_drawer") {
             set_hidden(&drawer, !s.drawer_open);
@@ -1562,16 +2531,14 @@ impl A11yBridge {
             }
         }
 
-        match (prev_drawer_open, s.drawer_open) {
-            _ if !self.focus_in_overlay() => {}
-            (Some(false), true) => {
-                if !self.focus_el_if_focusable(drawer_tab_element_id(s.drawer_tab)) {
-                    self.focus_el("yejian_a11y_drawer_close");
-                }
-            }
-            (Some(true), false) => self.focus_el("yejian_a11y_drawer_btn"),
-            _ => {}
-        }
+        self.apply_panel_focus_transition(
+            from_overlay,
+            prev_drawer_open,
+            s.drawer_open,
+            drawer_tab_element_id(s.drawer_tab),
+            Some("yejian_a11y_drawer_close"),
+            "yejian_a11y_drawer_btn",
+        );
     }
 
     // The WebGL canvas is aria-hidden. Mirror the garden using the same command
@@ -2059,6 +3026,7 @@ impl A11yBridge {
         for id in [
             "yejian_a11y_header",
             "yejian_a11y_nav",
+            "yejian_a11y_search",
             "yejian_a11y_main",
             "yejian_a11y_drawer",
             "yejian_a11y_ink_toolbar",
@@ -2104,18 +3072,45 @@ impl A11yBridge {
         false
     }
 
-    fn attach_drawer_escape(&self, drawer: &web_sys::Element) {
+    fn apply_panel_focus_transition(
+        &self,
+        from_overlay: bool,
+        prev_open: Option<bool>,
+        next_open: bool,
+        open_target_id: &str,
+        open_fallback_id: Option<&str>,
+        close_target_id: &str,
+    ) {
+        if !from_overlay {
+            return;
+        }
+        match panel_focus_transition(prev_open, next_open) {
+            PanelFocusTransition::FocusOpen => {
+                if !self.focus_el_if_focusable(open_target_id)
+                    && let Some(fallback) = open_fallback_id
+                {
+                    self.focus_el(fallback);
+                }
+            }
+            PanelFocusTransition::RestoreTrigger => {
+                let _ = self.focus_el_if_focusable(close_target_id);
+            }
+            PanelFocusTransition::None => {}
+        }
+    }
+
+    fn attach_escape(&self, container: &web_sys::Element, action: A11yAction) {
         let inbox = self.inbox.clone();
         let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
             move |ev: web_sys::KeyboardEvent| {
                 if ev.key() == "Escape" && !ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() {
                     ev.prevent_default();
                     ev.stop_propagation();
-                    inbox.push(A11yAction::CloseDrawer);
+                    inbox.push(action.clone());
                 }
             },
         );
-        let _ = drawer.add_event_listener_with_callback(
+        let _ = container.add_event_listener_with_callback(
             "keydown",
             wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
         );
@@ -2422,7 +3417,9 @@ mod tests {
             ink_active: false,
             nav_drawer_open: false,
             nav_tab: A11yNavTab::Outline,
+            nav: NavSnapshot::default(),
             search_open: false,
+            search: SearchSnapshot::default(),
             current_page_bookmarked: false,
             rotation_degrees: 0,
             ink_toolbar: InkToolbarSnapshot::default(),
@@ -2772,5 +3769,262 @@ mod tests {
         assert_eq!(second, "Zoom 120%\u{200B}");
         let third = format_live_region_text("Zoom 120%", Some(&second));
         assert_eq!(third, "Zoom 120%");
+    }
+
+    #[test]
+    fn noop_bridge_diffs_search_and_nav_snapshots() {
+        let mut bridge = A11yBridge::noop();
+        let mut snap = sample_snapshot();
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 1);
+
+        // Opening search and populating hits increments sync count.
+        snap.search_open = true;
+        snap.search = SearchSnapshot {
+            query: "rust".into(),
+            case_sensitive: true,
+            regex: false,
+            searching: false,
+            searched_pages: 5,
+            total_pages: 5,
+            completed: true,
+            total_matches: 2,
+            active_hit_idx: 0,
+            show_snippets: true,
+            error: None,
+            hits: vec![
+                SearchHitSnapshot {
+                    page: 1,
+                    snippet: "Hello rust world".into(),
+                    page_matches: 1,
+                },
+                SearchHitSnapshot {
+                    page: 4,
+                    snippet: "More rust text".into(),
+                    page_matches: 1,
+                },
+            ],
+        };
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 2);
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 2);
+
+        snap.search.active_hit_idx = 1;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 3);
+
+        snap.search.error = Some("invalid regex".into());
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 4);
+
+        // Opening navigator and updating outline / bookmarks increments sync count.
+        snap.nav_drawer_open = true;
+        snap.nav = NavSnapshot {
+            has_outline: true,
+            outline_items: vec![OutlineItemSnapshot {
+                path: "0".into(),
+                title: "Chapter 1".into(),
+                page: Some(1),
+                depth: 0,
+                has_children: true,
+                expanded: true,
+                is_current: true,
+            }],
+            bookmarks: vec![BookmarkItemSnapshot {
+                id: "bm-1".into(),
+                page: 2,
+                title: "Key passage".into(),
+                is_current: false,
+            }],
+        };
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 5);
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 5);
+
+        snap.nav.outline_items[0].expanded = false;
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 6);
+
+        snap.nav.bookmarks.clear();
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 7);
+    }
+
+    #[test]
+    fn inbox_preserves_order_for_search_and_navigator_actions() {
+        let inbox = A11yInbox::default();
+        let expected = vec![
+            A11yAction::ToggleSearch,
+            A11yAction::SetSearchQuery("chapter".into()),
+            A11yAction::ToggleSearchCaseSensitive,
+            A11yAction::ToggleSearchRegex,
+            A11yAction::SearchSubmit { reverse: false },
+            A11yAction::NextSearchHit,
+            A11yAction::PrevSearchHit,
+            A11yAction::ToggleSearchSnippets,
+            A11yAction::JumpToSearchHit(1),
+            A11yAction::CloseSearch,
+            A11yAction::ToggleNavDrawer,
+            A11yAction::SelectNavTab(A11yNavTab::Outline),
+            A11yAction::ToggleOutlineExpanded("0.1".into()),
+            A11yAction::SelectNavTab(A11yNavTab::Bookmarks),
+            A11yAction::RemoveBookmark("bm-42".into()),
+            A11yAction::CloseNavDrawer,
+        ];
+        for act in &expected {
+            inbox.push(act.clone());
+        }
+        assert_eq!(inbox.drain(), expected);
+        assert!(inbox.drain().is_empty());
+    }
+
+    #[test]
+    fn panel_focus_transition_handles_open_close_and_steady_states() {
+        assert_eq!(panel_focus_transition(None, false), PanelFocusTransition::None);
+        assert_eq!(panel_focus_transition(None, true), PanelFocusTransition::None);
+        assert_eq!(panel_focus_transition(Some(false), false), PanelFocusTransition::None);
+        assert_eq!(panel_focus_transition(Some(true), true), PanelFocusTransition::None);
+        assert_eq!(
+            panel_focus_transition(Some(false), true),
+            PanelFocusTransition::FocusOpen
+        );
+        assert_eq!(
+            panel_focus_transition(Some(true), false),
+            PanelFocusTransition::RestoreTrigger
+        );
+
+        assert_eq!(
+            nav_tab_element_id(A11yNavTab::Outline),
+            "yejian_a11y_nav_tab_outline"
+        );
+        assert_eq!(
+            nav_tab_element_id(A11yNavTab::Bookmarks),
+            "yejian_a11y_nav_tab_bookmarks"
+        );
+        // Roving tabindex over 2 navigator tabs wraps on arrows and respects Home/End.
+        assert_eq!(next_roving_index(0, 2, RovingKey::Next), Some(1));
+        assert_eq!(next_roving_index(1, 2, RovingKey::Next), Some(0));
+        assert_eq!(next_roving_index(0, 2, RovingKey::Prev), Some(1));
+        assert_eq!(next_roving_index(1, 2, RovingKey::First), Some(0));
+        assert_eq!(next_roving_index(0, 2, RovingKey::Last), Some(1));
+    }
+
+    #[test]
+    fn search_and_navigator_label_formatters_localize_zh_and_en() {
+        let mut search = SearchSnapshot {
+            searching: true,
+            searched_pages: 16,
+            total_pages: 48,
+            ..Default::default()
+        };
+        assert_eq!(format_search_summary(&search, Lang::Zh), "正在查找… 16 / 48 页");
+        assert_eq!(
+            format_search_summary(&search, Lang::En),
+            "Searching… 16 / 48 pages"
+        );
+
+        search.searching = false;
+        search.completed = true;
+        assert!(format_search_summary(&search, Lang::Zh).contains("未找到"));
+        assert!(format_search_summary(&search, Lang::En).contains("No matches"));
+
+        let hit = SearchHitSnapshot {
+            page: 3,
+            snippet: "sample snippet".into(),
+            page_matches: 2,
+        };
+        search.hits = vec![hit.clone()];
+        search.total_matches = 2;
+        assert!(format_search_summary(&search, Lang::Zh).contains("第 1 / 1 处"));
+        assert!(format_search_summary(&search, Lang::En).contains("Match 1 of 1"));
+        assert!(format_search_hit_label(&hit, 0, 1, Lang::Zh).contains("第 3 页"));
+        assert!(format_search_hit_label(&hit, 0, 1, Lang::En).contains("page 3"));
+
+        assert_eq!(
+            format_search_completed_announcement(0, 0, None, Lang::En),
+            "No matches found"
+        );
+        assert_eq!(
+            format_search_completed_announcement(0, 0, None, Lang::Zh),
+            "未找到匹配项"
+        );
+        assert_eq!(
+            format_search_completed_announcement(1, 1, Some(3), Lang::En),
+            "Found 1 match, on page 3"
+        );
+        assert!(
+            format_search_completed_announcement(5, 8, Some(2), Lang::Zh)
+                .contains("找到 8 处匹配")
+        );
+        assert_eq!(
+            format_search_hit_announcement(1, 4, 7, Lang::En),
+            "Match 2 of 4, page 7"
+        );
+        assert_eq!(
+            format_search_hit_announcement(1, 4, 7, Lang::Zh),
+            "第 2 / 4 处匹配，第 7 页"
+        );
+
+        let outline_item = OutlineItemSnapshot {
+            path: "0.1".into(),
+            title: "Section A".into(),
+            page: Some(5),
+            depth: 1,
+            has_children: true,
+            expanded: false,
+            is_current: true,
+        };
+        assert_eq!(
+            format_outline_jump_label(&outline_item, Lang::En),
+            "Level 2, Section A, page 5"
+        );
+        assert_eq!(
+            format_outline_jump_label(&outline_item, Lang::Zh),
+            "第 2 级，Section A，第 5 页"
+        );
+        assert_eq!(
+            format_outline_toggle_label(&outline_item, Lang::En),
+            "Expand Section A"
+        );
+        assert_eq!(
+            format_outline_toggle_label(&outline_item, Lang::Zh),
+            "展开 Section A"
+        );
+
+        let bm_custom = BookmarkItemSnapshot {
+            id: "b1".into(),
+            page: 9,
+            title: "Preface".into(),
+            is_current: false,
+        };
+        assert_eq!(
+            format_bookmark_jump_label(&bm_custom, Lang::En),
+            "Go to page 9: Preface"
+        );
+        assert_eq!(
+            format_bookmark_delete_label(&bm_custom, Lang::En),
+            "Delete bookmark for page 9: Preface"
+        );
+        assert_eq!(
+            format_bookmark_delete_label(&bm_custom, Lang::Zh),
+            "删除第 9 页书签：Preface"
+        );
+
+        let bm_default = BookmarkItemSnapshot {
+            id: "b2".into(),
+            page: 4,
+            title: "Page 4".into(),
+            is_current: true,
+        };
+        assert_eq!(
+            format_bookmark_jump_label(&bm_default, Lang::En),
+            "Go to page 4"
+        );
+        assert_eq!(
+            format_bookmark_delete_label(&bm_default, Lang::Zh),
+            "删除第 4 页书签"
+        );
     }
 }

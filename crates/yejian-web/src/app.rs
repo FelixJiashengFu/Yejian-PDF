@@ -21,9 +21,11 @@ use yejian_core::{
 
 use crate::a11y::{
     A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11yNavTab, A11ySnapshot,
-    ClearPageConfirmSnapshot, FailedPageSnapshot, FlightModalSnapshot, GardenSnapshot,
-    InkToolbarSnapshot, PageTextSection, PasswordModalSnapshot, PetControl, PetSnapshot,
-    StatusAnnouncement, StorageErrorSnapshot, normalize_page_text,
+    BookmarkItemSnapshot, ClearPageConfirmSnapshot, FailedPageSnapshot, FlightModalSnapshot,
+    GardenSnapshot, InkToolbarSnapshot, NavSnapshot, OutlineItemSnapshot, PageTextSection,
+    PasswordModalSnapshot, PetControl, PetSnapshot, SearchHitSnapshot, SearchSnapshot,
+    StatusAnnouncement, StorageErrorSnapshot, format_search_completed_announcement,
+    format_search_hit_announcement, normalize_page_text,
 };
 use crate::flight::{
     FlightDocContext, FlightModalTab, FlightUiAction, FocusFlightController, show_flight_mini_hud,
@@ -1403,12 +1405,24 @@ impl WebReaderApp {
         let Some(doc_key) = self.active_doc_key() else {
             return;
         };
-        if let Some(nav) = self.doc_nav.get_mut(&doc_key) {
-            let before = nav.bookmarks.len();
-            nav.bookmarks.retain(|b| b.id != bookmark_id);
-            if nav.bookmarks.len() != before {
+        let removed_page = if let Some(nav) = self.doc_nav.get_mut(&doc_key) {
+            if let Some(pos) = nav.bookmarks.iter().position(|b| b.id == bookmark_id) {
+                let page = nav.bookmarks[pos].page;
+                nav.bookmarks.remove(pos);
                 idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
+                Some(page)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some(page) = removed_page {
+            let msg = match self.lang() {
+                Lang::Zh => format!("已移除第 {page} 页书签"),
+                Lang::En => format!("Removed bookmark on page {page}"),
+            };
+            self.announce_polite(msg);
         }
     }
 
@@ -1427,8 +1441,19 @@ impl WebReaderApp {
         self.search.total_pages = total_pages;
         if total_pages == 0 {
             self.search.completed = true;
+            self.announce_polite(format_search_completed_announcement(
+                0,
+                0,
+                None,
+                self.lang(),
+            ));
             return;
         }
+        let start_msg = match self.lang() {
+            Lang::Zh => format!("正在搜索“{query}”"),
+            Lang::En => format!("Searching for \"{query}\""),
+        };
+        self.announce_polite(start_msg);
         self.search.active_job = Some(WebSearchJob {
             query,
             case_sensitive: self.search.case_sensitive,
@@ -1450,6 +1475,13 @@ impl WebReaderApp {
         let remaining = SEARCH_MAX_MATCHES.saturating_sub(self.search.total_matches);
         if remaining == 0 || job.next_page > job.total_pages {
             self.search.completed = true;
+            let first_page = self.search.flat_hits.first().map(|h| h.page);
+            self.announce_polite(format_search_completed_announcement(
+                self.search.flat_hits.len(),
+                self.search.total_matches,
+                first_page,
+                self.lang(),
+            ));
             return;
         }
 
@@ -1495,22 +1527,43 @@ impl WebReaderApp {
                     || self.search.total_matches >= SEARCH_MAX_MATCHES
                 {
                     self.search.completed = true;
+                    let first_page = self.search.flat_hits.first().map(|h| h.page);
+                    self.announce_polite(format_search_completed_announcement(
+                        self.search.flat_hits.len(),
+                        self.search.total_matches,
+                        first_page,
+                        self.lang(),
+                    ));
                 } else {
                     self.search.active_job = Some(job);
                     ctx.request_repaint();
                 }
             }
             Err(e) => {
-                self.search.error = Some(e.to_string());
+                let err = e.to_string();
+                self.search.error = Some(err.clone());
                 self.search.completed = true;
+                let msg = match self.lang() {
+                    Lang::Zh => format!("搜索出错：{err}"),
+                    Lang::En => format!("Search error: {err}"),
+                };
+                self.announce_assertive(msg);
             }
         }
     }
 
     fn jump_to_search_hit(&mut self, idx: usize) {
         if let Some(hit) = self.search.flat_hits.get(idx) {
+            let page = hit.page;
+            let total = self.search.flat_hits.len();
             self.search.active_hit_idx = idx;
-            self.jump_to = Some(hit.page);
+            self.jump_to = Some(page);
+            self.announce_polite(format_search_hit_announcement(
+                idx,
+                total,
+                page,
+                self.lang(),
+            ));
         }
     }
 
@@ -1910,13 +1963,76 @@ impl WebReaderApp {
                         self.nav_drawer_open = true;
                     }
                 }
+                A11yAction::ToggleOutlineExpanded(path) => {
+                    if self.outline_expanded.contains(&path) {
+                        self.outline_expanded.remove(&path);
+                    } else {
+                        self.outline_expanded.insert(path);
+                    }
+                }
+                A11yAction::RemoveBookmark(id) => {
+                    self.remove_bookmark(ctx, &id);
+                }
                 A11yAction::ToggleSearch => {
                     if self.doc.is_some() {
                         self.search.open = !self.search.open;
                         if self.search.open {
                             self.search.focus_requested = true;
+                        } else {
+                            self.search.active_job = None;
                         }
                     }
+                }
+                A11yAction::CloseSearch => {
+                    self.search.open = false;
+                    self.search.active_job = None;
+                }
+                A11yAction::SetSearchQuery(query) => {
+                    if self.search.query != query {
+                        self.search.query = query;
+                        self.search.clear_results();
+                    }
+                }
+                A11yAction::SearchSubmit { reverse } => {
+                    if self.doc.is_some() && !self.search.query.trim().is_empty() {
+                        if !self.search.flat_hits.is_empty()
+                            && self.search.query.trim() == self.search.last_executed_query
+                        {
+                            if reverse {
+                                self.prev_search_hit();
+                            } else {
+                                self.next_search_hit();
+                            }
+                        } else {
+                            self.start_search(ctx);
+                        }
+                    }
+                }
+                A11yAction::ToggleSearchCaseSensitive => {
+                    self.search.case_sensitive = !self.search.case_sensitive;
+                    self.search.clear_results();
+                    if self.doc.is_some() && !self.search.query.trim().is_empty() {
+                        self.start_search(ctx);
+                    }
+                }
+                A11yAction::ToggleSearchRegex => {
+                    self.search.regex = !self.search.regex;
+                    self.search.clear_results();
+                    if self.doc.is_some() && !self.search.query.trim().is_empty() {
+                        self.start_search(ctx);
+                    }
+                }
+                A11yAction::PrevSearchHit => {
+                    self.prev_search_hit();
+                }
+                A11yAction::NextSearchHit => {
+                    self.next_search_hit();
+                }
+                A11yAction::ToggleSearchSnippets => {
+                    self.search.show_snippets = !self.search.show_snippets;
+                }
+                A11yAction::JumpToSearchHit(idx) => {
+                    self.jump_to_search_hit(idx);
                 }
                 A11yAction::ToggleBookmark => {
                     if self.doc.is_some() {
@@ -2258,6 +2374,78 @@ impl WebReaderApp {
                     reduced: home.reduce_motion,
                 }
             });
+        let nav = if has_doc && self.nav_drawer_open {
+            let mut outline_items = Vec::new();
+            let has_outline = if let Some(d) = &self.doc {
+                if d.outline.is_empty() {
+                    false
+                } else {
+                    let reading_page = outline_reading_page(&d.outline, self.current_page);
+                    flatten_visible_outline(
+                        &d.outline,
+                        reading_page,
+                        &self.outline_expanded,
+                        "",
+                        0,
+                        &mut outline_items,
+                    );
+                    true
+                }
+            } else {
+                false
+            };
+            let bookmarks = doc_key
+                .as_deref()
+                .and_then(|key| self.doc_nav.get(key))
+                .map(|n| {
+                    n.bookmarks
+                        .iter()
+                        .map(|bm| BookmarkItemSnapshot {
+                            id: bm.id.clone(),
+                            page: bm.page,
+                            title: bm.title.clone(),
+                            is_current: bm.page == self.current_page,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            NavSnapshot {
+                has_outline,
+                outline_items,
+                bookmarks,
+            }
+        } else {
+            NavSnapshot::default()
+        };
+
+        let search = if has_doc && self.search.open {
+            SearchSnapshot {
+                query: self.search.query.clone(),
+                case_sensitive: self.search.case_sensitive,
+                regex: self.search.regex,
+                searching: self.search.is_searching(),
+                searched_pages: self.search.searched_pages,
+                total_pages: self.search.total_pages,
+                completed: self.search.completed,
+                total_matches: self.search.total_matches,
+                active_hit_idx: self.search.active_hit_idx,
+                show_snippets: self.search.show_snippets,
+                error: self.search.error.clone(),
+                hits: self
+                    .search
+                    .flat_hits
+                    .iter()
+                    .map(|h| SearchHitSnapshot {
+                        page: h.page,
+                        snippet: h.snippet.clone(),
+                        page_matches: h.page_matches,
+                    })
+                    .collect(),
+            }
+        } else {
+            SearchSnapshot::default()
+        };
+
         let snapshot = A11ySnapshot {
             garden,
             lang,
@@ -2270,7 +2458,9 @@ impl WebReaderApp {
             ink_active: self.ink.active(),
             nav_drawer_open: self.nav_drawer_open,
             nav_tab: self.nav_tab.into(),
+            nav,
             search_open: self.search.open,
+            search,
             current_page_bookmarked: self.is_page_bookmarked(self.current_page),
             rotation_degrees: self.current_rotation().degrees(),
             ink_toolbar,
@@ -4234,6 +4424,49 @@ fn outline_reading_page(nodes: &[OutlineNode], current_page: u32) -> u32 {
     best
 }
 
+fn flatten_visible_outline(
+    nodes: &[OutlineNode],
+    reading_page: u32,
+    expanded_set: &HashSet<String>,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<OutlineItemSnapshot>,
+) {
+    for (idx, node) in nodes.iter().enumerate() {
+        let path = if prefix.is_empty() {
+            idx.to_string()
+        } else {
+            format!("{prefix}.{idx}")
+        };
+        let has_children = !node.children.is_empty();
+        let expanded = if depth == 0 {
+            !expanded_set.contains(&path)
+        } else {
+            expanded_set.contains(&path)
+        };
+        let is_current = node.page == Some(reading_page) && reading_page > 0;
+        out.push(OutlineItemSnapshot {
+            path: path.clone(),
+            title: node.title.clone(),
+            page: node.page,
+            depth,
+            has_children,
+            expanded,
+            is_current,
+        });
+        if has_children && expanded {
+            flatten_visible_outline(
+                &node.children,
+                reading_page,
+                expanded_set,
+                &path,
+                depth + 1,
+                out,
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_web_outline_node(
     ui: &mut egui::Ui,
@@ -5713,5 +5946,170 @@ mod tests {
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
         }
+    }
+
+    #[test]
+    fn search_a11y_actions_update_snapshot_and_emit_live_region_announcements() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+
+        // Open search via A11yAction and enter a query that yields no matches.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::ToggleSearch,
+                A11yAction::SetSearchQuery("zzzz_nonexistent_token_999".into()),
+                A11yAction::SearchSubmit { reverse: false },
+            ],
+        );
+        assert!(app.search.open);
+        assert!(app.search.is_searching());
+        // Search start emits polite announcement.
+        assert!(!app.status_announcement.assertive);
+        assert!(app.status_announcement.text.contains("Searching for"));
+
+        while app.search.is_searching() {
+            app.step_search(&ctx);
+        }
+        assert!(app.search.completed);
+        assert!(app.search.flat_hits.is_empty());
+        assert!(!app.status_announcement.assertive);
+        assert_eq!(app.status_announcement.text, "No matches found");
+
+        // Invalid regex emits an assertive alert and populates search.error in snapshot.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::SetSearchQuery("[unclosed".into()),
+                A11yAction::ToggleSearchRegex,
+            ],
+        );
+        assert!(app.search.regex);
+        while app.search.is_searching() {
+            app.step_search(&ctx);
+        }
+        assert!(app.search.error.is_some());
+        assert!(app.status_announcement.assertive);
+        assert!(app.status_announcement.text.contains("Search error"));
+
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert!(snap.search_open);
+        assert!(snap.search.regex);
+        assert!(snap.search.error.is_some());
+
+        // Populate hits and verify next/prev/jump/snippets/close actions and polite announcements.
+        app.search.error = None;
+        app.search.flat_hits = vec![
+            WebSearchHit {
+                page: 1,
+                snippet: "First hit".into(),
+                page_matches: 1,
+            },
+            WebSearchHit {
+                page: 2,
+                snippet: "Second hit".into(),
+                page_matches: 1,
+            },
+        ];
+        app.search.total_matches = 2;
+        app.search.active_hit_idx = 0;
+
+        app.handle_a11y_actions(&ctx, vec![A11yAction::NextSearchHit]);
+        assert_eq!(app.search.active_hit_idx, 1);
+        assert_eq!(app.jump_to, Some(2));
+        assert!(!app.status_announcement.assertive);
+        assert_eq!(app.status_announcement.text, "Match 2 of 2, page 2");
+
+        app.handle_a11y_actions(&ctx, vec![A11yAction::PrevSearchHit]);
+        assert_eq!(app.search.active_hit_idx, 0);
+        assert_eq!(app.jump_to, Some(1));
+        assert_eq!(app.status_announcement.text, "Match 1 of 2, page 1");
+
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::JumpToSearchHit(1),
+                A11yAction::ToggleSearchSnippets,
+            ],
+        );
+        assert_eq!(app.search.active_hit_idx, 1);
+        assert!(!app.search.show_snippets);
+
+        app.handle_a11y_actions(&ctx, vec![A11yAction::CloseSearch]);
+        assert!(!app.search.open);
+    }
+
+    #[test]
+    fn navigator_a11y_actions_manage_outline_and_bookmarks_with_announcements() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+
+        // Attach a synthetic nested outline to verify flattening and expand/collapse toggling.
+        if let Some(doc) = app.doc.as_mut() {
+            doc.outline = vec![OutlineNode {
+                title: "Part I".into(),
+                page: Some(1),
+                level: 0,
+                children: vec![OutlineNode {
+                    title: "Chapter 1".into(),
+                    page: Some(1),
+                    level: 1,
+                    children: vec![OutlineNode {
+                        title: "Section 1.1".into(),
+                        page: Some(1),
+                        level: 2,
+                        children: Vec::new(),
+                    }],
+                }],
+            }];
+        }
+
+        // Open navigator, bookmark current page, and sync snapshot.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![A11yAction::ToggleNavDrawer, A11yAction::ToggleBookmark],
+        );
+        assert!(app.nav_drawer_open);
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert!(snap.nav.has_outline);
+        // Root ("0") is expanded by default, child ("0.0") is collapsed by default.
+        assert_eq!(snap.nav.outline_items.len(), 2);
+        assert_eq!(snap.nav.outline_items[0].path, "0");
+        assert!(snap.nav.outline_items[0].expanded);
+        assert_eq!(snap.nav.outline_items[1].path, "0.0");
+        assert!(!snap.nav.outline_items[1].expanded);
+        assert_eq!(snap.nav.bookmarks.len(), 1);
+        let bm_id = snap.nav.bookmarks[0].id.clone();
+
+        // Expand nested child "0.0" -> now 3 visible outline items.
+        app.handle_a11y_actions(&ctx, vec![A11yAction::ToggleOutlineExpanded("0.0".into())]);
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert_eq!(snap.nav.outline_items.len(), 3);
+        assert_eq!(snap.nav.outline_items[2].path, "0.0.0");
+        assert_eq!(snap.nav.outline_items[2].depth, 2);
+
+        // Switch to Bookmarks tab, remove bookmark -> emits polite status announcement.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::SelectNavTab(A11yNavTab::Bookmarks),
+                A11yAction::RemoveBookmark(bm_id),
+            ],
+        );
+        assert!(app.nav_tab == NavTab::Bookmarks);
+        assert!(!app.status_announcement.assertive);
+        assert_eq!(app.status_announcement.text, "Removed bookmark on page 1");
+        app.sync_a11y();
+        assert!(app.a11y.last_snapshot().unwrap().nav.bookmarks.is_empty());
+
+        app.handle_a11y_actions(&ctx, vec![A11yAction::CloseNavDrawer]);
+        assert!(!app.nav_drawer_open);
     }
 }
