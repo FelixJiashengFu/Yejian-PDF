@@ -8,6 +8,7 @@ use yejian_core::pet::BuddyLayout;
 const ICON: &str = "yejian-buddy";
 const BUBBLE: &str = "yejian-pet-bubble";
 const SIDE: f32 = 60.;
+const NUDGE_STEP: f32 = 0.1;
 
 #[derive(Default)]
 pub(super) struct MotionState {
@@ -15,6 +16,7 @@ pub(super) struct MotionState {
     pinch: bool,
     save_at: Option<f64>,
     bubble_anchor: Option<Rect>,
+    icon_id: Option<Id>,
     /// When the reader last did anything. The companion dozes off after a while.
     awake: f64,
 }
@@ -107,6 +109,43 @@ impl MotionState {
 }
 
 impl Garden {
+    pub(super) fn clear_buddy_focus_target(&mut self) {
+        self.motion.icon_id = None;
+    }
+
+    pub(super) fn buddy_has_focus(&self, ctx: &Context) -> bool {
+        !self.open
+            && !self.home.hide_buddy
+            && self.home.pet.is_some()
+            && self
+                .motion
+                .icon_id
+                .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+
+    fn nudge_buddy(&mut self, dx: f32, dy: f32) {
+        let layout = &mut self.home.buddy;
+        layout.x = (layout.x + dx).clamp(0., 1.);
+        layout.y = (layout.y + dy).clamp(0., 1.);
+    }
+
+    pub(super) fn consume_buddy_arrows(&mut self, ctx: &Context) -> bool {
+        let mut moved = false;
+        for (key, dx, dy) in [
+            (egui::Key::ArrowLeft, -NUDGE_STEP, 0.),
+            (egui::Key::ArrowRight, NUDGE_STEP, 0.),
+            (egui::Key::ArrowUp, 0., -NUDGE_STEP),
+            (egui::Key::ArrowDown, 0., NUDGE_STEP),
+        ] {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                self.nudge_buddy(dx, dy);
+                self.bubble = false;
+                moved = true;
+            }
+        }
+        moved
+    }
+
     pub(super) fn buddy(&mut self, ctx: &Context, p: &YejianPalette, space: Rect) {
         let now = now_ms();
         ctx.request_repaint_after(Duration::from_secs(60));
@@ -116,6 +155,7 @@ impl Garden {
             .as_ref()
             .is_some_and(|day| *day == local_day(now))
         {
+            self.motion.icon_id = None;
             return;
         }
         let Some(s) = self.home.pet.as_ref().map(|s| s.at(now)) else {
@@ -166,6 +206,7 @@ impl Garden {
             .show(ctx, |ui| {
                 ui.set_width(icon.width());
                 let (rect, r) = ui.allocate_exact_size(icon.size(), Sense::click_and_drag());
+                self.motion.icon_id = Some(r.id);
                 let label = format!("{} · {}", s.name, mood_name(s.mood()));
                 r.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, self.bubble, &label)
@@ -259,6 +300,9 @@ impl Garden {
             self.bubble = !self.bubble;
             self.motion.bubble_anchor = Some(icon);
             self.seed = now as usize;
+        }
+        if response.has_focus() {
+            self.consume_buddy_arrows(ctx);
         }
         if !down {
             self.motion.grab = None;
@@ -394,11 +438,62 @@ impl Garden {
                     .size(12.),
             );
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            for (icon, tip, dx, dy) in [
+                (
+                    IconKind::ChevronLeft,
+                    tr("向左移动伙伴", "Move buddy left"),
+                    -NUDGE_STEP,
+                    0.,
+                ),
+                (
+                    IconKind::ChevronRight,
+                    tr("向右移动伙伴", "Move buddy right"),
+                    NUDGE_STEP,
+                    0.,
+                ),
+                (
+                    IconKind::ChevronUp,
+                    tr("向上移动伙伴", "Move buddy up"),
+                    0.,
+                    -NUDGE_STEP,
+                ),
+                (
+                    IconKind::ChevronDown,
+                    tr("向下移动伙伴", "Move buddy down"),
+                    0.,
+                    NUDGE_STEP,
+                ),
+            ] {
+                if glass_ui::icon_button(ui, icon, tip, false, p, 24.).clicked() {
+                    self.home.buddy.x = (self.home.buddy.x + dx).clamp(0., 1.);
+                    self.home.buddy.y = (self.home.buddy.y + dy).clamp(0., 1.);
+                }
+            }
+            glass_ui::vdivider(ui, p, 14.);
+            for (symbol, label, cx, cy) in [
+                ("↖", tr("停靠左上角", "Dock top left"), 0., 0.),
+                ("↗", tr("停靠右上角", "Dock top right"), 1., 0.),
+                ("↙", tr("停靠左下角", "Dock bottom left"), 0., 1.),
+                ("↘", tr("停靠右下角", "Dock bottom right"), 1., 1.),
+            ] {
+                let active = (self.home.buddy.x - cx).abs() < 0.01
+                    && (self.home.buddy.y - cy).abs() < 0.01;
+                if glass_ui::chip_labeled(ui, None, symbol, label, active, p, 24.)
+                    .on_hover_text(label)
+                    .clicked()
+                {
+                    self.home.buddy.x = cx;
+                    self.home.buddy.y = cy;
+                }
+            }
+        });
         if ui
             .link(tr("恢复默认位置和大小", "Reset position and size"))
             .clicked()
         {
-            *layout = BuddyLayout::default();
+            self.home.buddy = BuddyLayout::default();
             self.bubble = false;
         }
     }

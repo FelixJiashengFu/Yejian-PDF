@@ -40,6 +40,7 @@ pub enum IconKind {
     Toolkit,
     ChevronLeft,
     ChevronRight,
+    ChevronUp,
     ChevronDown,
     Plus,
     Minus,
@@ -506,6 +507,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
         IconKind::ChevronRight => {
             painter.add(egui::Shape::line(
                 vec![pt(6.0, 3.6), pt(10.4, 8.0), pt(6.0, 12.4)],
+                stroke,
+            ));
+        }
+        IconKind::ChevronUp => {
+            painter.add(egui::Shape::line(
+                vec![pt(3.8, 10.0), pt(8.0, 5.8), pt(12.2, 10.0)],
                 stroke,
             ));
         }

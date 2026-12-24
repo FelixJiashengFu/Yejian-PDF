@@ -132,6 +132,26 @@ impl YejianPalette {
             u(26, 44, 46, 144)
         }
     }
+
+    /// Polarity-aware Pet Garden stat bar fills (Fullness, Joy, Energy, Bond),
+    /// each >= 3:1 against `dialog_frame` in both light and dark modes (WCAG 1.4.11).
+    pub fn pet_stat_colors(&self) -> [Color32; 4] {
+        if self.is_dark {
+            [
+                Color32::from_rgb(218, 153, 62),  // #da993e (6.17:1)
+                Color32::from_rgb(218, 114, 146), // #da7292 (4.88:1)
+                Color32::from_rgb(49, 167, 151),  // #31a797 (5.09:1)
+                Color32::from_rgb(132, 129, 215), // #8481d7 (4.37:1)
+            ]
+        } else {
+            [
+                Color32::from_rgb(158, 99, 8),   // #9e6308 (4.73:1)
+                Color32::from_rgb(184, 59, 100), // #b83b64 (5.22:1)
+                Color32::from_rgb(14, 122, 109), // #0e7a6d (4.99:1)
+                Color32::from_rgb(91, 86, 184),  // #5b56b8 (5.79:1)
+            ]
+        }
+    }
 }
 
 /// Resolve whether the UI chrome should render in dark or light tone.

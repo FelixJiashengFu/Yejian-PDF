@@ -431,6 +431,37 @@ pub fn labeled_text_edit(
     resp
 }
 
+/// Progress bar with a WCAG 1.4.11 track rim (`palette.widget_rim()`) and a programmatic
+/// `Role::ProgressIndicator` label. Shared with `yejian-web`.
+pub fn progress_bar(
+    ui: &mut Ui,
+    size: Vec2,
+    fraction: f32,
+    fill: Color32,
+    label: &str,
+    palette: &YejianPalette,
+) -> Response {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let radius = rect.height() * 0.5;
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, palette.divider);
+        let filled = Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height()));
+        if filled.is_positive() {
+            painter.rect_filled(filled, radius, fill);
+        }
+        painter.rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, palette.widget_rim()),
+            egui::StrokeKind::Outside,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label));
+    resp
+}
+
 /// One option of a [`segmented`] control.
 #[derive(Clone, Copy)]
 pub struct Seg<'a> {
@@ -1279,5 +1310,46 @@ mod tests {
         assert!(nodes.iter().any(|(r, l, _)| {
             *r == egui::accesskit::Role::Button && l.as_deref() == Some("Swap departure & arrival")
         }));
+    }
+
+    #[test]
+    fn progress_bar_paints_widget_rim_and_exposes_accesskit_label() {
+        for is_dark in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let palette = YejianPalette::for_polarity(is_dark);
+            let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 80.0));
+            let out = run_frame(&ctx, viewport, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    progress_bar(
+                        ui,
+                        vec2(140.0, 7.0),
+                        0.65,
+                        palette.accent,
+                        "Fullness 65",
+                        &palette,
+                    );
+                });
+            });
+            let nodes = accesskit_nodes(&out);
+            assert!(
+                nodes.iter().any(|(r, l, _)| {
+                    *r == egui::accesskit::Role::ProgressIndicator
+                        && l.as_deref() == Some("Fullness 65")
+                }),
+                "progress_bar should expose ProgressIndicator role and label (is_dark={is_dark})"
+            );
+            let expected_rim = palette.widget_rim();
+            let has_rim = out.shapes.iter().any(|cs| match &cs.shape {
+                egui::Shape::Rect(r) => {
+                    r.stroke.color == expected_rim && (r.stroke.width - 1.0).abs() < 0.01
+                }
+                _ => false,
+            });
+            assert!(
+                has_rim,
+                "progress_bar should stroke its track with palette.widget_rim() (is_dark={is_dark})"
+            );
+        }
     }
 }
