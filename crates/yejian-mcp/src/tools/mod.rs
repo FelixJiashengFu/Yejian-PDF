@@ -84,10 +84,6 @@ pub fn text_result(text: impl Into<String>) -> Value {
     })
 }
 
-pub fn tool_error(message: &str) -> Value {
-    tool_error_with_code(message, "INTERNAL_ERROR", json!({}))
-}
-
 pub fn tool_error_with_code(message: &str, error_code: &str, params: Value) -> Value {
     json!({
         "content": [{
