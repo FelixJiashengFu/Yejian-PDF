@@ -917,33 +917,15 @@ impl Stage {
     }
 
     fn handle_zoom(&mut self, ui: &Ui, resp: &egui::Response) -> bool {
-        let speed = ui.ctx().options(|o| o.input_options.scroll_zoom_speed);
-        let (factor, multi, down) = ui.ctx().input_mut(|i| {
-            let touch = i.multi_touch();
-            let inside = touch.map_or_else(
+        let active = ui.ctx().input(|i| {
+            i.multi_touch().map_or_else(
                 || resp.contains_pointer(),
                 |t| resp.interact_rect.contains(t.center_pos),
-            );
-            let mut factor = 1.;
-            if inside {
-                factor = i.zoom_delta();
-                // Consume wheel input before the garden's outer ScrollArea,
-                // even at a zoom limit. Ctrl-wheel is already in zoom_delta.
-                let wheel = std::mem::take(&mut i.smooth_scroll_delta);
-                if factor == 1. && touch.is_none() {
-                    factor = (speed * wheel.y).exp();
-                }
-            }
-            (
-                factor,
-                touch.is_some(),
-                i.pointer.primary_down() || i.any_touches(),
             )
         });
+        let (factor, suppress) =
+            super::read_zoom_gesture(ui.ctx(), &mut self.suppress_tap, active, true);
         self.zoom_by(factor);
-        // A pinch can end with one finger still down and a synthetic click.
-        let suppress = self.suppress_tap || multi || factor != 1.;
-        self.suppress_tap = suppress && down;
         suppress
     }
 

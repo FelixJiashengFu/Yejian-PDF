@@ -587,7 +587,7 @@ fn register_ink_flush_listeners(
 }
 
 fn wardrobe_label(pet: &yejian_core::pet::Pet, outfit: yejian_core::pet::Outfit) -> String {
-    let name = crate::pet::outfit_name(outfit);
+    let name = outfit.name(crate::i18n::is_en());
     let price = outfit.price();
     if price > 0 && !pet.can_wear(outfit) {
         crate::trf!("购买{name}，{price} 露珠", "Buy {name} for {price} dew")
@@ -2250,11 +2250,7 @@ impl WebReaderApp {
                             }),
                         }
                     }),
-                    buddy: !home.hide_buddy
-                        && !home
-                            .hidden_on
-                            .as_ref()
-                            .is_some_and(|d| *d == yejian_core::pet::local_day(now)),
+                    buddy: !home.hide_buddy && !home.is_hidden_today(now),
                     reduced: home.reduce_motion,
                 }
             });

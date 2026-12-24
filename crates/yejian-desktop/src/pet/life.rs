@@ -228,7 +228,7 @@ impl Garden {
 
     /// Put something on, buying it first if needed.
     pub(crate) fn wear(&mut self, outfit: Outfit, time: f64) {
-        let name = outfit_name(outfit);
+        let name = outfit.name(is_en());
         let Some(pet) = &mut self.home.pet else {
             return;
         };
@@ -284,7 +284,7 @@ impl Garden {
         let t = self.clock(ui);
         let picked = cells(ui, Outfit::ALL.len(), |ui, i, size| {
             let outfit = Outfit::ALL[i];
-            let name = outfit_name(outfit);
+            let name = outfit.name(is_en());
             let level = outfit.unlock_at();
             let tag = if s.acc == outfit {
                 Tag::Now(tr("戴着", "On"))
@@ -380,19 +380,6 @@ impl Garden {
             });
             r.on_hover_text(need)
         });
-    }
-}
-
-pub(crate) fn outfit_name(outfit: Outfit) -> &'static str {
-    match outfit {
-        Outfit::None => tr("不戴", "None"),
-        Outfit::Goggles => tr("护目镜", "Goggles"),
-        Outfit::Cap => tr("学位帽", "Graduation cap"),
-        Outfit::Halo => tr("星光环", "Star halo"),
-        Outfit::Bow => tr("领结", "Bow tie"),
-        Outfit::Scarf => tr("围巾", "Scarf"),
-        Outfit::Headphones => tr("耳机", "Headphones"),
-        Outfit::Santa => tr("圣诞帽", "Santa hat"),
     }
 }
 
