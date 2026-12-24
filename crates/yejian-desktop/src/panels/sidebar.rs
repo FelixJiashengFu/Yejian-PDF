@@ -383,21 +383,25 @@ fn show_outline_tab(
         .id_salt(("yejian_outline_scroll", tab.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            for (idx, node) in tab.outline.iter().enumerate() {
-                let path = format!("{idx}");
-                render_outline_node(
-                    ui,
-                    tab.id,
-                    reading_page,
-                    node,
-                    &path,
-                    0,
-                    outline_expanded,
-                    palette,
-                    actions,
-                );
-            }
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(4, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (idx, node) in tab.outline.iter().enumerate() {
+                        let path = format!("{idx}");
+                        render_outline_node(
+                            ui,
+                            tab.id,
+                            reading_page,
+                            node,
+                            &path,
+                            0,
+                            outline_expanded,
+                            palette,
+                            actions,
+                        );
+                    }
+                });
         });
 }
 
@@ -442,25 +446,22 @@ fn render_outline_node(
     let is_current = node.page == Some(current_page);
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let indent = (depth as f32 * 12.0).min(48.0);
         if indent > 0.0 {
             ui.add_space(indent);
         }
 
         if has_children {
-            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-            paint_icon(
-                ui.painter(),
-                cr.shrink(3.5),
-                if is_expanded {
-                    IconKind::ChevronDown
-                } else {
-                    IconKind::ChevronRight
-                },
-                palette.text_muted,
-            );
-            if cresp.clicked() {
+            let disclosure_label = if is_expanded {
+                crate::trf!("收起「{}」", "Collapse {}", node.title)
+            } else {
+                crate::trf!("展开「{}」", "Expand {}", node.title)
+            };
+            if glass_ui::disclosure_button(ui, is_expanded, &disclosure_label, palette)
+                .on_hover_text(&disclosure_label)
+                .clicked()
+            {
                 if expanded_set.contains(&key) {
                     expanded_set.remove(&key);
                 } else {
@@ -468,60 +469,71 @@ fn render_outline_node(
                 }
             }
         } else {
-            ui.add_space(18.0);
+            ui.add_space(glass_ui::DISCLOSURE_SIZE + ui.spacing().item_spacing.x);
         }
 
         let row_w = (ui.available_width() - 4.0).max(80.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
-        if is_current {
-            ui.painter()
-                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
-            ui.painter().rect_filled(
-                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
-                2,
-                palette.accent,
-            );
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect, 8, palette.card_hover);
-        }
-
-        let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
-        let right_reserve = if page_str.is_empty() {
-            6.0
-        } else {
-            15.0 + 7.0 * page_str.len() as f32
+        let row_label = match node.page {
+            Some(p) => crate::trf!("{}，第 {} 页", "{}, page {}", node.title, p),
+            None => node.title.clone(),
         };
-        let title_clip = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.top()),
-            pos2(
-                (rect.right() - right_reserve).max(rect.left() + 12.0),
-                rect.bottom(),
-            ),
-        );
-        ui.painter().with_clip_rect(title_clip).text(
-            pos2(title_clip.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &node.title,
-            FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
-            if is_current {
-                palette.text_primary
-            } else {
-                palette.text_secondary
+        let resp = glass_ui::nav_row(
+            ui,
+            vec2(row_w, 30.0),
+            &row_label,
+            is_current,
+            palette,
+            |ui, rect, _resp| {
+                if is_current {
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(
+                            pos2(rect.left() + 2.0, rect.center().y),
+                            vec2(3.0, 14.0),
+                        ),
+                        2,
+                        palette.accent,
+                    );
+                }
+
+                let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
+                let right_reserve = if page_str.is_empty() {
+                    6.0
+                } else {
+                    15.0 + 7.0 * page_str.len() as f32
+                };
+                let title_clip = Rect::from_min_max(
+                    pos2(rect.left() + 10.0, rect.top()),
+                    pos2(
+                        (rect.right() - right_reserve).max(rect.left() + 12.0),
+                        rect.bottom(),
+                    ),
+                );
+                ui.painter().with_clip_rect(title_clip).text(
+                    pos2(title_clip.left(), rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &node.title,
+                    FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
+                    if is_current {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    },
+                );
+                if !page_str.is_empty() {
+                    ui.painter().text(
+                        pos2(rect.right() - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        page_str,
+                        FontId::monospace(11.0),
+                        if is_current {
+                            palette.accent
+                        } else {
+                            palette.text_secondary
+                        },
+                    );
+                }
             },
         );
-        if !page_str.is_empty() {
-            ui.painter().text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                page_str,
-                FontId::monospace(11.0),
-                if is_current {
-                    palette.accent
-                } else {
-                    palette.text_secondary
-                },
-            );
-        }
 
         if resp.on_hover_text(&node.title).clicked()
             && let Some(p) = node.page
@@ -819,4 +831,132 @@ fn edit_note(
         }
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_frame(
+        ctx: &egui::Context,
+        viewport: Rect,
+        ui_fn: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            ui_fn,
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn outline_nodes_use_24px_disclosure_aligned_leaves_and_accessible_nav_rows() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 300.0));
+        let nodes = [
+            OutlineNode {
+                title: "Chapter 1".into(),
+                page: Some(1),
+                level: 0,
+                children: vec![OutlineNode {
+                    title: "Section 1.1".into(),
+                    page: Some(2),
+                    level: 1,
+                    children: vec![],
+                }],
+            },
+            OutlineNode {
+                title: "Chapter 2".into(),
+                page: Some(5),
+                level: 0,
+                children: vec![],
+            },
+        ];
+        let mut expanded = OutlineExpandedSet::default();
+        let mut actions = Vec::new();
+
+        let out = run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(4, 4))
+                    .show(ui, |ui| {
+                        for (idx, node) in nodes.iter().enumerate() {
+                            let path = format!("{idx}");
+                            render_outline_node(
+                                ui,
+                                1,
+                                1,
+                                node,
+                                &path,
+                                0,
+                                &mut expanded,
+                                &palette,
+                                &mut actions,
+                            );
+                        }
+                    });
+            });
+        });
+
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit update");
+        let collapse_label = crate::trf!("收起「{}」", "Collapse {}", "Chapter 1");
+        let ch1_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Chapter 1", 1);
+        let ch2_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Chapter 2", 5);
+
+        let disclosure_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(collapse_label.as_str())
+                    && n.is_expanded() == Some(true))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("desktop outline disclosure button should expose expanded=true");
+        assert!(
+            disclosure_bounds.width() >= 24.0 && disclosure_bounds.height() >= 24.0,
+            "disclosure target must be at least 24x24 px, got {:?}",
+            disclosure_bounds
+        );
+
+        let ch1_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(ch1_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("active outline row should expose Toggled::True");
+        let ch2_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(ch2_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::False))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("leaf outline row should expose Toggled::False");
+        assert!(
+            (ch1_bounds.x0 - ch2_bounds.x0).abs() < 0.5,
+            "leaf outline row ({}) should align horizontally with parent row ({})",
+            ch2_bounds.x0,
+            ch1_bounds.x0
+        );
+    }
 }

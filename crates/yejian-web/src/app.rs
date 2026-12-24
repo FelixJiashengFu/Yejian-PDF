@@ -2850,20 +2850,24 @@ impl WebReaderApp {
                                         .max_height(max_h)
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            for (idx, node) in outline.iter().enumerate() {
-                                                let path = format!("{idx}");
-                                                render_web_outline_node(
-                                                    ui,
-                                                    reading_page,
-                                                    node,
-                                                    &path,
-                                                    0,
-                                                    &mut self.outline_expanded,
-                                                    palette,
-                                                    &mut jump_page,
-                                                );
-                                            }
+                                            egui::Frame::new()
+                                                .inner_margin(Margin::symmetric(4, 4))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    for (idx, node) in outline.iter().enumerate() {
+                                                        let path = format!("{idx}");
+                                                        render_web_outline_node(
+                                                            ui,
+                                                            reading_page,
+                                                            node,
+                                                            &path,
+                                                            0,
+                                                            &mut self.outline_expanded,
+                                                            palette,
+                                                            &mut jump_page,
+                                                        );
+                                                    }
+                                                });
                                         });
                                 }
                             }
@@ -2945,71 +2949,91 @@ impl WebReaderApp {
                                         .max_height((max_h - 36.0).max(80.0))
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            for bm in &bookmarks {
-                                                let active = bm.page == self.current_page;
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    let row_w =
-                                                        (ui.available_width() - 32.0).max(80.0);
-                                                    let (rect, resp) = ui.allocate_exact_size(
-                                                        vec2(row_w, 32.0),
-                                                        Sense::click(),
-                                                    );
-                                                    if active {
-                                                        ui.painter().rect_filled(
-                                                            rect,
-                                                            8,
-                                                            palette.accent.gamma_multiply(0.12),
-                                                        );
-                                                    } else if resp.hovered() || resp.has_focus() {
-                                                        ui.painter().rect_filled(
-                                                            rect,
-                                                            8,
-                                                            palette.card_hover,
-                                                        );
-                                                    }
-                                                    let title = if bm.title.trim().is_empty()
-                                                        || bm.title == format!("第 {} 页", bm.page)
-                                                        || bm.title == format!("Page {}", bm.page)
-                                                    {
-                                                        crate::trf!("第 {} 页", "Page {}", bm.page)
-                                                    } else {
-                                                        format!("P.{} · {}", bm.page, bm.title)
-                                                    };
-                                                    ui.painter().text(
-                                                        pos2(rect.left() + 10.0, rect.center().y),
-                                                        Align2::LEFT_CENTER,
-                                                        &title,
-                                                        egui::FontId::proportional(12.5),
-                                                        if active {
-                                                            palette.accent
+                                            egui::Frame::new()
+                                                .inner_margin(Margin::symmetric(4, 4))
+                                                .show(ui, |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                                    for bm in &bookmarks {
+                                                        let active = bm.page == self.current_page;
+                                                        let title = if bm.title.trim().is_empty()
+                                                            || bm.title
+                                                                == format!("第 {} 页", bm.page)
+                                                            || bm.title
+                                                                == format!("Page {}", bm.page)
+                                                        {
+                                                            crate::trf!(
+                                                                "第 {} 页",
+                                                                "Page {}",
+                                                                bm.page
+                                                            )
                                                         } else {
-                                                            palette.text_primary
-                                                        },
-                                                    );
-                                                    if resp.hovered() {
-                                                        ui.ctx().set_cursor_icon(
-                                                            egui::CursorIcon::PointingHand,
-                                                        );
-                                                    }
-                                                    if resp.on_hover_text(&title).clicked() {
-                                                        jump_page = Some(bm.page);
-                                                    }
-                                                    if glass_ui::icon_button(
-                                                        ui,
-                                                        IconKind::Trash,
-                                                        tr("删除书签", "Delete bookmark"),
-                                                        false,
-                                                        palette,
-                                                        26.0,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        remove_bm_id = Some(bm.id.clone());
+                                                            format!("P.{} · {}", bm.page, bm.title)
+                                                        };
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                                            let row_w =
+                                                                (ui.available_width() - 32.0)
+                                                                    .max(80.0);
+                                                            let resp = glass_ui::nav_row(
+                                                                ui,
+                                                                vec2(row_w, 32.0),
+                                                                &title,
+                                                                active,
+                                                                palette,
+                                                                |ui, rect, _resp| {
+                                                                    let clip = Rect::from_min_max(
+                                                                        pos2(
+                                                                            rect.left() + 10.0,
+                                                                            rect.top(),
+                                                                        ),
+                                                                        pos2(
+                                                                            (rect.right() - 8.0)
+                                                                                .max(
+                                                                                    rect.left()
+                                                                                        + 12.0,
+                                                                                ),
+                                                                            rect.bottom(),
+                                                                        ),
+                                                                    );
+                                                                    ui.painter()
+                                                                        .with_clip_rect(clip)
+                                                                        .text(
+                                                                            pos2(
+                                                                                clip.left(),
+                                                                                rect.center().y,
+                                                                            ),
+                                                                            Align2::LEFT_CENTER,
+                                                                            &title,
+                                                                            egui::FontId::proportional(
+                                                                                12.5,
+                                                                            ),
+                                                                            if active {
+                                                                                palette.accent
+                                                                            } else {
+                                                                                palette.text_primary
+                                                                            },
+                                                                        );
+                                                                },
+                                                            );
+                                                            if resp.on_hover_text(&title).clicked()
+                                                            {
+                                                                jump_page = Some(bm.page);
+                                                            }
+                                                            if glass_ui::icon_button(
+                                                                ui,
+                                                                IconKind::Trash,
+                                                                tr("删除书签", "Delete bookmark"),
+                                                                false,
+                                                                palette,
+                                                                26.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                remove_bm_id = Some(bm.id.clone());
+                                                            }
+                                                        });
                                                     }
                                                 });
-                                            }
                                         });
                                 }
                             }
@@ -3076,11 +3100,15 @@ impl WebReaderApp {
                             palette,
                             28.0,
                         );
-                        let input = ui.add(
+                        let search_label = tr("搜索全文", "Search document");
+                        let input = glass_ui::labeled_text_edit(
+                            ui,
                             egui::TextEdit::singleline(&mut self.search.query)
                                 .desired_width((ui.available_width() - 116.0).max(56.0))
                                 .margin(Margin::symmetric(9, 6))
-                                .hint_text(tr("搜索全文", "Search document")),
+                                .hint_text(search_label),
+                            search_label,
+                            palette,
                         );
                         let enter = (input.lost_focus() || input.has_focus())
                             && ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -3248,105 +3276,136 @@ impl WebReaderApp {
                                 .id_salt(("web-search-snippets", self.search.request_id))
                                 .max_height(list_h)
                                 .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    for (i, hit) in self.search.flat_hits.iter().enumerate() {
-                                        let active = i == idx;
-                                        let (r, resp) = ui.allocate_exact_size(
-                                            vec2((ui.available_width() - 4.0).max(120.0), 34.0),
-                                            Sense::click(),
-                                        );
-                                        if !ui.is_rect_visible(r) {
-                                            continue;
-                                        }
-                                        if active || resp.hovered() || resp.has_focus() {
-                                            ui.painter().rect_filled(
-                                                r,
-                                                8,
-                                                if active {
-                                                    palette.accent.gamma_multiply(0.13)
+                                    egui::Frame::new()
+                                        .inner_margin(Margin::symmetric(4, 4))
+                                        .show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 4.0;
+                                            for (i, hit) in self.search.flat_hits.iter().enumerate()
+                                            {
+                                                let active = i == idx;
+                                                let snippet = &hit.snippet;
+                                                let row_label = if hit.page_matches > 1 {
+                                                    crate::trf!(
+                                                        "第 {} 页（{} 处匹配）：{}",
+                                                        "Page {} ({} matches): {}",
+                                                        hit.page,
+                                                        hit.page_matches,
+                                                        snippet
+                                                    )
                                                 } else {
-                                                    palette.card_hover
-                                                },
-                                            );
-                                        }
-                                        let page_badge = if hit.page_matches > 1 {
-                                            format!("P.{} ({})", hit.page, hit.page_matches)
-                                        } else {
-                                            format!("P.{}", hit.page)
-                                        };
-                                        let page_rect = ui.painter().text(
-                                            pos2(r.left() + 8.0, r.center().y),
-                                            Align2::LEFT_CENTER,
-                                            page_badge,
-                                            egui::FontId::monospace(11.0),
-                                            if active {
-                                                palette.accent
-                                            } else {
-                                                palette.text_secondary
-                                            },
-                                        );
-                                        let clip = Rect::from_min_max(
-                                            pos2(
-                                                (r.left() + 50.0).max(page_rect.right() + 8.0),
-                                                r.top(),
-                                            ),
-                                            pos2(r.right() - 8.0, r.bottom()),
-                                        );
-                                        let painter = ui.painter().with_clip_rect(clip);
-                                        let mut job = egui::text::LayoutJob::default();
-                                        let style = egui::TextFormat {
-                                            font_id: egui::FontId::proportional(12.0),
-                                            color: palette.text_primary,
-                                            ..Default::default()
-                                        };
-                                        let snippet = &hit.snippet;
-                                        let span = (!is_regex)
-                                            .then(|| {
-                                                literal_span(snippet, &query_trim, case_sensitive)
-                                            })
-                                            .flatten();
-                                        let start = span.as_ref().map_or(0, |s| s.start);
-                                        let end = span.as_ref().map_or(0, |s| s.end);
-                                        let prefix = &snippet[..start];
-                                        let prefix_w = painter
-                                            .layout_no_wrap(
-                                                prefix.to_owned(),
-                                                style.font_id.clone(),
-                                                style.color,
-                                            )
-                                            .size()
-                                            .x;
-                                        job.append(prefix, 0.0, style.clone());
-                                        if end > start {
-                                            job.append(
-                                                &snippet[start..end],
-                                                0.0,
-                                                egui::TextFormat {
-                                                    background: palette.search_fill,
-                                                    ..style.clone()
-                                                },
-                                            );
-                                        }
-                                        job.append(&snippet[end..], 0.0, style);
-                                        let galley = painter.layout_job(job);
-                                        let offset = (prefix_w - clip.width() * 0.3)
-                                            .clamp(0.0, (galley.size().x - clip.width()).max(0.0));
-                                        painter.galley(
-                                            pos2(
-                                                clip.left() - offset,
-                                                clip.center().y - galley.size().y * 0.5,
-                                            ),
-                                            galley,
-                                            palette.text_primary,
-                                        );
-                                        if resp.hovered() {
-                                            ui.ctx()
-                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
-                                        }
-                                        if resp.on_hover_text(snippet).clicked() {
-                                            jump_idx = Some(i);
-                                        }
-                                    }
+                                                    crate::trf!(
+                                                        "第 {} 页：{}",
+                                                        "Page {}: {}",
+                                                        hit.page,
+                                                        snippet
+                                                    )
+                                                };
+                                                let resp = glass_ui::nav_row(
+                                                    ui,
+                                                    vec2(
+                                                        (ui.available_width() - 4.0).max(120.0),
+                                                        34.0,
+                                                    ),
+                                                    &row_label,
+                                                    active,
+                                                    palette,
+                                                    |ui, r, _resp| {
+                                                        let page_badge = if hit.page_matches > 1 {
+                                                            format!(
+                                                                "P.{} ({})",
+                                                                hit.page, hit.page_matches
+                                                            )
+                                                        } else {
+                                                            format!("P.{}", hit.page)
+                                                        };
+                                                        let page_rect = ui.painter().text(
+                                                            pos2(r.left() + 8.0, r.center().y),
+                                                            Align2::LEFT_CENTER,
+                                                            page_badge,
+                                                            egui::FontId::monospace(11.0),
+                                                            if active {
+                                                                palette.accent
+                                                            } else {
+                                                                palette.text_secondary
+                                                            },
+                                                        );
+                                                        let clip = Rect::from_min_max(
+                                                            pos2(
+                                                                (r.left() + 50.0)
+                                                                    .max(page_rect.right() + 8.0),
+                                                                r.top(),
+                                                            ),
+                                                            pos2(r.right() - 8.0, r.bottom()),
+                                                        );
+                                                        let painter =
+                                                            ui.painter().with_clip_rect(clip);
+                                                        let mut job =
+                                                            egui::text::LayoutJob::default();
+                                                        let style = egui::TextFormat {
+                                                            font_id: egui::FontId::proportional(
+                                                                12.0,
+                                                            ),
+                                                            color: palette.text_primary,
+                                                            ..Default::default()
+                                                        };
+                                                        let span = (!is_regex)
+                                                            .then(|| {
+                                                                literal_span(
+                                                                    snippet,
+                                                                    &query_trim,
+                                                                    case_sensitive,
+                                                                )
+                                                            })
+                                                            .flatten();
+                                                        let start =
+                                                            span.as_ref().map_or(0, |s| s.start);
+                                                        let end =
+                                                            span.as_ref().map_or(0, |s| s.end);
+                                                        let prefix = &snippet[..start];
+                                                        let prefix_w = painter
+                                                            .layout_no_wrap(
+                                                                prefix.to_owned(),
+                                                                style.font_id.clone(),
+                                                                style.color,
+                                                            )
+                                                            .size()
+                                                            .x;
+                                                        job.append(prefix, 0.0, style.clone());
+                                                        if end > start {
+                                                            job.append(
+                                                                &snippet[start..end],
+                                                                0.0,
+                                                                egui::TextFormat {
+                                                                    background: palette.search_fill,
+                                                                    ..style.clone()
+                                                                },
+                                                            );
+                                                        }
+                                                        job.append(&snippet[end..], 0.0, style);
+                                                        let galley = painter.layout_job(job);
+                                                        let offset = (prefix_w
+                                                            - clip.width() * 0.3)
+                                                            .clamp(
+                                                                0.0,
+                                                                (galley.size().x - clip.width())
+                                                                    .max(0.0),
+                                                            );
+                                                        painter.galley(
+                                                            pos2(
+                                                                clip.left() - offset,
+                                                                clip.center().y
+                                                                    - galley.size().y * 0.5,
+                                                            ),
+                                                            galley,
+                                                            palette.text_primary,
+                                                        );
+                                                    },
+                                                );
+                                                if resp.on_hover_text(snippet).clicked() {
+                                                    jump_idx = Some(i);
+                                                }
+                                            }
+                                        });
                                 });
                         }
                     } else if self.search.completed && self.search.error.is_none() {
@@ -4254,25 +4313,22 @@ fn render_web_outline_node(
     let is_current = node.page == Some(current_page) && current_page > 0;
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let indent = (depth as f32 * 12.0).min(48.0);
         if indent > 0.0 {
             ui.add_space(indent);
         }
 
         if has_children {
-            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-            paint_icon(
-                ui.painter(),
-                cr.shrink(3.5),
-                if is_expanded {
-                    IconKind::ChevronDown
-                } else {
-                    IconKind::ChevronRight
-                },
-                palette.text_muted,
-            );
-            if cresp.clicked() {
+            let disclosure_label = if is_expanded {
+                crate::trf!("收起「{}」", "Collapse {}", node.title)
+            } else {
+                crate::trf!("展开「{}」", "Expand {}", node.title)
+            };
+            if glass_ui::disclosure_button(ui, is_expanded, &disclosure_label, palette)
+                .on_hover_text(&disclosure_label)
+                .clicked()
+            {
                 if expanded_set.contains(path) {
                     expanded_set.remove(path);
                 } else {
@@ -4280,64 +4336,72 @@ fn render_web_outline_node(
                 }
             }
         } else {
-            ui.add_space(18.0);
+            ui.add_space(glass_ui::DISCLOSURE_SIZE + ui.spacing().item_spacing.x);
         }
 
         let row_w = (ui.available_width() - 4.0).max(80.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
-        if is_current {
-            ui.painter()
-                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
-            ui.painter().rect_filled(
-                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
-                2,
-                palette.accent,
-            );
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect, 8, palette.card_hover);
-        }
-
-        let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
-        let right_reserve = if page_str.is_empty() {
-            6.0
-        } else {
-            15.0 + 7.0 * page_str.len() as f32
+        let row_label = match node.page {
+            Some(p) => crate::trf!("{}，第 {} 页", "{}, page {}", node.title, p),
+            None => node.title.clone(),
         };
-        let title_clip = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.top()),
-            pos2(
-                (rect.right() - right_reserve).max(rect.left() + 12.0),
-                rect.bottom(),
-            ),
-        );
-        ui.painter().with_clip_rect(title_clip).text(
-            pos2(title_clip.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &node.title,
-            egui::FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
-            if is_current {
-                palette.text_primary
-            } else {
-                palette.text_secondary
+        let resp = glass_ui::nav_row(
+            ui,
+            vec2(row_w, 30.0),
+            &row_label,
+            is_current,
+            palette,
+            |ui, rect, _resp| {
+                if is_current {
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(
+                            pos2(rect.left() + 2.0, rect.center().y),
+                            vec2(3.0, 14.0),
+                        ),
+                        2,
+                        palette.accent,
+                    );
+                }
+
+                let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
+                let right_reserve = if page_str.is_empty() {
+                    6.0
+                } else {
+                    15.0 + 7.0 * page_str.len() as f32
+                };
+                let title_clip = Rect::from_min_max(
+                    pos2(rect.left() + 10.0, rect.top()),
+                    pos2(
+                        (rect.right() - right_reserve).max(rect.left() + 12.0),
+                        rect.bottom(),
+                    ),
+                );
+                ui.painter().with_clip_rect(title_clip).text(
+                    pos2(title_clip.left(), rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &node.title,
+                    egui::FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
+                    if is_current {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    },
+                );
+                if !page_str.is_empty() {
+                    ui.painter().text(
+                        pos2(rect.right() - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        page_str,
+                        egui::FontId::monospace(11.0),
+                        if is_current {
+                            palette.accent
+                        } else {
+                            palette.text_secondary
+                        },
+                    );
+                }
             },
         );
-        if !page_str.is_empty() {
-            ui.painter().text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                page_str,
-                egui::FontId::monospace(11.0),
-                if is_current {
-                    palette.accent
-                } else {
-                    palette.text_secondary
-                },
-            );
-        }
 
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
         if resp.on_hover_text(&node.title).clicked()
             && let Some(p) = node.page
         {
@@ -5713,5 +5777,186 @@ mod tests {
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
         }
+    }
+
+    #[test]
+    fn web_outline_bookmarks_and_search_expose_shared_accessible_primitives() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(true);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0));
+
+        // 1. Outline disclosure target >= 24x24 px, aligned leaf indentation, AccessKit state.
+        let outline_nodes = [
+            OutlineNode {
+                title: "Part I".into(),
+                page: Some(1),
+                level: 0,
+                children: vec![OutlineNode {
+                    title: "Child".into(),
+                    page: Some(2),
+                    level: 1,
+                    children: vec![],
+                }],
+            },
+            OutlineNode {
+                title: "Part II".into(),
+                page: Some(4),
+                level: 0,
+                children: vec![],
+            },
+        ];
+        let mut expanded = HashSet::new();
+        let mut jump_page = None;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(4, 4))
+                        .show(ui, |ui| {
+                            for (idx, node) in outline_nodes.iter().enumerate() {
+                                let path = format!("{idx}");
+                                render_web_outline_node(
+                                    ui,
+                                    1,
+                                    node,
+                                    &path,
+                                    0,
+                                    &mut expanded,
+                                    &palette,
+                                    &mut jump_page,
+                                );
+                            }
+                        });
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("outline accesskit update");
+        let collapse_label = crate::trf!("收起「{}」", "Collapse {}", "Part I");
+        let part1_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Part I", 1);
+        let part2_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Part II", 4);
+
+        let disc_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(collapse_label.as_str())
+                    && n.is_expanded() == Some(true))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("web outline disclosure button should expose expanded=true");
+        assert!(disc_bounds.width() >= 24.0 && disc_bounds.height() >= 24.0);
+
+        let p1_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(part1_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("active web outline row should expose Toggled::True");
+        let p2_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(part2_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::False))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("leaf web outline row should expose Toggled::False");
+        assert!((p1_bounds.x0 - p2_bounds.x0).abs() < 0.5);
+
+        // 2. Bookmarks and search overlay expose labeled_text_edit and nav_row buttons.
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        app.toggle_bookmark_current_page(&ctx);
+        app.nav_drawer_open = true;
+        app.nav_tab = NavTab::Bookmarks;
+        app.search.open = true;
+        app.search.query = "sample".into();
+        app.search.last_executed_query = "sample".into();
+        app.search.show_snippets = true;
+        app.search.request_id = 1;
+        app.search.flat_hits = vec![WebSearchHit {
+            page: 1,
+            snippet: "A sample snippet".into(),
+            page_matches: 1,
+        }];
+        app.search.active_hit_idx = 0;
+
+        // Frame 1 lays out the new floating Areas; Frame 2 has settled AccessKit nodes.
+        let mut warmup = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                let c = ui.ctx().clone();
+                app.show_nav_drawer(&c, &palette);
+                app.show_search_overlay(&c, None, &palette);
+            },
+        );
+        warmup.textures_delta.clear();
+
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                let c = ui.ctx().clone();
+                app.show_nav_drawer(&c, &palette);
+                app.show_search_overlay(&c, None, &palette);
+            },
+        );
+        out2.textures_delta.clear();
+        let update2 = out2
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("drawer/search accesskit update");
+
+        let search_label = tr("搜索全文", "Search document");
+        assert!(
+            update2.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::TextInput && n.label() == Some(search_label)
+            }),
+            "web search input should expose localized AccessKit label"
+        );
+        let bm_label = crate::trf!("第 {} 页", "Page {}", 1);
+        assert!(
+            update2.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(bm_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True)
+            }),
+            "web bookmark row should expose Button role, label, and Toggled::True"
+        );
+        let snippet_label = crate::trf!("第 {} 页：{}", "Page {}: {}", 1, "A sample snippet");
+        assert!(
+            update2.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(snippet_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True)
+            }),
+            "web search snippet row should expose Button role, label, and Toggled::True"
+        );
     }
 }

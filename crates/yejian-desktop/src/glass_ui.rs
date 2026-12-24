@@ -411,9 +411,88 @@ pub fn swatch_button(
     resp
 }
 
+/// Minimum WCAG 2.2 SC 2.5.8 target size for disclosure buttons and aligned leaf spacers.
+pub const DISCLOSURE_SIZE: f32 = 24.0;
+
+/// Selectable navigation or search result row with accessible name/state, hover/active fill,
+/// pointing-hand cursor, and a two-color focus ring that stays visible even when `active`.
+pub fn nav_row(
+    ui: &mut Ui,
+    size: Vec2,
+    label: &str,
+    active: bool,
+    palette: &YejianPalette,
+    paint: impl FnOnce(&mut Ui, Rect, &Response),
+) -> Response {
+    let size = vec2(size.x.max(1.0), size.y.max(30.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
+    if ui.is_rect_visible(rect) {
+        if active {
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(8),
+                palette.accent.gamma_multiply(0.12),
+            );
+        } else if resp.hovered() || resp.has_focus() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(8), palette.card_hover);
+        }
+        paint(ui, rect, &resp);
+        focus_ring(ui, &resp, rect, 8.0, palette);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Expand/collapse disclosure button with a 24x24 px minimum hit target (WCAG 2.2 SC 2.5.8),
+/// compact centered chevron glyph, hover fill, AccessKit expanded state, and two-color focus ring.
+pub fn disclosure_button(
+    ui: &mut Ui,
+    expanded: bool,
+    label: &str,
+    palette: &YejianPalette,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DISCLOSURE_SIZE), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    ui.ctx().accesskit_node_builder(resp.id, |b| {
+        b.set_expanded(expanded);
+    });
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() || resp.has_focus() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), palette.card_hover);
+        }
+        let fg = if resp.hovered() || resp.has_focus() {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(11.0));
+        paint_icon(
+            ui.painter(),
+            icon_rect,
+            if expanded {
+                IconKind::ChevronDown
+            } else {
+                IconKind::ChevronRight
+            },
+            fg,
+        );
+        focus_ring(ui, &resp, rect, 6.0, palette);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// Single-line or multi-line [`egui::TextEdit`] with a programmatic AccessKit label and a
 /// two-color focus ring. Shared with `yejian-web`.
-#[allow(dead_code)]
 pub fn labeled_text_edit(
     ui: &mut Ui,
     edit: egui::TextEdit<'_>,
@@ -1279,5 +1358,209 @@ mod tests {
         assert!(nodes.iter().any(|(r, l, _)| {
             *r == egui::accesskit::Role::Button && l.as_deref() == Some("Swap departure & arrival")
         }));
+    }
+
+    #[test]
+    fn nav_row_exposes_button_role_selection_state_min_height_and_focus_ring() {
+        for is_dark in [false, true] {
+            for active in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let palette = YejianPalette::for_polarity(is_dark);
+                let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 120.0));
+                let mut id = None;
+                let mut allocated = Rect::NOTHING;
+
+                let out = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let resp = nav_row(
+                            ui,
+                            vec2(200.0, 20.0),
+                            "Chapter 1, page 4",
+                            active,
+                            &palette,
+                            |_, _, _| {},
+                        );
+                        id = Some(resp.id);
+                        allocated = resp.rect;
+                    });
+                });
+                assert!(
+                    allocated.height() >= 30.0,
+                    "nav_row must allocate at least 30 px height, got {}",
+                    allocated.height()
+                );
+                let expected_toggle = if active {
+                    Some(egui::accesskit::Toggled::True)
+                } else {
+                    Some(egui::accesskit::Toggled::False)
+                };
+                let nodes = accesskit_nodes(&out);
+                assert!(
+                    nodes.iter().any(|(r, l, t)| {
+                        *r == egui::accesskit::Role::Button
+                            && l.as_deref() == Some("Chapter 1, page 4")
+                            && *t == expected_toggle
+                    }),
+                    "nav_row should expose Role::Button, label, and selection state (active={active})"
+                );
+                assert!(!has_accent_focus_ring(&out.shapes, &palette));
+
+                ctx.memory_mut(|m| m.request_focus(id.unwrap()));
+                let focused = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        nav_row(
+                            ui,
+                            vec2(200.0, 32.0),
+                            "Chapter 1, page 4",
+                            active,
+                            &palette,
+                            |_, _, _| {},
+                        );
+                    });
+                });
+                assert!(
+                    has_accent_focus_ring(&focused.shapes, &palette),
+                    "focused nav_row must paint focus ring (is_dark={is_dark}, active={active})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disclosure_button_exposes_24px_target_expanded_state_and_focus_ring() {
+        for is_dark in [false, true] {
+            for expanded in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let palette = YejianPalette::for_polarity(is_dark);
+                let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 100.0));
+                let mut id = None;
+                let mut allocated = Rect::NOTHING;
+                let label = if expanded {
+                    "Collapse Chapter 1"
+                } else {
+                    "Expand Chapter 1"
+                };
+
+                let out = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let resp = disclosure_button(ui, expanded, label, &palette);
+                        id = Some(resp.id);
+                        allocated = resp.rect;
+                    });
+                });
+                assert!(
+                    allocated.width() >= 24.0 && allocated.height() >= 24.0,
+                    "disclosure_button must allocate at least 24x24 px, got {:?}",
+                    allocated.size()
+                );
+                let update = out
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .expect("accesskit update");
+                assert!(
+                    update.nodes.iter().any(|(_, node)| {
+                        node.role() == egui::accesskit::Role::Button
+                            && node.label() == Some(label)
+                            && node.is_expanded() == Some(expanded)
+                    }),
+                    "disclosure_button should expose Button role, label, and expanded={expanded}"
+                );
+                assert!(!has_accent_focus_ring(&out.shapes, &palette));
+
+                ctx.memory_mut(|m| m.request_focus(id.unwrap()));
+                let focused = run_frame(&ctx, viewport, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        disclosure_button(ui, expanded, label, &palette);
+                    });
+                });
+                assert!(
+                    has_accent_focus_ring(&focused.shapes, &palette),
+                    "focused disclosure_button must paint focus ring (is_dark={is_dark}, expanded={expanded})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inset_scroll_area_keeps_nav_row_and_disclosure_focus_rings_unclipped() {
+        let ctx = egui::Context::default();
+        let palette = YejianPalette::for_polarity(true);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(260.0, 140.0));
+        let mut disc_id = None;
+        let mut row_id = None;
+
+        run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(4, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                disc_id = Some(
+                                    disclosure_button(ui, true, "Collapse Intro", &palette).id,
+                                );
+                                let row_w = (ui.available_width() - 4.0).max(80.0);
+                                row_id = Some(
+                                    nav_row(
+                                        ui,
+                                        vec2(row_w, 30.0),
+                                        "Intro, page 1",
+                                        true,
+                                        &palette,
+                                        |_, _, _| {},
+                                    )
+                                    .id,
+                                );
+                            });
+                        });
+                });
+            });
+        });
+
+        for target in [disc_id.unwrap(), row_id.unwrap()] {
+            ctx.memory_mut(|m| m.request_focus(target));
+            let focused = run_frame(&ctx, viewport, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        egui::Frame::new()
+                            .inner_margin(Margin::symmetric(4, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    disclosure_button(ui, true, "Collapse Intro", &palette);
+                                    let row_w = (ui.available_width() - 4.0).max(80.0);
+                                    nav_row(
+                                        ui,
+                                        vec2(row_w, 30.0),
+                                        "Intro, page 1",
+                                        true,
+                                        &palette,
+                                        |_, _, _| {},
+                                    );
+                                });
+                            });
+                    });
+                });
+            });
+            let accent_rect = focused.shapes.iter().find_map(|cs| {
+                if let egui::Shape::Rect(r) = &cs.shape
+                    && r.stroke.color == palette.accent
+                    && (r.stroke.width - 2.0).abs() < 0.01
+                {
+                    Some((r.rect.expand(r.stroke.width), cs.clip_rect))
+                } else {
+                    None
+                }
+            });
+            let (ring_outer, clip) = accent_rect.expect("accent focus ring shape");
+            assert!(
+                clip.contains_rect(ring_outer),
+                "focus ring {ring_outer:?} should fit inside scroll clip_rect {clip:?}"
+            );
+        }
     }
 }
