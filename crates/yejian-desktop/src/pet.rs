@@ -4,6 +4,8 @@ mod buddy;
 pub(crate) use buddy::owns_zoom as buddy_owns_zoom;
 #[path = "pet/games.rs"]
 mod games;
+#[allow(unused_imports)]
+pub(crate) use games::ActiveGameState;
 #[path = "pet/life.rs"]
 mod life;
 pub use life::OpenPages;
@@ -44,6 +46,7 @@ pub struct Garden {
     bubble: bool,
     motion: buddy::MotionState,
     message: Option<(String, f64)>,
+    message_seq: u64,
     seed: usize,
     /// What the companion is doing right now.
     react: Option<(Motion, f64)>,
@@ -767,7 +770,160 @@ impl Garden {
     }
 
     fn say(&mut self, text: String, time: f64) {
+        self.message_seq = self.message_seq.saturating_add(1);
         self.message = Some((text, time + 5.));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn tab(&self) -> usize {
+        self.tab
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_tab(&mut self, tab: usize) {
+        self.tab = tab.min(5);
+        self.feeding = false;
+        self.confirm_reset = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn pick(&self) -> Kind {
+        self.pick
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn select_kind(&mut self, kind: Kind, time: f64) {
+        self.pick = kind;
+        if let Some(s) = &mut self.home.pet {
+            s.kind = kind;
+        }
+        let zoom = self.stage.zoom();
+        self.stage = Stage::default();
+        self.stage.zoom_by(zoom);
+        self.stage.play(Motion::Hello, time);
+        self.message = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn adopt_with_name(&mut self, kind: Kind, name: Option<String>, now: i64, time: f64) {
+        if let Some(n) = name {
+            self.name = n.chars().take(12).collect();
+        }
+        self.adopt(kind, now, time);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn rename_pet(&mut self, name: &str) {
+        self.name = name.chars().take(12).collect();
+        if let Some(pet) = &mut self.home.pet {
+            pet.rename(&self.name, is_en());
+            self.name = pet.name.clone();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_turn(&mut self, angle: f32, time: f64) {
+        self.stage.turn(angle, time);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_zoom_by(&mut self, factor: f32) {
+        self.stage.zoom_by(factor);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_reset_zoom(&mut self) {
+        self.stage.reset_zoom();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_zoom_percent(&self) -> u32 {
+        (self.stage.zoom() * 100.).round() as u32
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_buddy_scale_percent(&mut self, percent: u32) {
+        let min = (yejian_core::pet::BuddyLayout::MIN_SCALE * 100.) as u32;
+        let max = (yejian_core::pet::BuddyLayout::MAX_SCALE * 100.) as u32;
+        let clamped = percent.clamp(min, max);
+        self.home.buddy.scale = clamped as f32 / 100.;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn step_buddy_scale(&mut self, delta: i32) {
+        let current = (self.home.buddy.scale * 100.).round() as i32;
+        let next = (current + delta).max(0) as u32;
+        self.set_buddy_scale_percent(next);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn reset_buddy(&mut self) {
+        self.home.buddy = Default::default();
+        self.bubble = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn hide_buddy_today(&mut self, now: i64) {
+        self.home.hidden_on = Some(local_day(now));
+        self.bubble = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn restore_buddy_today(&mut self) {
+        self.home.hidden_on = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn export_current_model(&mut self, time: f64) {
+        let Some(kind) = self.home.pet.as_ref().map(|p| p.kind) else {
+            return;
+        };
+        match export_model(kind) {
+            Ok(()) => self.say(
+                tr("已保存 3D 模型。", "Saved 3D model.").to_owned(),
+                time,
+            ),
+            Err(error) => self.say(error, time),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn confirm_reset(&self) -> bool {
+        self.confirm_reset
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn request_reset(&mut self) {
+        self.confirm_reset = true;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn cancel_reset(&mut self) {
+        self.confirm_reset = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn confirm_start_over(&mut self) {
+        self.home.pet = None;
+        self.home.buddy = Default::default();
+        self.visit();
+        self.stage = Stage::default();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn active_message(&self) -> Option<(u64, &str)> {
+        self.message
+            .as_ref()
+            .filter(|(m, _)| !m.trim().is_empty())
+            .map(|(m, _)| (self.message_seq, m.as_str()))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn handle_escape(&mut self) {
+        if self.play.take().is_none() {
+            self.open = false;
+        }
+        self.prize = None;
     }
 
     pub(crate) fn act(&mut self, action: Action, now: i64, time: f64) {
