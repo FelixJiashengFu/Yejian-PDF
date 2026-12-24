@@ -1102,8 +1102,10 @@ mod tests {
         ctx.enable_accesskit();
         let palette = YejianPalette::for_polarity(false);
         let viewport = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-        let mut state = InkState::default();
-        state.confirm_clear_page = Some((2, 3));
+        let mut state = InkState {
+            confirm_clear_page: Some((2, 3)),
+            ..Default::default()
+        };
 
         // Frame 1 performs egui::Area's initial sizing pass; frame 2 paints the centered modal.
         let mut sizing = ctx.run_ui(
