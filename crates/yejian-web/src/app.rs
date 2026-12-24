@@ -21,7 +21,8 @@ use yejian_core::{
 
 use crate::a11y::{
     A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11yNavTab, A11ySnapshot,
-    ClearPageConfirmSnapshot, FailedPageSnapshot, FlightModalSnapshot, GardenSnapshot,
+    ClearPageConfirmSnapshot, FailedPageSnapshot, FlightLandedSnapshot, FlightModalSnapshot,
+    FlightPassportSnapshot, FlightRecordSnapshot, FlightSoundSnapshot, GardenSnapshot,
     InkToolbarSnapshot, PageTextSection, PasswordModalSnapshot, PetControl, PetSnapshot,
     StatusAnnouncement, StorageErrorSnapshot, normalize_page_text,
 };
@@ -1935,12 +1936,95 @@ impl WebReaderApp {
                     self.focus_flight.tab = tab.into();
                     self.focus_flight.open = true;
                 }
+                A11yAction::FlightSetFrom(iata) => {
+                    if find_airport(&iata).is_some() {
+                        if self.focus_flight.to_iata == iata {
+                            self.focus_flight.to_iata = self.focus_flight.from_iata.clone();
+                        }
+                        self.focus_flight.from_iata = iata;
+                        self.focus_flight.sync_prefs_to_log();
+                        self.settings.flight_log = self.focus_flight.log.clone();
+                    }
+                }
+                A11yAction::FlightSetTo(iata) => {
+                    if find_airport(&iata).is_some() {
+                        if self.focus_flight.from_iata == iata {
+                            self.focus_flight.from_iata = self.focus_flight.to_iata.clone();
+                        }
+                        self.focus_flight.to_iata = iata;
+                        self.focus_flight.mystery_mode = false;
+                        self.focus_flight.sync_prefs_to_log();
+                        self.settings.flight_log = self.focus_flight.log.clone();
+                    }
+                }
+                A11yAction::FlightSwapRoute => {
+                    std::mem::swap(
+                        &mut self.focus_flight.from_iata,
+                        &mut self.focus_flight.to_iata,
+                    );
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightRandomRoute => {
+                    self.focus_flight.random_salt = self.focus_flight.random_salt.wrapping_add(1);
+                    let origin = self.focus_flight.from_airport();
+                    let dest = yejian_core::suggest_destination_for_duration(
+                        origin,
+                        self.focus_flight.duration_mins,
+                        self.focus_flight.random_salt,
+                    );
+                    self.focus_flight.to_iata = dest.iata.to_string();
+                    self.focus_flight.mystery_mode = false;
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightToggleMystery => {
+                    self.focus_flight.mystery_mode = !self.focus_flight.mystery_mode;
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightMatchDuration => {
+                    let from = self.focus_flight.from_airport();
+                    let to = self.focus_flight.to_airport();
+                    let dist = yejian_core::great_circle_distance_km(from, to);
+                    self.focus_flight.duration_mins = yejian_core::recommended_focus_minutes(dist);
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightSetDuration(mins) => {
+                    self.focus_flight.duration_mins = mins.clamp(5, 180);
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightSetTag(tag) => {
+                    self.focus_flight.tag = tag;
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightSetSeatsOpen(open) => {
+                    self.focus_flight.seats_open = open;
+                }
+                A11yAction::FlightSetSeat(code) => {
+                    if let Some(seat) = yejian_core::find_seat(&code) {
+                        self.focus_flight.seat = seat.code.to_string();
+                        self.focus_flight.sync_prefs_to_log();
+                        self.settings.flight_log = self.focus_flight.log.clone();
+                    }
+                }
+                A11yAction::FlightSetAutoHide(v) => {
+                    self.focus_flight.auto_hide_on_takeoff = v;
+                    self.focus_flight.sync_prefs_to_log();
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
                 A11yAction::FlightTakeoff => {
                     let flight_doc = self.flight_doc_context();
                     if self.focus_flight.start_flight(&flight_doc) {
                         self.settings.flight_log = self.focus_flight.log.clone();
                         self.toast(ctx, tr("专注飞行已起飞", "Focus Flight departed"));
                     }
+                }
+                A11yAction::FlightSetWindowView(v) => {
+                    self.focus_flight.window_view = v;
                 }
                 A11yAction::FlightTogglePause => {
                     if self.focus_flight.is_running() {
@@ -1949,10 +2033,36 @@ impl WebReaderApp {
                         self.focus_flight.resume_active_flight();
                     }
                 }
-                A11yAction::FlightEnd => {
+                A11yAction::FlightRequestAbort => {
+                    if let Some(flight) = &mut self.focus_flight.active {
+                        flight.confirm_abort = true;
+                    }
+                }
+                A11yAction::FlightCancelAbort => {
+                    if let Some(flight) = &mut self.focus_flight.active {
+                        flight.confirm_abort = false;
+                    }
+                }
+                A11yAction::FlightConfirmDivert | A11yAction::FlightEnd => {
                     if self.focus_flight.complete_active_flight(false).is_some() {
                         self.settings.flight_log = self.focus_flight.log.clone();
                         self.toast(ctx, tr("航班已记为备降", "Flight logged as diverted"));
+                    }
+                }
+                A11yAction::FlightConfirmDiscard => {
+                    self.focus_flight.discard_active_flight();
+                    self.toast(ctx, tr("已取消本次航程", "Flight discarded"));
+                }
+                A11yAction::FlightLandedCollect => {
+                    self.focus_flight.landed = None;
+                }
+                A11yAction::FlightLandedOpenPassport => {
+                    self.focus_flight.landed = None;
+                    self.focus_flight.tab = FlightModalTab::Passport;
+                }
+                A11yAction::FlightDeleteRecord(id) => {
+                    if self.focus_flight.log.remove_record(&id) {
+                        self.settings.flight_log = self.focus_flight.log.clone();
                     }
                 }
                 A11yAction::FlightExportMarkdown => {
@@ -1968,6 +2078,34 @@ impl WebReaderApp {
                             "Copied Markdown flight log to clipboard",
                         ),
                     );
+                }
+                A11yAction::FlightSetSoundEnabled(enabled) => {
+                    let prefs = &mut self.focus_flight.log.sound;
+                    prefs.enabled = enabled;
+                    if enabled {
+                        if prefs.volume == 0 {
+                            prefs.volume = 35;
+                        }
+                        self.focus_flight.request_preview(crate::sound::Cue::Boarding);
+                    }
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightSetSoundVolume(vol) => {
+                    self.focus_flight.log.sound.volume = vol.min(100) as u8;
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightSetSoundCabin(cabin) => {
+                    self.focus_flight.log.sound.cabin = cabin;
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightSetSoundReading(reading) => {
+                    self.focus_flight.log.sound.reading = reading;
+                    self.settings.flight_log = self.focus_flight.log.clone();
+                }
+                A11yAction::FlightPreviewCue(cue) => {
+                    if self.focus_flight.log.sound.level() > 0.0 {
+                        self.focus_flight.request_preview(cue);
+                    }
                 }
                 A11yAction::ToggleDrawer => {
                     self.drawer_open = !self.drawer_open;
@@ -2195,19 +2333,152 @@ impl WebReaderApp {
             detail: detail.clone(),
         });
         let backup_stroke_count: usize = self.strokes.values().map(Vec::len).sum();
-        let flight_modal = FlightModalSnapshot {
-            tab: self.focus_flight.tab.into(),
-            from_iata: self.focus_flight.from_iata.clone(),
-            to_iata: self.focus_flight.to_iata.clone(),
-            duration_mins: self.focus_flight.duration_mins,
-            paused: self.focus_flight.active.as_ref().is_some_and(|f| f.paused),
-            remaining_secs: self
-                .focus_flight
-                .active
-                .as_ref()
-                .map_or(0, |f| f.remaining_secs()),
-            has_landed: self.focus_flight.landed.is_some(),
-            record_count: self.focus_flight.log.records.len(),
+        let flight_modal = {
+            let ff = &self.focus_flight;
+            let from = ff.from_airport();
+            let to = ff.to_airport();
+            let route_dist = yejian_core::great_circle_distance_km(from, to);
+            let recommended_mins = yejian_core::recommended_focus_minutes(route_dist);
+
+            let (
+                paused,
+                confirm_abort,
+                remaining_secs,
+                active_flight_number,
+                active_seat,
+                active_mystery,
+                active_stage,
+                altitude_m,
+                flight_level,
+                ground_speed_kmh,
+                flown_km_rounded,
+                total_km_rounded,
+                pages_read,
+                active_doc_title,
+            ) = if let Some(f) = ff.active.as_ref() {
+                let tel = yejian_core::compute_flight_telemetry(f.distance_km, f.progress());
+                (
+                    f.paused,
+                    f.confirm_abort,
+                    f.remaining_secs(),
+                    f.flight_number.clone(),
+                    f.seat.clone(),
+                    f.mystery,
+                    Some(tel.stage),
+                    tel.altitude_m,
+                    tel.flight_level,
+                    tel.ground_speed_kmh,
+                    tel.flown_km.round().max(0.0) as u32,
+                    f.distance_km.round().max(0.0) as u32,
+                    f.visited_pages.len(),
+                    f.doc_title.clone(),
+                )
+            } else {
+                (
+                    false,
+                    false,
+                    0,
+                    String::new(),
+                    String::new(),
+                    false,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                )
+            };
+
+            let landed = ff.landed.as_ref().map(|l| FlightLandedSnapshot {
+                flight_number: l.record.flight_number.clone(),
+                from_iata: l.record.from_iata.clone(),
+                to_iata: l.record.to_iata.clone(),
+                seat: l.record.seat.clone(),
+                mystery: l.record.mystery,
+                distance_km_rounded: l.record.distance_km.round().max(0.0) as u32,
+                actual_mins: (l.record.actual_secs / 60).max(1),
+                pages_read: l.record.pages_read,
+                is_new_city: l.is_new_city,
+                upgraded_tier: (l.new_tier != l.prev_tier).then_some(l.new_tier),
+            });
+
+            let summary = ff.log.summary();
+            let passport = FlightPassportSnapshot {
+                tier: summary.tier,
+                next_tier_remaining_km: summary.next_tier_km.map(|next| {
+                    (next - summary.total_distance_km).max(0.0).round() as u32
+                }),
+                total_distance_km_rounded: summary.total_distance_km.round().max(0.0) as u32,
+                total_focus_secs: summary.total_focus_secs,
+                completed_flights: summary.completed_flights,
+                unique_cities: summary.unique_cities,
+                stamps: summary.stamps,
+            };
+
+            let records = ff
+                .log
+                .records
+                .iter()
+                .map(|r| FlightRecordSnapshot {
+                    id: r.id.clone(),
+                    flight_number: r.flight_number.clone(),
+                    from_iata: r.from_iata.clone(),
+                    to_iata: r.to_iata.clone(),
+                    seat: r.seat.clone(),
+                    tag: r.tag,
+                    date: r.ended_at.get(..10).unwrap_or(&r.ended_at).to_string(),
+                    actual_mins: (r.actual_secs / 60).max(1),
+                    distance_km_rounded: r.distance_km.round().max(0.0) as u32,
+                    pages_read: r.pages_read,
+                    completed: r.completed,
+                    doc_title: r.doc_title.clone(),
+                })
+                .collect();
+
+            let sound = FlightSoundSnapshot {
+                enabled: ff.log.sound.enabled,
+                volume: ff.log.sound.volume,
+                cabin: ff.log.sound.cabin,
+                reading: ff.log.sound.reading,
+                audio_unavailable: ff.audio_unavailable(),
+            };
+
+            FlightModalSnapshot {
+                tab: ff.tab.into(),
+                from_iata: ff.from_iata.clone(),
+                to_iata: ff.to_iata.clone(),
+                duration_mins: ff.duration_mins,
+                seat: ff.seat.clone(),
+                tag: ff.tag,
+                mystery_mode: ff.mystery_mode,
+                auto_hide_on_takeoff: ff.auto_hide_on_takeoff,
+                seats_open: ff.seats_open,
+                recommended_mins,
+                window_view: ff.window_view,
+                paused,
+                confirm_abort,
+                remaining_secs,
+                active_flight_number,
+                active_seat,
+                active_mystery,
+                active_stage,
+                altitude_m,
+                flight_level,
+                ground_speed_kmh,
+                flown_km_rounded,
+                total_km_rounded,
+                pages_read,
+                active_doc_title,
+                has_landed: landed.is_some(),
+                landed,
+                record_count: ff.log.records.len(),
+                passport,
+                records,
+                sound,
+            }
         };
 
         let garden = (self.garden.open && self.password_modal.is_none() && !self.focus_flight.open)
