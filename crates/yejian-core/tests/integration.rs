@@ -1232,11 +1232,13 @@ fn json_stores_fallback_version_normalization_formatting_and_noop_skip() {
     assert!(!noop_ann.remove_bookmark("doc::1", "missing").unwrap());
     assert!(!noop_ann.remove_highlight("doc::1", "missing").unwrap());
     assert!(!noop_ann.remove_note("doc::1", "missing").unwrap());
-    assert_eq!(
-        noop_ann
-            .remove_ink("doc::1", &["missing".to_string()])
-            .unwrap(),
-        0
+    assert!(
+        !noop_ann
+            .apply_batch(&[AnnotationMutation::RemoveInk {
+                doc_key: "doc::1".to_string(),
+                ids: vec!["missing".to_string()],
+            }])
+            .unwrap()
     );
     assert!(!noop_ann.storage_path().exists());
 
@@ -1999,7 +2001,7 @@ fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
     assert_eq!(range_parts[0].page_count, 2);
     assert_eq!(range_parts[1].page_count, 2);
 
-    // Storage: save_preferences, update_highlight_note, update_note, multi-session BookReadingStats
+    // Storage: save_preferences, apply_batch (UpdateHighlightNote), update_note, multi-session BookReadingStats
     let mem = ReadingMemoryStore::new(tmp.path());
     let saved_prefs = mem
         .save_preferences(GlobalPreferencesPatch {
@@ -2025,9 +2027,19 @@ fn search_edge_cases_toolkit_variants_storage_updates_and_html_xss_guard() {
     let hl = anns
         .add_highlight(&dk, 1, HighlightColor::Blue, "Original quote", None, vec![])
         .unwrap();
-    let updated_hl = anns
-        .update_highlight_note(&dk, &hl.id, Some("Updated insight".into()))
+    assert!(
+        anns.apply_batch(&[AnnotationMutation::UpdateHighlightNote {
+            doc_key: dk.clone(),
+            highlight_id: hl.id.clone(),
+            note: Some("Updated insight".into()),
+        }])
         .unwrap()
+    );
+    let updated_hl = anns
+        .get_document_annotations(&dk)
+        .highlights
+        .into_iter()
+        .find(|h| h.id == hl.id)
         .unwrap();
     assert_eq!(updated_hl.note.as_deref(), Some("Updated insight"));
 
