@@ -77,10 +77,6 @@ impl InkHistory {
         self.max_entries
     }
 
-    pub fn undo_len(&self) -> usize {
-        self.undo_stack.len()
-    }
-
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -453,7 +449,7 @@ mod tests {
         for _ in 0..150 {
             history.record_add(sample_stroke(1, "#1F2328"));
         }
-        assert_eq!(history.undo_len(), 100);
+        assert_eq!(history.undo_stack.len(), 100);
     }
 
     #[test]

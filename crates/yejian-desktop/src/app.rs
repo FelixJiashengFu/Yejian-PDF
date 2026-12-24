@@ -4645,7 +4645,7 @@ mod tests {
     #[ignore = "local microbenchmark; run with --release -- --ignored --nocapture"]
     fn bench_annotation_dispatch_sync_vs_batched() {
         use crate::ink::InkEvent;
-        use yejian_core::{InkStroke, InkTool};
+        use yejian_core::{AnnotationMutation, InkStroke, InkTool};
 
         let dir = std::env::temp_dir().join(format!(
             "yejian-desktop-ann-bench-{}",
@@ -4673,7 +4673,12 @@ mod tests {
         std::fs::create_dir_all(&sync_dir).unwrap();
         let sync_store = AnnotationStore::new(&sync_dir);
         let doc_key = yejian_core::make_doc_key("bench.pdf", SAMPLE_PDF_BYTES.len() as u64);
-        sync_store.add_ink_batch(&doc_key, &seed_strokes).unwrap();
+        sync_store
+            .apply_batch(&[AnnotationMutation::AddInkBatch {
+                doc_key: doc_key.clone(),
+                strokes: seed_strokes.clone(),
+            }])
+            .unwrap();
 
         let burst: Vec<InkStroke> = (0..20usize)
             .map(|i| {
@@ -4686,10 +4691,20 @@ mod tests {
 
         let t_sync = Instant::now();
         for s in &burst {
-            sync_store.add_ink(&doc_key, s.clone()).unwrap();
+            sync_store
+                .apply_batch(&[AnnotationMutation::AddInk {
+                    doc_key: doc_key.clone(),
+                    stroke: s.clone(),
+                }])
+                .unwrap();
         }
         for s in &burst {
-            sync_store.remove_ink(&doc_key, &[s.id.clone()]).unwrap();
+            sync_store
+                .apply_batch(&[AnnotationMutation::RemoveInk {
+                    doc_key: doc_key.clone(),
+                    ids: vec![s.id.clone()],
+                }])
+                .unwrap();
         }
         let sync_total = t_sync.elapsed();
 
@@ -4698,7 +4713,10 @@ mod tests {
         std::fs::create_dir_all(&async_dir).unwrap();
         let mut app = make_test_app(&async_dir);
         app.annotation_store
-            .add_ink_batch(&doc_key, &seed_strokes)
+            .apply_batch(&[AnnotationMutation::AddInkBatch {
+                doc_key: doc_key.clone(),
+                strokes: seed_strokes.clone(),
+            }])
             .unwrap();
         app.open_pdf_path_sync(&pdf_path, None, false);
 

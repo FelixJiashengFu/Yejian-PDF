@@ -973,128 +973,6 @@ impl AnnotationStore {
         })
     }
 
-    /// Save a finished handwriting stroke.
-    pub fn add_ink(&self, doc_key: &str, stroke: InkStroke) -> Result<InkStroke> {
-        self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
-                doc_ann.ink.push(stroke.clone());
-            }
-            stroke
-        })
-    }
-
-    /// Save multiple handwriting strokes in a single atomic write, deduplicating by ID.
-    pub fn add_ink_batch(&self, doc_key: &str, strokes: &[InkStroke]) -> Result<usize> {
-        if strokes.is_empty() {
-            return Ok(0);
-        }
-        self.store.update_if(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            let mut added = 0usize;
-            for stroke in strokes {
-                if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
-                    doc_ann.ink.push(stroke.clone());
-                    added += 1;
-                }
-            }
-            (added > 0, added)
-        })
-    }
-
-    /// Persist or restore an existing bookmark entry (preserving its ID and timestamp).
-    pub fn restore_bookmark(&self, doc_key: &str, entry: BookmarkEntry) -> Result<()> {
-        self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
-                doc_ann.bookmarks.push(entry);
-                doc_ann.bookmarks.sort_by_key(|b| b.page);
-            }
-        })
-    }
-
-    /// Persist or restore an existing highlight entry (preserving its ID, quote, color, and note).
-    pub fn restore_highlight(&self, doc_key: &str, entry: HighlightEntry) -> Result<()> {
-        self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.highlights.iter().any(|h| h.id == entry.id) {
-                doc_ann.highlights.push(entry);
-            }
-        })
-    }
-
-    /// Persist or restore an existing page note entry (preserving its ID, content, and anchor).
-    pub fn restore_note(&self, doc_key: &str, entry: PageNoteEntry) -> Result<()> {
-        self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.notes.iter().any(|n| n.id == entry.id) {
-                doc_ann.notes.push(entry);
-            }
-        })
-    }
-
-    /// Delete handwriting strokes by id; returns how many were removed.
-    pub fn remove_ink(&self, doc_key: &str, ids: &[String]) -> Result<usize> {
-        self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, 0);
-            };
-            let before = doc_ann.ink.len();
-            doc_ann.ink.retain(|s| !ids.contains(&s.id));
-            let removed = before - doc_ann.ink.len();
-            (removed > 0, removed)
-        })
-    }
-
-    pub fn update_highlight_note(
-        &self,
-        doc_key: &str,
-        highlight_id: &str,
-        note: Option<String>,
-    ) -> Result<Option<HighlightEntry>> {
-        self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, None);
-            };
-            let Some(item) = doc_ann.highlights.iter_mut().find(|h| h.id == highlight_id) else {
-                return (false, None);
-            };
-            item.note = note;
-            item.updated_at = now_iso8601();
-            (true, Some(item.clone()))
-        })
-    }
-
     pub fn remove_highlight(&self, doc_key: &str, highlight_id: &str) -> Result<bool> {
         self.store.update_if(|state| {
             let Some(doc_ann) = state.documents.get_mut(doc_key) else {
@@ -1749,16 +1627,37 @@ mod tests {
 
         let s1 = InkStroke::new(4, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
         let s2 = InkStroke::new(4, InkTool::Pen, "#C8463A", 0.0026, vec![[0.3, 0.4, 0.5]]);
-        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 2);
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::AddInkBatch {
+                    doc_key: doc.to_string(),
+                    strokes: vec![s1.clone(), s2.clone()],
+                }])
+                .unwrap()
+        );
         // Deduplicates on repeat batch restore.
-        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 0);
+        assert!(
+            !store
+                .apply_batch(&[AnnotationMutation::AddInkBatch {
+                    doc_key: doc.to_string(),
+                    strokes: vec![s1.clone(), s2.clone()],
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).ink.len(), 2);
 
         // Remove and restore bookmark, highlight, and page note with original metadata.
         let bm = store.add_bookmark(doc, 4, "Stationary States").unwrap();
         assert!(store.remove_bookmark(doc, &bm.id).unwrap());
         assert!(store.get_document_annotations(doc).bookmarks.is_empty());
-        store.restore_bookmark(doc, bm.clone()).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::SaveBookmark {
+                    doc_key: doc.to_string(),
+                    entry: bm.clone(),
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).bookmarks, vec![bm]);
 
         let hl = store
@@ -1777,12 +1676,26 @@ mod tests {
             )
             .unwrap();
         assert!(store.remove_highlight(doc, &hl.id).unwrap());
-        store.restore_highlight(doc, hl.clone()).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::SaveHighlight {
+                    doc_key: doc.to_string(),
+                    entry: hl.clone(),
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).highlights, vec![hl]);
 
         let note = store.add_note(doc, 4, "Verify Hermiticity proof", None).unwrap();
         assert!(store.remove_note(doc, &note.id).unwrap());
-        store.restore_note(doc, note.clone()).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::SaveNote {
+                    doc_key: doc.to_string(),
+                    entry: note.clone(),
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).notes, vec![note]);
     }
 
@@ -1795,7 +1708,14 @@ mod tests {
         let store = AnnotationStore::new(dir.path());
         let doc = "readonly.pdf::512";
         let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
-        store.add_ink(doc, s1).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::AddInk {
+                    doc_key: doc.to_string(),
+                    stroke: s1,
+                }])
+                .unwrap()
+        );
 
         // Make directory read-only so atomic write / lock fails.
         let mut perms = fs::metadata(dir.path()).unwrap().permissions();
@@ -1803,7 +1723,10 @@ mod tests {
         fs::set_permissions(dir.path(), perms).unwrap();
 
         let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.5, 0.6, 0.5]]);
-        let write_result = store.add_ink(doc, s2);
+        let write_result = store.apply_batch(&[AnnotationMutation::AddInk {
+            doc_key: doc.to_string(),
+            stroke: s2,
+        }]);
 
         // Restore permissions so tempdir cleans up cleanly.
         let mut restore = fs::metadata(dir.path()).unwrap().permissions();
