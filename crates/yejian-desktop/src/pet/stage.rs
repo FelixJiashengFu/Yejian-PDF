@@ -3,7 +3,9 @@
 //! as one egui mesh so wgpu and WebGL can share the exact same scene.
 use super::*;
 use egui::{Mesh, Painter, Pos2, Shape, Stroke};
+use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 pub(super) type V = [f32; 3];
 const GOLD: u32 = 0xd9a53c;
@@ -27,66 +29,428 @@ pub(super) fn noise(i: u32) -> f32 {
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65536.
 }
 
+#[derive(Clone, Copy, Debug)]
 struct Face {
     depth: f32,
     corners: [Pos2; 4],
     tint: Color32,
 }
 
+const FACE_POS_X: u8 = 1 << 0;
+const FACE_NEG_X: u8 = 1 << 1;
+const FACE_POS_Y: u8 = 1 << 2;
+const FACE_NEG_Y: u8 = 1 << 3;
+const FACE_POS_Z: u8 = 1 << 4;
+const FACE_NEG_Z: u8 = 1 << 5;
+
+#[derive(Clone, Copy)]
+struct StaticCube {
+    pos: V,
+    rgb: Color32,
+    exposed: u8,
+}
+
+#[derive(Clone, Copy)]
+struct StaticBlock {
+    pos: V,
+    size: V,
+    rgb: Color32,
+}
+
+struct BodyMeshes {
+    full: Vec<StaticCube>,
+    roofed: Vec<StaticCube>,
+}
+
+fn pitch_sin_cos() -> (f32, f32) {
+    static PITCH: OnceLock<(f32, f32)> = OnceLock::new();
+    *PITCH.get_or_init(|| (0.23_f32).sin_cos())
+}
+
+fn quantize_half(pos: V) -> [i32; 3] {
+    [
+        (pos[0] * 2.).round() as i32,
+        (pos[1] * 2.).round() as i32,
+        (pos[2] * 2.).round() as i32,
+    ]
+}
+
+fn cull_unit_cubes(raw: Vec<(V, u32)>) -> Vec<StaticCube> {
+    let occupied: HashSet<[i32; 3]> = raw.iter().map(|(p, _)| quantize_half(*p)).collect();
+    let mut out = Vec::with_capacity(raw.len());
+    for (pos, tint) in raw {
+        let [qx, qy, qz] = quantize_half(pos);
+        let mut exposed = 0u8;
+        if !occupied.contains(&[qx + 2, qy, qz]) {
+            exposed |= FACE_POS_X;
+        }
+        if !occupied.contains(&[qx - 2, qy, qz]) {
+            exposed |= FACE_NEG_X;
+        }
+        if !occupied.contains(&[qx, qy + 2, qz]) {
+            exposed |= FACE_POS_Y;
+        }
+        if !occupied.contains(&[qx, qy - 2, qz]) {
+            exposed |= FACE_NEG_Y;
+        }
+        if !occupied.contains(&[qx, qy, qz + 2]) {
+            exposed |= FACE_POS_Z;
+        }
+        if !occupied.contains(&[qx, qy, qz - 2]) {
+            exposed |= FACE_NEG_Z;
+        }
+        if exposed != 0 {
+            out.push(StaticCube {
+                pos,
+                rgb: color(tint),
+                exposed,
+            });
+        }
+    }
+    out
+}
+
+fn build_body_cubes(kind: Kind, roof: f32) -> Vec<StaticCube> {
+    let mut raw = Vec::new();
+    if kind == Kind::Astra {
+        let inside =
+            |x: f32, y: f32, r: f32| x.abs() <= 0.866 * r && y.abs() <= r - x.abs() / 1.732;
+        for ix in -7..7 {
+            for iy in -8..8 {
+                let x = ix as f32 + 0.5;
+                let y = iy as f32 + 0.5;
+                if !inside(x, y, 7.5) || 10. + y > roof {
+                    continue;
+                }
+                let rim = !inside(x, y, 5.75);
+                let r = x.hypot(y);
+                let ring = (3.25..=4.45).contains(&r);
+                for z in [-1.5, -0.5, 0.5, 1.5] {
+                    let tint = if rim || ring || (z != 1.5 && z != -1.5) {
+                        GOLD
+                    } else if z == 1.5 && r < 3.25 {
+                        CREAM
+                    } else {
+                        0x14503a
+                    };
+                    raw.push(([x, 10. + y, z], tint));
+                }
+                if rim || ring {
+                    raw.push(([x, 10. + y, 2.5], LIGHT));
+                }
+                if rim {
+                    raw.push(([x, 10. + y, -2.5], LIGHT));
+                }
+            }
+        }
+    } else {
+        let (base, stripe, face) = match kind {
+            Kind::BudiPlain => (CREAM, CREAM, CREAM),
+            Kind::BudiMidnight => (0x361a55, 0xefe4b0, 0xf4ebcb),
+            Kind::BudiRose => (0xde3f7c, 0xf383ab, 0xfdf1f4),
+            _ => (CREAM, GOLD, CREAM),
+        };
+        for (i, w) in [8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2]
+            .into_iter()
+            .enumerate()
+        {
+            if i as f32 + 2.5 > roof {
+                break;
+            }
+            let lean = ((i.saturating_sub(5)) / 2) as f32 * 0.5;
+            let radius = w as f32 * 0.5;
+            for ix in 0..w {
+                for iz in 0..w {
+                    let x = ix as f32 + 0.5 - radius;
+                    let z = iz as f32 + 0.5 - radius;
+                    if w >= 5 && x.abs() > radius - 1. && z.abs() > radius - 1. {
+                        continue;
+                    }
+                    if i != 0 && x.abs().max(z.abs()) < radius - 1.5 {
+                        continue;
+                    }
+                    let theta = (z.atan2(x) / PI + i as f32 * 0.11).rem_euclid(1.);
+                    let tint = if i < 2
+                        || (i == 2 && (ix + iz) % 2 == 0 && x.abs().max(z.abs()) > radius - 1.01)
+                    {
+                        LEAF
+                    } else if (4..=6).contains(&i) && iz == w - 1 {
+                        face
+                    } else if kind == Kind::BudiRose && i <= 6 {
+                        if i == 6 { 0xf6b3ca } else { face }
+                    } else if theta < 0.30 {
+                        stripe
+                    } else {
+                        base
+                    };
+                    raw.push(([x + lean, i as f32 + 2.5, z], tint));
+                }
+            }
+        }
+    }
+    cull_unit_cubes(raw)
+}
+
+fn kind_index(kind: Kind) -> usize {
+    match kind {
+        Kind::Budi => 0,
+        Kind::BudiPlain => 1,
+        Kind::BudiMidnight => 2,
+        Kind::BudiRose => 3,
+        Kind::Astra => 4,
+    }
+}
+
+fn static_body(kind: Kind, roofed: bool) -> &'static [StaticCube] {
+    static BODIES: [OnceLock<BodyMeshes>; 5] = [const { OnceLock::new() }; 5];
+    let meshes = BODIES[kind_index(kind)].get_or_init(|| BodyMeshes {
+        full: build_body_cubes(kind, f32::INFINITY),
+        roofed: build_body_cubes(kind, if kind == Kind::Astra { 15. } else { 11. }),
+    });
+    if roofed { &meshes.roofed } else { &meshes.full }
+}
+
+fn astra_orbit_point(a: f32) -> V {
+    [
+        11.5 * a.cos(),
+        10. + 4.65 * a.cos() - 5.25 * a.sin(),
+        4.62 * a.sin(),
+    ]
+}
+
+fn static_astra_orbit() -> &'static [V; 150] {
+    static ORBIT: OnceLock<[V; 150]> = OnceLock::new();
+    ORBIT.get_or_init(|| std::array::from_fn(|i| astra_orbit_point(i as f32 * TAU / 150.)))
+}
+
+fn build_static_outfit(astra: bool, outfit: Outfit) -> Vec<StaticBlock> {
+    let mut blocks = Vec::new();
+    let mut push = |pos: V, size: V, tint: u32| {
+        blocks.push(StaticBlock {
+            pos,
+            size,
+            rgb: color(tint),
+        });
+    };
+    let (x, y) = if astra { (0., 17.6) } else { (1.5, 15.) };
+    match outfit {
+        Outfit::Goggles => {
+            let (w, z, y) = if astra {
+                (6.6, 3.3, 10.45)
+            } else {
+                (4.15, 4.3, 8.6)
+            };
+            for side in [-1., 1.] {
+                push([side * w, y, 0.], [0.25, 0.5, z * 2.], DARK);
+                push([side * (w + 2.55) * 0.5, y, z], [w - 2.55, 0.5, 0.25], DARK);
+                for edge in [-1., 1.] {
+                    push([side * 1.5, y + edge * 0.95, z], [2.1, 0.3, 0.3], 0xb98428);
+                    push([side * 1.5 + edge * 0.9, y, z], [0.3, 2., 0.3], 0xb98428);
+                }
+            }
+            push([0., y, z], [1., 0.4, 0.25], DARK);
+            push([0., y, -z], [2. * w, 0.5, 0.25], DARK);
+        }
+        Outfit::Cap => {
+            push([x, y + 0.55, 0.], [2.8, 1.1, 2.8], INK);
+            push([x, y + 1.25, 0.], [5.2, 0.32, 5.2], INK);
+            for i in 0..6 {
+                let k = i as f32 * 0.45;
+                push([x + k, y + 1.5, k], [0.35; 3], LIGHT);
+            }
+            push([x + 2.45, y + 0.3, 2.45], [0.28, 2.2, 0.28], LIGHT);
+            push([x + 2.45, y - 0.8, 2.45], [0.55; 3], GOLD);
+        }
+        Outfit::Bow => {
+            let (y, z) = if astra { (5.6, 3.35) } else { (5.4, 4.35) };
+            for side in [-1., 1.] {
+                push([side * 0.95, y, z], [0.9, 1.1, 0.6], RED);
+                push([side * 1.85, y, z], [1., 1.9, 0.6], 0xd9574a);
+                push([side * 0.6, y - 1.2, z], [0.7, 1.2, 0.4], RED);
+            }
+            push([0., y, z + 0.1], [0.9; 3], 0xa92f24);
+        }
+        Outfit::Scarf => {
+            let (w, d, y): (f32, f32, f32) = if astra { (5., 3.2, 5.2) } else { (4.3, 4.3, 5.2) };
+            let stripe = |i: i32| if i.rem_euclid(3) == 0 { SNOW } else { 0x2f86a6 };
+            let steps = (2. * w).round() as i32;
+            for i in 0..steps {
+                let x = (i as f32 + 0.5) * 2. * w / steps as f32 - w;
+                for z in [-d, d] {
+                    push([x, y, z], [2. * w / steps as f32, 1.5, 0.8], stripe(i));
+                }
+            }
+            let steps = (2. * d).round() as i32;
+            for i in 0..steps {
+                let z = (i as f32 + 0.5) * 2. * d / steps as f32 - d;
+                for x in [-w, w] {
+                    push([x, y, z], [0.8, 1.5, 2. * d / steps as f32], stripe(i));
+                }
+            }
+            for i in 0..4 {
+                push(
+                    [w * 0.55, y - 1.1 - i as f32 * 0.8, d + 0.5],
+                    [1.7, 0.8, 0.5],
+                    stripe(i + 1),
+                );
+            }
+        }
+        Outfit::Headphones => {
+            let (w, y, top) = if astra {
+                (7.1, 10.4, 8.4)
+            } else {
+                (4.7, 8.8, 7.4)
+            };
+            for i in 0..=22 {
+                let a = PI * i as f32 / 22.;
+                push([w * a.cos(), y + top * a.sin(), -0.9], [0.8; 3], 0x39414f);
+            }
+            for side in [-1., 1.] {
+                push([side * w, y, -0.2], [1.1, 3.2, 3.2], 0x39414f);
+                push([side * (w + 0.7), y, -0.2], [0.5, 2.2, 2.2], 0xe58a5b);
+            }
+        }
+        Outfit::None | Outfit::Halo | Outfit::Santa => {}
+    }
+    blocks
+}
+
+fn static_outfit_blocks(astra: bool, outfit: Outfit) -> Option<&'static [StaticBlock]> {
+    let idx = match outfit {
+        Outfit::Goggles => 0,
+        Outfit::Cap => 1,
+        Outfit::Bow => 2,
+        Outfit::Scarf => 3,
+        Outfit::Headphones => 4,
+        Outfit::None | Outfit::Halo | Outfit::Santa => return None,
+    };
+    static OUTFITS: [[OnceLock<Vec<StaticBlock>>; 5]; 2] =
+        [const { [const { OnceLock::new() }; 5] }; 2];
+    let blocks =
+        OUTFITS[usize::from(astra)][idx].get_or_init(|| build_static_outfit(astra, outfit));
+    Some(blocks.as_slice())
+}
+
 pub(super) struct Camera {
     origin: Pos2,
     scale: f32,
-    yaw: f32,
     stretch: f32,
+    s: f32,
+    c: f32,
+    sp: f32,
+    cp: f32,
+    unit_axes: [Vec2; 3],
+    normals: [f32; 3],
+    lit: [f32; 3],
+    face_bits: [u8; 3],
+    visible_mask: u8,
+    unit_face_offset: [Vec2; 3],
+    unit_u: [Vec2; 3],
+    unit_v: [Vec2; 3],
+    unit_depth_offset: [f32; 3],
     /// A hat covers everything of the head above this height.
-    roof: f32,
+    roofed: bool,
     faces: Vec<Face>,
 }
 
 impl Camera {
     pub fn new(origin: Pos2, scale: f32, yaw: f32, stretch: f32) -> Self {
-        Self {
-            origin,
-            scale,
-            yaw,
-            stretch,
-            roof: f32::INFINITY,
-            faces: Vec::new(),
-        }
+        Self::with_buffer(origin, scale, yaw, stretch, Vec::new())
     }
 
-    pub fn block(&mut self, [x, y, z]: V, [w, h, d]: V, tint: u32) {
-        let (s, c) = self.yaw.sin_cos();
-        let (sp, cp) = (0.23_f32).sin_cos();
-        let a = x * c + z * s;
-        let b = z * c - x * s;
-        let y = y * self.stretch;
-        let center = self.origin + vec2(a, b * sp - y * cp) * self.scale;
-        let depth = b * cp + y * sp;
-        let axes = [
-            vec2(c, -s * sp) * w,
-            vec2(0., -cp) * h * self.stretch,
-            vec2(s, c * sp) * d,
+    fn with_buffer(
+        origin: Pos2,
+        scale: f32,
+        yaw: f32,
+        stretch: f32,
+        mut faces: Vec<Face>,
+    ) -> Self {
+        faces.clear();
+        let (s, c) = yaw.sin_cos();
+        let (sp, cp) = pitch_sin_cos();
+        let unit_axes = [
+            vec2(c, -s * sp),
+            vec2(0., -cp) * stretch,
+            vec2(s, c * sp),
         ];
         let normals = [-s * cp, sp, c * cp];
+        let mut lit = [0.; 3];
+        let mut face_bits = [0u8; 3];
+        let mut visible_mask = 0u8;
+        let mut unit_face_offset = [Vec2::ZERO; 3];
+        let mut unit_u = [Vec2::ZERO; 3];
+        let mut unit_v = [Vec2::ZERO; 3];
+        let mut unit_depth_offset = [0.; 3];
+        let unit_dims = [1., stretch, 1.];
         for i in 0..3 {
             let n = normals[i];
             if n.abs() < 0.001 {
                 continue;
             }
+            let bit = 1u8 << (2 * i + usize::from(n < 0.));
+            face_bits[i] = bit;
+            visible_mask |= bit;
+            lit[i] = if i == 1 {
+                1.10
+            } else {
+                let left = -unit_axes[i].x.signum() * n.signum();
+                0.75 + 0.19 * n.abs() + 0.075 * left * (1. - n.abs())
+            };
+            unit_face_offset[i] = unit_axes[i] * (scale * 0.5 * n.signum());
+            unit_u[i] = unit_axes[(i + 1) % 3] * (0.5 * scale);
+            unit_v[i] = unit_axes[(i + 2) % 3] * (0.5 * scale);
+            unit_depth_offset[i] = n.abs() * unit_dims[i] * 0.5;
+        }
+        Self {
+            origin,
+            scale,
+            stretch,
+            s,
+            c,
+            sp,
+            cp,
+            unit_axes,
+            normals,
+            lit,
+            face_bits,
+            visible_mask,
+            unit_face_offset,
+            unit_u,
+            unit_v,
+            unit_depth_offset,
+            roofed: false,
+            faces,
+        }
+    }
+
+    fn into_buffer(self) -> Vec<Face> {
+        self.faces
+    }
+
+    fn block_rgb(&mut self, [x, y, z]: V, [w, h, d]: V, rgb: Color32) {
+        let a = x * self.c + z * self.s;
+        let b = z * self.c - x * self.s;
+        let y = y * self.stretch;
+        let center = self.origin + vec2(a, b * self.sp - y * self.cp) * self.scale;
+        let depth = b * self.cp + y * self.sp;
+        let axes = [
+            self.unit_axes[0] * w,
+            self.unit_axes[1] * h,
+            self.unit_axes[2] * d,
+        ];
+        let dims = [w, h * self.stretch, d];
+        for i in 0..3 {
+            if self.face_bits[i] == 0 {
+                continue;
+            }
+            let n = self.normals[i];
             let middle = center + axes[i] * (self.scale * 0.5 * n.signum());
             let u = axes[(i + 1) % 3] * (0.5 * self.scale);
             let v = axes[(i + 2) % 3] * (0.5 * self.scale);
-            let lit = if i == 1 {
-                1.10
-            } else {
-                let left = -axes[i].x.signum() * n.signum();
-                0.75 + 0.19 * n.abs() + 0.075 * left * (1. - n.abs())
-            };
+            let lit = self.lit[i];
             let shade = |channel: u8| (channel as f32 * lit).round() as u8;
-            let rgb = color(tint);
             self.faces.push(Face {
-                depth: depth + n.abs() * [w, h * self.stretch, d][i] * 0.5,
+                depth: depth + n.abs() * dims[i] * 0.5,
                 corners: [
                     middle - u - v,
                     middle + u - v,
@@ -98,20 +462,58 @@ impl Camera {
         }
     }
 
+    pub fn block(&mut self, pos: V, size: V, tint: u32) {
+        self.block_rgb(pos, size, color(tint));
+    }
+
     pub fn cube(&mut self, pos: V, size: f32, tint: u32) {
         self.block(pos, [size; 3], tint);
     }
 
+    fn masked_unit_cube(&mut self, cube: &StaticCube) {
+        let visible = cube.exposed & self.visible_mask;
+        if visible == 0 {
+            return;
+        }
+        let [x, y, z] = cube.pos;
+        let a = x * self.c + z * self.s;
+        let b = z * self.c - x * self.s;
+        let y = y * self.stretch;
+        let center = self.origin + vec2(a, b * self.sp - y * self.cp) * self.scale;
+        let depth = b * self.cp + y * self.sp;
+        let rgb = cube.rgb;
+        for i in 0..3 {
+            if visible & self.face_bits[i] == 0 {
+                continue;
+            }
+            let middle = center + self.unit_face_offset[i];
+            let u = self.unit_u[i];
+            let v = self.unit_v[i];
+            let lit = self.lit[i];
+            let shade = |channel: u8| (channel as f32 * lit).round() as u8;
+            self.faces.push(Face {
+                depth: depth + self.unit_depth_offset[i],
+                corners: [
+                    middle - u - v,
+                    middle + u - v,
+                    middle + u + v,
+                    middle - u + v,
+                ],
+                tint: Color32::from_rgb(shade(rgb.r()), shade(rgb.g()), shade(rgb.b())),
+            });
+        }
+    }
+
     /// Every block edge fades out over one physical pixel, so slanted edges stay smooth
     /// at any size without multisampling.
-    pub fn paint(mut self, painter: &Painter) {
+    pub fn paint(&mut self, painter: &Painter) {
         let feather = 1. / painter.pixels_per_point();
         self.faces
             .sort_unstable_by(|a, b| a.depth.total_cmp(&b.depth));
         let mut mesh = Mesh::default();
         mesh.vertices.reserve(8 * self.faces.len());
         mesh.indices.reserve(30 * self.faces.len());
-        for face in self.faces {
+        for face in &self.faces {
             let i = mesh.vertices.len() as u32;
             let [a, b, _, d] = face.corners;
             let (u, v) = (b - a, d - a);
@@ -144,53 +546,21 @@ impl Camera {
             }
         }
         painter.add(mesh);
+        self.faces.clear();
     }
 
     fn bud(&mut self, kind: Kind, t: f32, cap: bool) {
-        let (base, stripe, face, tip) = match kind {
-            Kind::BudiPlain => (CREAM, CREAM, CREAM, GOLD),
-            Kind::BudiMidnight => (0x361a55, 0xefe4b0, 0xf4ebcb, 0xe6d59a),
-            Kind::BudiRose => (0xde3f7c, 0xf383ab, 0xfdf1f4, 0x9bc76a),
-            _ => (CREAM, GOLD, CREAM, 0xe9c36a),
-        };
-        for (i, w) in [8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2]
-            .into_iter()
-            .enumerate()
-        {
-            if i as f32 + 2.5 > self.roof {
-                break;
-            }
-            let lean = ((i.saturating_sub(5)) / 2) as f32 * 0.5;
-            let radius = w as f32 * 0.5;
-            for ix in 0..w {
-                for iz in 0..w {
-                    let x = ix as f32 + 0.5 - radius;
-                    let z = iz as f32 + 0.5 - radius;
-                    if w >= 5 && x.abs() > radius - 1. && z.abs() > radius - 1. {
-                        continue;
-                    }
-                    if i != 0 && x.abs().max(z.abs()) < radius - 1.5 {
-                        continue;
-                    }
-                    let theta = (z.atan2(x) / PI + i as f32 * 0.11).rem_euclid(1.);
-                    let tint = if i < 2
-                        || (i == 2 && (ix + iz) % 2 == 0 && x.abs().max(z.abs()) > radius - 1.01)
-                    {
-                        LEAF
-                    } else if (4..=6).contains(&i) && iz == w - 1 {
-                        face
-                    } else if kind == Kind::BudiRose && i <= 6 {
-                        if i == 6 { 0xf6b3ca } else { face }
-                    } else if theta < 0.30 {
-                        stripe
-                    } else {
-                        base
-                    };
-                    self.cube([x + lean, i as f32 + 2.5, z], 1., tint);
-                }
-            }
+        for cube in static_body(kind, self.roofed) {
+            self.masked_unit_cube(cube);
         }
+        let tip = match kind {
+            Kind::BudiPlain => GOLD,
+            Kind::BudiMidnight => 0xe6d59a,
+            Kind::BudiRose => 0x9bc76a,
+            _ => 0xe9c36a,
+        };
         if !cap {
+            let sway = 0.09 * (t * 1.7).sin();
             for (x, y) in [
                 (0., 0.),
                 (0., 1.),
@@ -202,97 +572,38 @@ impl Camera {
                 (1.8, 0.7),
                 (1.3, 0.9),
             ] {
-                self.cube(
-                    [1.5 + x + 0.09 * y * (t * 1.7).sin(), 15.3 + y * 0.88, 0.],
-                    0.55,
-                    tip,
-                );
+                self.cube([1.5 + x + sway * y, 15.3 + y * 0.88, 0.], 0.55, tip);
             }
         }
     }
 
     fn astra(&mut self, t: f32) {
-        let inside =
-            |x: f32, y: f32, r: f32| x.abs() <= 0.866 * r && y.abs() <= r - x.abs() / 1.732;
-        for ix in -7..7 {
-            for iy in -8..8 {
-                let x = ix as f32 + 0.5;
-                let y = iy as f32 + 0.5;
-                if !inside(x, y, 7.5) || 10. + y > self.roof {
-                    continue;
-                }
-                let rim = !inside(x, y, 5.75);
-                let r = x.hypot(y);
-                let ring = (3.25..=4.45).contains(&r);
-                for z in [-1.5, -0.5, 0.5, 1.5] {
-                    let tint = if rim || ring || (z != 1.5 && z != -1.5) {
-                        GOLD
-                    } else if z == 1.5 && r < 3.25 {
-                        CREAM
-                    } else {
-                        0x14503a
-                    };
-                    self.cube([x, 10. + y, z], 1., tint);
-                }
-                if rim || ring {
-                    self.cube([x, 10. + y, 2.5], 1., LIGHT);
-                }
-                if rim {
-                    self.cube([x, 10. + y, -2.5], 1., LIGHT);
-                }
-            }
+        for cube in static_body(Kind::Astra, self.roofed) {
+            self.masked_unit_cube(cube);
         }
-        let orbit = |a: f32| {
-            [
-                11.5 * a.cos(),
-                10. + 4.65 * a.cos() - 5.25 * a.sin(),
-                4.62 * a.sin(),
-            ]
-        };
-        for i in 0..150 {
-            self.cube(orbit(i as f32 * TAU / 150.), 0.5, LIGHT);
+        let light = color(LIGHT);
+        for &pos in static_astra_orbit() {
+            self.block_rgb(pos, [0.5; 3], light);
         }
-        self.cube(orbit(PI + t * 0.35), 2., GOLD);
+        self.cube(astra_orbit_point(PI + t * 0.35), 2., GOLD);
         let q = 0.8 + 0.08 * (t * 3.3).sin();
         for i in -2..=2 {
-            self.cube([8.6 + q * i as f32, 18.2, 0.], q, LIGHT);
+            self.block_rgb([8.6 + q * i as f32, 18.2, 0.], [q; 3], light);
             if i != 0 {
-                self.cube([8.6, 18.2 + q * i as f32, 0.], q, LIGHT);
+                self.block_rgb([8.6, 18.2 + q * i as f32, 0.], [q; 3], light);
             }
         }
     }
 
     fn dress(&mut self, astra: bool, outfit: Outfit, t: f32) {
+        if let Some(blocks) = static_outfit_blocks(astra, outfit) {
+            for b in blocks {
+                self.block_rgb(b.pos, b.size, b.rgb);
+            }
+            return;
+        }
         let (x, y) = if astra { (0., 17.6) } else { (1.5, 15.) };
         match outfit {
-            Outfit::None => {}
-            Outfit::Goggles => {
-                let (w, z, y) = if astra {
-                    (6.6, 3.3, 10.45)
-                } else {
-                    (4.15, 4.3, 8.6)
-                };
-                for side in [-1., 1.] {
-                    self.block([side * w, y, 0.], [0.25, 0.5, z * 2.], DARK);
-                    self.block([side * (w + 2.55) * 0.5, y, z], [w - 2.55, 0.5, 0.25], DARK);
-                    for edge in [-1., 1.] {
-                        self.block([side * 1.5, y + edge * 0.95, z], [2.1, 0.3, 0.3], 0xb98428);
-                        self.block([side * 1.5 + edge * 0.9, y, z], [0.3, 2., 0.3], 0xb98428);
-                    }
-                }
-                self.block([0., y, z], [1., 0.4, 0.25], DARK);
-                self.block([0., y, -z], [2. * w, 0.5, 0.25], DARK);
-            }
-            Outfit::Cap => {
-                self.block([x, y + 0.55, 0.], [2.8, 1.1, 2.8], INK);
-                self.block([x, y + 1.25, 0.], [5.2, 0.32, 5.2], INK);
-                for i in 0..6 {
-                    let k = i as f32 * 0.45;
-                    self.cube([x + k, y + 1.5, k], 0.35, LIGHT);
-                }
-                self.block([x + 2.45, y + 0.3, 2.45], [0.28, 2.2, 0.28], LIGHT);
-                self.cube([x + 2.45, y - 0.8, 2.45], 0.55, GOLD);
-            }
             Outfit::Halo => {
                 for i in 0..24 {
                     let a = i as f32 * TAU / 24. + t * 0.6;
@@ -303,69 +614,22 @@ impl Camera {
                     );
                 }
             }
-            Outfit::Bow => {
-                let (y, z) = if astra { (5.6, 3.35) } else { (5.4, 4.35) };
-                for side in [-1., 1.] {
-                    self.block([side * 0.95, y, z], [0.9, 1.1, 0.6], RED);
-                    self.block([side * 1.85, y, z], [1., 1.9, 0.6], 0xd9574a);
-                    self.block([side * 0.6, y - 1.2, z], [0.7, 1.2, 0.4], RED);
-                }
-                self.cube([0., y, z + 0.1], 0.9, 0xa92f24);
-            }
-            Outfit::Scarf => {
-                let (w, d, y): (f32, f32, f32) = if astra { (5., 3.2, 5.2) } else { (4.3, 4.3, 5.2) };
-                let stripe = |i: i32| if i.rem_euclid(3) == 0 { SNOW } else { 0x2f86a6 };
-                let steps = (2. * w).round() as i32;
-                for i in 0..steps {
-                    let x = (i as f32 + 0.5) * 2. * w / steps as f32 - w;
-                    for z in [-d, d] {
-                        self.block([x, y, z], [2. * w / steps as f32, 1.5, 0.8], stripe(i));
-                    }
-                }
-                let steps = (2. * d).round() as i32;
-                for i in 0..steps {
-                    let z = (i as f32 + 0.5) * 2. * d / steps as f32 - d;
-                    for x in [-w, w] {
-                        self.block([x, y, z], [0.8, 1.5, 2. * d / steps as f32], stripe(i));
-                    }
-                }
-                for i in 0..4 {
-                    self.block(
-                        [w * 0.55, y - 1.1 - i as f32 * 0.8, d + 0.5],
-                        [1.7, 0.8, 0.5],
-                        stripe(i + 1),
-                    );
-                }
-            }
-            Outfit::Headphones => {
-                let (w, y, top) = if astra {
-                    (7.1, 10.4, 8.4)
-                } else {
-                    (4.7, 8.8, 7.4)
-                };
-                for i in 0..=22 {
-                    let a = PI * i as f32 / 22.;
-                    self.cube([w * a.cos(), y + top * a.sin(), -0.9], 0.8, 0x39414f);
-                }
-                for side in [-1., 1.] {
-                    self.block([side * w, y, -0.2], [1.1, 3.2, 3.2], 0x39414f);
-                    self.block([side * (w + 0.7), y, -0.2], [0.5, 2.2, 2.2], 0xe58a5b);
-                }
-            }
             Outfit::Santa => {
                 let (x, y, w) = if astra { (0., 15.6, 6.4) } else { (0.65, 11.6, 6.4) };
                 self.block([x, y, 0.], [w, 1.4, w], SNOW);
+                let sway = 0.35 + 0.08 * (t * 1.7).sin();
                 for (i, k) in [0.8, 0.66, 0.5, 0.34].into_iter().enumerate() {
-                    let lean = i as f32 * (0.35 + 0.08 * (t * 1.7).sin());
+                    let lean = i as f32 * sway;
                     self.block(
                         [x + lean, y + 1.35 + i as f32 * 1.3, 0.],
                         [w * k, 1.4, w * k],
                         if i % 2 == 0 { RED } else { 0xb93a2b },
                     );
                 }
-                let lean = 4.2 * (0.35 + 0.08 * (t * 1.7).sin());
+                let lean = 4.2 * sway;
                 self.cube([x + lean, y + 6.5, 0.], 1.6, SNOW);
             }
+            _ => {}
         }
     }
 }
@@ -377,6 +641,8 @@ pub(super) struct Stage {
     /// Start idle actions at their first frame, even after a long reading session.
     idle_from: Option<f64>,
     animation: Option<(Motion, f64)>,
+    faces: Vec<Face>,
+    scene: scene::SceneCache,
 }
 
 const REST_YAW: f32 = -0.34;
@@ -389,6 +655,8 @@ impl Default for Stage {
             suppress_tap: false,
             idle_from: None,
             animation: None,
+            faces: Vec::new(),
+            scene: scene::SceneCache::default(),
         }
     }
 }
@@ -589,9 +857,24 @@ pub(super) fn paint_pet(
     ground: Pos2,
     scale: f32,
     s: &Pet,
+    pose: Pose,
+    motion: Option<(Motion, f32)>,
+    t: f32,
+) {
+    let mut faces = Vec::new();
+    paint_pet_into(p, ground, scale, s, pose, motion, t, &mut faces);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_pet_into(
+    p: &Painter,
+    ground: Pos2,
+    scale: f32,
+    s: &Pet,
     mut pose: Pose,
     motion: Option<(Motion, f32)>,
     t: f32,
+    faces: &mut Vec<Face>,
 ) {
     if let Some((motion, f)) = motion {
         motion.pose(f, s.asleep, &mut pose);
@@ -608,16 +891,14 @@ pub(super) fn paint_pet(
         p.circle_stroke(ball, scale * 1.45, Stroke::new(1.5, color(0x80c5ed)));
     }
     let astra = s.kind == Kind::Astra;
-    let mut cam = Camera::new(
+    let mut cam = Camera::with_buffer(
         ground + vec2(pose.sway, -pose.jump) * scale,
         scale,
         pose.yaw,
         pose.stretch,
+        std::mem::take(faces),
     );
-    cam.faces.reserve(1800);
-    if s.acc == Outfit::Santa {
-        cam.roof = if astra { 15. } else { 11. };
-    }
+    cam.roofed = s.acc == Outfit::Santa;
     if astra {
         cam.astra(t);
     } else {
@@ -686,6 +967,7 @@ pub(super) fn paint_pet(
     }
     cam.dress(astra, s.acc, t);
     cam.paint(p);
+    *faces = cam.into_buffer();
     if let Some((motion, f)) = motion {
         effects(p, ground, scale, motion, f);
     }
@@ -1010,7 +1292,7 @@ impl Stage {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         let p = ui.painter_at(area);
-        scene::paint(&p, area, air, Some(&s.life), t);
+        scene::paint_cached(&p, area, air, Some(&s.life), t, &mut self.scene);
         let (scale, ground) = self.framing(area, s.kind == Kind::Astra);
         let mut pose = Pose::rest(s, t);
         let motion = running(&mut self.animation, time).filter(|_| !still);
@@ -1024,7 +1306,7 @@ impl Stage {
             pose.idle(s, (idle_time % 3600.) as f32);
         }
         pose.yaw += self.yaw;
-        paint_pet(&p, ground, scale, s, pose, motion, t);
+        paint_pet_into(&p, ground, scale, s, pose, motion, t, &mut self.faces);
         !zooming && resp.on_hover_cursor(egui::CursorIcon::Grab).clicked()
     }
 }
@@ -1215,6 +1497,469 @@ mod tests {
             let (sp, cp) = 0.23_f32.sin_cos();
             let face_y = origin.y - scale * (eye * cp - z * sp * REST_YAW.cos());
             assert!((face_y - area.center().y).abs() < 1.);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reference_block(
+        faces: &mut Vec<Face>,
+        origin: Pos2,
+        scale: f32,
+        yaw: f32,
+        stretch: f32,
+        [x, y, z]: V,
+        [w, h, d]: V,
+        tint: u32,
+        exposed: Option<u8>,
+    ) {
+        let (s, c) = yaw.sin_cos();
+        let (sp, cp) = (0.23_f32).sin_cos();
+        let a = x * c + z * s;
+        let b = z * c - x * s;
+        let y = y * stretch;
+        let center = origin + vec2(a, b * sp - y * cp) * scale;
+        let depth = b * cp + y * sp;
+        let axes = [
+            vec2(c, -s * sp) * w,
+            vec2(0., -cp) * h * stretch,
+            vec2(s, c * sp) * d,
+        ];
+        let normals = [-s * cp, sp, c * cp];
+        for i in 0..3 {
+            let n = normals[i];
+            if n.abs() < 0.001 {
+                continue;
+            }
+            if let Some(mask) = exposed {
+                let bit = 1u8 << (2 * i + usize::from(n < 0.));
+                if mask & bit == 0 {
+                    continue;
+                }
+            }
+            let middle = center + axes[i] * (scale * 0.5 * n.signum());
+            let u = axes[(i + 1) % 3] * (0.5 * scale);
+            let v = axes[(i + 2) % 3] * (0.5 * scale);
+            let lit = if i == 1 {
+                1.10
+            } else {
+                let left = -axes[i].x.signum() * n.signum();
+                0.75 + 0.19 * n.abs() + 0.075 * left * (1. - n.abs())
+            };
+            let shade = |channel: u8| (channel as f32 * lit).round() as u8;
+            let rgb = color(tint);
+            faces.push(Face {
+                depth: depth + n.abs() * [w, h * stretch, d][i] * 0.5,
+                corners: [
+                    middle - u - v,
+                    middle + u - v,
+                    middle + u + v,
+                    middle - u + v,
+                ],
+                tint: Color32::from_rgb(shade(rgb.r()), shade(rgb.g()), shade(rgb.b())),
+            });
+        }
+    }
+
+    fn reference_raw_body(kind: Kind, roof: f32) -> Vec<(V, u32)> {
+        let mut raw = Vec::new();
+        if kind == Kind::Astra {
+            let inside =
+                |x: f32, y: f32, r: f32| x.abs() <= 0.866 * r && y.abs() <= r - x.abs() / 1.732;
+            for ix in -7..7 {
+                for iy in -8..8 {
+                    let x = ix as f32 + 0.5;
+                    let y = iy as f32 + 0.5;
+                    if !inside(x, y, 7.5) || 10. + y > roof {
+                        continue;
+                    }
+                    let rim = !inside(x, y, 5.75);
+                    let r = x.hypot(y);
+                    let ring = (3.25..=4.45).contains(&r);
+                    for z in [-1.5, -0.5, 0.5, 1.5] {
+                        let tint = if rim || ring || (z != 1.5 && z != -1.5) {
+                            GOLD
+                        } else if z == 1.5 && r < 3.25 {
+                            CREAM
+                        } else {
+                            0x14503a
+                        };
+                        raw.push(([x, 10. + y, z], tint));
+                    }
+                    if rim || ring {
+                        raw.push(([x, 10. + y, 2.5], LIGHT));
+                    }
+                    if rim {
+                        raw.push(([x, 10. + y, -2.5], LIGHT));
+                    }
+                }
+            }
+        } else {
+            let (base, stripe, face) = match kind {
+                Kind::BudiPlain => (CREAM, CREAM, CREAM),
+                Kind::BudiMidnight => (0x361a55, 0xefe4b0, 0xf4ebcb),
+                Kind::BudiRose => (0xde3f7c, 0xf383ab, 0xfdf1f4),
+                _ => (CREAM, GOLD, CREAM),
+            };
+            for (i, w) in [8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 4, 3, 2]
+                .into_iter()
+                .enumerate()
+            {
+                if i as f32 + 2.5 > roof {
+                    break;
+                }
+                let lean = ((i.saturating_sub(5)) / 2) as f32 * 0.5;
+                let radius = w as f32 * 0.5;
+                for ix in 0..w {
+                    for iz in 0..w {
+                        let x = ix as f32 + 0.5 - radius;
+                        let z = iz as f32 + 0.5 - radius;
+                        if w >= 5 && x.abs() > radius - 1. && z.abs() > radius - 1. {
+                            continue;
+                        }
+                        if i != 0 && x.abs().max(z.abs()) < radius - 1.5 {
+                            continue;
+                        }
+                        let theta = (z.atan2(x) / PI + i as f32 * 0.11).rem_euclid(1.);
+                        let tint = if i < 2
+                            || (i == 2
+                                && (ix + iz) % 2 == 0
+                                && x.abs().max(z.abs()) > radius - 1.01)
+                        {
+                            LEAF
+                        } else if (4..=6).contains(&i) && iz == w - 1 {
+                            face
+                        } else if kind == Kind::BudiRose && i <= 6 {
+                            if i == 6 { 0xf6b3ca } else { face }
+                        } else if theta < 0.30 {
+                            stripe
+                        } else {
+                            base
+                        };
+                        raw.push(([x + lean, i as f32 + 2.5, z], tint));
+                    }
+                }
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn astra_static_body_culls_all_interior_cubes_and_hidden_faces() {
+        let raw = reference_raw_body(Kind::Astra, f32::INFINITY);
+        assert_eq!(raw.len(), 676);
+        let culled = static_body(Kind::Astra, false);
+        assert_eq!(culled.len(), 416);
+
+        let occupied: HashSet<[i32; 3]> = raw.iter().map(|(p, _)| quantize_half(*p)).collect();
+        for cube in culled {
+            assert_ne!(cube.exposed, 0, "interior cube should be dropped");
+            let [qx, qy, qz] = quantize_half(cube.pos);
+            let neighbors = [
+                (FACE_POS_X, [qx + 2, qy, qz]),
+                (FACE_NEG_X, [qx - 2, qy, qz]),
+                (FACE_POS_Y, [qx, qy + 2, qz]),
+                (FACE_NEG_Y, [qx, qy - 2, qz]),
+                (FACE_POS_Z, [qx, qy, qz + 2]),
+                (FACE_NEG_Z, [qx, qy, qz - 2]),
+            ];
+            for (bit, npos) in neighbors {
+                let has_neighbor = occupied.contains(&npos);
+                assert_eq!(
+                    cube.exposed & bit != 0,
+                    !has_neighbor,
+                    "exposed mask must never emit a hidden shared face"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn projected_exterior_faces_match_unoptimized_reference_across_kinds_and_yaws() {
+        let origin = pos2(220., 260.);
+        let scale = 9.5;
+        let stretch = 1.016;
+        let yaws = [
+            -2.4_f32,
+            -1.1,
+            REST_YAW,
+            0.0,
+            0.72,
+            std::f32::consts::FRAC_PI_2,
+            2.85,
+        ];
+
+        for kind in Kind::ALL {
+            for roofed in [false, true] {
+                let roof = if !roofed {
+                    f32::INFINITY
+                } else if kind == Kind::Astra {
+                    15.
+                } else {
+                    11.
+                };
+                let raw = reference_raw_body(kind, roof);
+                let occupied: HashSet<[i32; 3]> =
+                    raw.iter().map(|(p, _)| quantize_half(*p)).collect();
+
+                for &yaw in &yaws {
+                    let mut ref_faces = Vec::new();
+                    for &(pos, tint) in &raw {
+                        let [qx, qy, qz] = quantize_half(pos);
+                        let mut mask = 0u8;
+                        if !occupied.contains(&[qx + 2, qy, qz]) {
+                            mask |= FACE_POS_X;
+                        }
+                        if !occupied.contains(&[qx - 2, qy, qz]) {
+                            mask |= FACE_NEG_X;
+                        }
+                        if !occupied.contains(&[qx, qy + 2, qz]) {
+                            mask |= FACE_POS_Y;
+                        }
+                        if !occupied.contains(&[qx, qy - 2, qz]) {
+                            mask |= FACE_NEG_Y;
+                        }
+                        if !occupied.contains(&[qx, qy, qz + 2]) {
+                            mask |= FACE_POS_Z;
+                        }
+                        if !occupied.contains(&[qx, qy, qz - 2]) {
+                            mask |= FACE_NEG_Z;
+                        }
+                        if mask != 0 {
+                            reference_block(
+                                &mut ref_faces,
+                                origin,
+                                scale,
+                                yaw,
+                                stretch,
+                                pos,
+                                [1.; 3],
+                                tint,
+                                Some(mask),
+                            );
+                        }
+                    }
+
+                    let mut cam = Camera::new(origin, scale, yaw, stretch);
+                    cam.roofed = roofed;
+                    for cube in static_body(kind, roofed) {
+                        cam.masked_unit_cube(cube);
+                    }
+
+                    assert_eq!(
+                        cam.faces.len(),
+                        ref_faces.len(),
+                        "face count mismatch for {kind:?} roofed={roofed} yaw={yaw}"
+                    );
+
+                    // Sort both with stable comparator on depth (and coordinates for tie-breaking)
+                    // to verify exact parity of colors, vertices, and depth ordering.
+                    let key = |f: &Face| {
+                        (
+                            f.depth.to_bits(),
+                            f.corners[0].x.to_bits(),
+                            f.corners[0].y.to_bits(),
+                        )
+                    };
+                    ref_faces.sort_by_key(key);
+                    cam.faces.sort_by_key(key);
+
+                    for (opt, expected) in cam.faces.iter().zip(ref_faces.iter()) {
+                        assert_eq!(opt.tint, expected.tint);
+                        assert!((opt.depth - expected.depth).abs() < 1e-4);
+                        for (a, b) in opt.corners.iter().zip(expected.corners.iter()) {
+                            assert!(
+                                (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4,
+                                "corner mismatch for {kind:?} yaw={yaw}: {a:?} vs {b:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stage_reuses_faces_buffer_and_caches_scene_shapes() {
+        use egui::RawInput;
+        let ctx = egui::Context::default();
+        let mut stage = Stage::default();
+        let mut pet = Pet::new(Kind::Astra, "", false, 0);
+        pet.acc = Outfit::Halo;
+
+        let run_frame = |stage: &mut Stage, time: f64, width: f32, height: f32, dark: bool| {
+            let air = scene::Air::at(0, dark);
+            let raw = RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height + 80.))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                stage.show(ui, &pet, false, air, height);
+            });
+            output.textures_delta.clear();
+        };
+
+        // Frame 1 populates faces buffer and scene cache.
+        run_frame(&mut stage, 1.0, 450., 268., false);
+        let initial_cap = stage.faces.capacity();
+        let initial_ptr = stage.faces.as_ptr();
+        assert!(initial_cap > 0);
+        assert_eq!(stage.scene.rebuilds(), 1);
+
+        // Consecutive frames with same area & theme: zero buffer reallocations, zero scene rebuilds.
+        for i in 2..=12 {
+            run_frame(&mut stage, 1.0 + i as f64 * 0.033, 450., 268., false);
+            assert_eq!(stage.faces.capacity(), initial_cap);
+            assert_eq!(stage.faces.as_ptr(), initial_ptr);
+            assert_eq!(stage.scene.rebuilds(), 1);
+        }
+
+        // Switching to dark mode triggers exactly one scene rebuild.
+        run_frame(&mut stage, 2.0, 450., 268., true);
+        assert_eq!(stage.scene.rebuilds(), 2);
+        run_frame(&mut stage, 2.033, 450., 268., true);
+        assert_eq!(stage.scene.rebuilds(), 2);
+
+        // Resizing stage area triggers exactly one scene rebuild.
+        run_frame(&mut stage, 2.066, 520., 300., true);
+        assert_eq!(stage.scene.rebuilds(), 3);
+        run_frame(&mut stage, 2.100, 520., 300., true);
+        assert_eq!(stage.scene.rebuilds(), 3);
+    }
+
+    #[test]
+    fn benchmark_stage_frame_generation_before_and_after() {
+        use std::time::Instant;
+        const FRAMES: usize = 1000;
+        let origin = pos2(220., 260.);
+        let scale = 9.5;
+
+        for (label, kind, outfit) in [
+            ("Astra+Halo", Kind::Astra, Outfit::Halo),
+            ("Budi+None", Kind::Budi, Outfit::None),
+        ] {
+            // Unoptimized reference: fresh Vec::with_capacity(1800), unculled cubes,
+            // per-block sin_cos, per-frame atan2 / orbit trig, and full sort.
+            let mut before_faces_total = 0usize;
+            let mut before_reallocs = 0usize;
+            let t0 = Instant::now();
+            for frame in 0..FRAMES {
+                let t = frame as f32 * 0.033;
+                let yaw = REST_YAW + 0.4 * (t * 0.5).sin();
+                let stretch = 1. + 0.016 * (t * 2.3).sin();
+                let mut faces = Vec::with_capacity(1800);
+                let init_cap = faces.capacity();
+                for (pos, tint) in reference_raw_body(kind, f32::INFINITY) {
+                    reference_block(
+                        &mut faces, origin, scale, yaw, stretch, pos, [1.; 3], tint, None,
+                    );
+                }
+                if kind == Kind::Astra {
+                    for i in 0..150 {
+                        let a = i as f32 * TAU / 150.;
+                        reference_block(
+                            &mut faces,
+                            origin,
+                            scale,
+                            yaw,
+                            stretch,
+                            astra_orbit_point(a),
+                            [0.5; 3],
+                            LIGHT,
+                            None,
+                        );
+                    }
+                    reference_block(
+                        &mut faces,
+                        origin,
+                        scale,
+                        yaw,
+                        stretch,
+                        astra_orbit_point(PI + t * 0.35),
+                        [2.; 3],
+                        GOLD,
+                        None,
+                    );
+                }
+                if outfit == Outfit::Halo {
+                    for i in 0..24 {
+                        let a = i as f32 * TAU / 24. + t * 0.6;
+                        reference_block(
+                            &mut faces,
+                            origin,
+                            scale,
+                            yaw,
+                            stretch,
+                            [2.6 * a.cos(), 17.6 + 3.5, 2.6 * a.sin()],
+                            [0.56; 3],
+                            if i % 6 == 0 { 0xfff4da } else { 0xffc540 },
+                            None,
+                        );
+                    }
+                }
+                if faces.capacity() > init_cap {
+                    before_reallocs += 1;
+                }
+                faces.sort_unstable_by(|a, b| a.depth.total_cmp(&b.depth));
+                before_faces_total += faces.len();
+                std::hint::black_box(&faces);
+            }
+            let before_elapsed = t0.elapsed();
+
+            // Optimized path: precomputed culled meshes, hoisted Camera, reusable faces buffer.
+            let mut scratch = Vec::new();
+            let mut after_faces_total = 0usize;
+            let mut after_reallocs = 0usize;
+            let mut settled_cap = 0usize;
+            let mut settled_ptr = std::ptr::null();
+            let t1 = Instant::now();
+            for frame in 0..FRAMES {
+                let t = frame as f32 * 0.033;
+                let yaw = REST_YAW + 0.4 * (t * 0.5).sin();
+                let stretch = 1. + 0.016 * (t * 2.3).sin();
+                let mut cam = Camera::with_buffer(
+                    origin,
+                    scale,
+                    yaw,
+                    stretch,
+                    std::mem::take(&mut scratch),
+                );
+                if kind == Kind::Astra {
+                    cam.astra(t);
+                } else {
+                    cam.bud(kind, t, false);
+                }
+                cam.dress(kind == Kind::Astra, outfit, t);
+                cam.faces
+                    .sort_unstable_by(|a, b| a.depth.total_cmp(&b.depth));
+                after_faces_total += cam.faces.len();
+                std::hint::black_box(&cam.faces);
+                scratch = cam.into_buffer();
+                if frame == 0 {
+                    settled_cap = scratch.capacity();
+                    settled_ptr = scratch.as_ptr();
+                } else if scratch.capacity() != settled_cap || scratch.as_ptr() != settled_ptr {
+                    after_reallocs += 1;
+                    settled_cap = scratch.capacity();
+                    settled_ptr = scratch.as_ptr();
+                }
+            }
+            let after_elapsed = t1.elapsed();
+
+            let before_faces = before_faces_total / FRAMES;
+            let after_faces = after_faces_total / FRAMES;
+            eprintln!(
+                "[bench {label}] before: {:.2}ms ({:.1}us/f), {before_faces} faces/f, {before_reallocs} overflows | after: {:.2}ms ({:.1}us/f), {after_faces} faces/f, {after_reallocs} reallocs",
+                before_elapsed.as_secs_f64() * 1000.0,
+                before_elapsed.as_secs_f64() * 1e6 / FRAMES as f64,
+                after_elapsed.as_secs_f64() * 1000.0,
+                after_elapsed.as_secs_f64() * 1e6 / FRAMES as f64,
+            );
+            assert!(
+                after_faces < before_faces,
+                "{label}: expected fewer faces ({after_faces} vs {before_faces})"
+            );
+            assert_eq!(after_reallocs, 0, "{label}: expected zero reallocations after frame 0");
         }
     }
 }
