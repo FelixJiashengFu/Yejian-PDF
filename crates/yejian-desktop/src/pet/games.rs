@@ -664,6 +664,116 @@ impl Garden {
             .color(p.text_secondary),
         );
     }
+
+    #[allow(dead_code)]
+    pub(crate) fn start_game_a11y(&mut self, game: Game, now: i64, time: f64) {
+        self.start_game(game, now, time);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn leave_game(&mut self) {
+        self.play = None;
+        self.prize = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn play_again(&mut self, now: i64, time: f64) {
+        if let Some(game) = self.play.as_ref().map(Play::game) {
+            self.play = None;
+            self.start_game(game, now, time);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn flip_memory_card(&mut self, index: usize, now: i64, time: f64) {
+        if index >= 16 {
+            return;
+        }
+        let Some(Play::Memory(m)) = &mut self.play else {
+            return;
+        };
+        m.tick(time);
+        m.flip(index, time);
+        if self.prize.is_none()
+            && let Some(score) = m.solved().then_some(m.turns)
+            && let Some(pet) = &mut self.home.pet
+        {
+            let (dew, record) = pet.finish_game(Game::Memory, score, now, &local_day(now));
+            self.prize = Some(Prize { score, dew, record });
+            self.celebrate(String::new(), Motion::Cheer, time);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn nudge_catch_leaf(&mut self, delta: f32) {
+        if let Some(Play::Catch(c)) = &mut self.play
+            && c.left > 0.
+        {
+            c.goal = (c.goal + delta).clamp(0., 1.);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn active_game_state(&self, en: bool) -> Option<ActiveGameState> {
+        let prize = self.prize.map(|p| (p.score, p.dew, p.record));
+        match self.play.as_ref()? {
+            Play::Catch(c) => Some(ActiveGameState::Catch {
+                score: c.score,
+                remaining_secs: c.left.max(0.).ceil() as u32,
+                streak: c.streak,
+                leaf_percent: (c.goal * 100.).round() as u32,
+                prize,
+            }),
+            Play::Memory(m) => {
+                let cards = std::array::from_fn(|i| {
+                    let up = m.found[i] || m.open.contains(&i);
+                    let matched = m.found[i];
+                    let (_, symbol, zh, en_name) = ELEMENTS[m.cards[i].0];
+                    let face = if m.cards[i].1 {
+                        if en { en_name } else { zh }
+                    } else {
+                        symbol
+                    };
+                    let label = if up {
+                        face.to_owned()
+                    } else {
+                        let n = i + 1;
+                        if en {
+                            format!("Card {n}")
+                        } else {
+                            format!("第 {n} 张牌")
+                        }
+                    };
+                    (label, up, matched)
+                });
+                let matched_pairs = (m.found.iter().filter(|f| **f).count() / 2) as u8;
+                Some(ActiveGameState::Memory {
+                    turns: m.turns,
+                    matched_pairs,
+                    cards,
+                    prize,
+                })
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ActiveGameState {
+    Catch {
+        score: u32,
+        remaining_secs: u32,
+        streak: u32,
+        leaf_percent: u32,
+        prize: Option<(u32, u32, bool)>,
+    },
+    Memory {
+        turns: u32,
+        matched_pairs: u8,
+        cards: [(String, bool, bool); 16],
+        prize: Option<(u32, u32, bool)>,
+    },
 }
 
 #[cfg(test)]

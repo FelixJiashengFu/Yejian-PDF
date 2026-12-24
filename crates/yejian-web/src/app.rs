@@ -20,10 +20,10 @@ use yejian_core::{
 };
 
 use crate::a11y::{
-    A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11yNavTab, A11ySnapshot,
-    ClearPageConfirmSnapshot, FailedPageSnapshot, FlightModalSnapshot, GardenSnapshot,
-    InkToolbarSnapshot, PageTextSection, PasswordModalSnapshot, PetControl, PetSnapshot,
-    StatusAnnouncement, StorageErrorSnapshot, normalize_page_text,
+    A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11yGardenTab, A11yNavTab, A11ySnapshot,
+    BadgeSnapshot, ClearPageConfirmSnapshot, FailedPageSnapshot, FlightModalSnapshot,
+    GardenGameSnapshot, GardenSnapshot, InkToolbarSnapshot, PageTextSection, PasswordModalSnapshot,
+    PetControl, PetSnapshot, StatusAnnouncement, StorageErrorSnapshot, normalize_page_text,
 };
 use crate::flight::{
     FlightDocContext, FlightModalTab, FlightUiAction, FocusFlightController, show_flight_mini_hud,
@@ -1861,18 +1861,50 @@ impl WebReaderApp {
                             self.garden.visit();
                         }
                         _ if !self.garden.open => continue,
-                        PetControl::Adopt(kind) => self.garden.adopt(kind, now, time),
+                        PetControl::Escape => self.garden.handle_escape(),
+                        PetControl::SelectTab(tab) => self.garden.set_tab(tab.index()),
+                        PetControl::SelectKind(kind) => self.garden.select_kind(kind, time),
+                        PetControl::AdoptWithName(name) => {
+                            let kind = self.garden.pick();
+                            self.garden.adopt_with_name(kind, Some(name), now, time);
+                        }
+                        PetControl::Rename(name) => self.garden.rename_pet(&name),
                         PetControl::Care(action) => self.garden.act(action, now, time),
                         PetControl::Wear(acc) => self.garden.wear(acc, time),
                         PetControl::Decorate(decor) => self.garden.decorate(decor, time),
                         PetControl::Collect(wish) => self.garden.collect(wish, now, time),
+                        PetControl::StageTurnLeft => self.garden.stage_turn(-0.52, time),
+                        PetControl::StageFaceForward => self.garden.stage_turn(0., time),
+                        PetControl::StageTurnRight => self.garden.stage_turn(0.52, time),
+                        PetControl::StageZoomOut => self.garden.stage_zoom_by(1. / 1.2),
+                        PetControl::StageZoomReset => self.garden.stage_reset_zoom(),
+                        PetControl::StageZoomIn => self.garden.stage_zoom_by(1.2),
                         PetControl::Buddy(on) => {
                             self.garden.home.hide_buddy = !on;
                             self.garden.home.hidden_on = None;
                         }
+                        PetControl::HideBuddyToday => self.garden.hide_buddy_today(now),
+                        PetControl::RestoreBuddyToday => self.garden.restore_buddy_today(),
+                        PetControl::SetBuddyScale(pct) => self.garden.set_buddy_scale_percent(pct),
+                        PetControl::StepBuddyScale(delta) => self.garden.step_buddy_scale(delta),
+                        PetControl::ResetBuddy => self.garden.reset_buddy(),
                         PetControl::ReduceMotion(reduced) => {
                             self.garden.home.reduce_motion = reduced
                         }
+                        PetControl::ExportModel => self.garden.export_current_model(time),
+                        PetControl::RequestReset => self.garden.request_reset(),
+                        PetControl::ConfirmReset => self.garden.confirm_start_over(),
+                        PetControl::CancelReset => self.garden.cancel_reset(),
+                        PetControl::StartGame(game) => {
+                            self.garden.start_game_a11y(game, now, time)
+                        }
+                        PetControl::LeaveGame => self.garden.leave_game(),
+                        PetControl::PlayAgain => self.garden.play_again(now, time),
+                        PetControl::FlipMemoryCard(i) => {
+                            self.garden.flip_memory_card(i, now, time)
+                        }
+                        PetControl::CatchMoveLeft => self.garden.nudge_catch_leaf(-0.12),
+                        PetControl::CatchMoveRight => self.garden.nudge_catch_leaf(0.12),
                     }
                 }
                 _ if self.garden.open => continue,
@@ -2212,9 +2244,38 @@ impl WebReaderApp {
 
         let garden = (self.garden.open && self.password_modal.is_none() && !self.focus_flight.open)
             .then(|| {
-                use yejian_core::pet::{Decor, Outfit};
+                use yejian_core::pet::{Badge, Decor, Outfit};
                 let now = (current_unix_secs_f64() * 1000.) as i64;
+                let en = lang == Lang::En;
                 let home = &self.garden.home;
+                let today = yejian_core::pet::local_day(now);
+                let hidden_today = home.hidden_on.as_ref().is_some_and(|d| *d == today);
+                let active_game = self.garden.active_game_state(en).map(|g| match g {
+                    crate::pet::ActiveGameState::Catch {
+                        score,
+                        remaining_secs,
+                        streak,
+                        leaf_percent,
+                        prize,
+                    } => GardenGameSnapshot::Catch {
+                        score,
+                        remaining_secs,
+                        streak,
+                        leaf_percent,
+                        prize,
+                    },
+                    crate::pet::ActiveGameState::Memory {
+                        turns,
+                        matched_pairs,
+                        cards,
+                        prize,
+                    } => GardenGameSnapshot::Memory {
+                        turns,
+                        matched_pairs,
+                        cards,
+                        prize,
+                    },
+                });
                 GardenSnapshot {
                     pet: home.pet.as_ref().map(|pet| {
                         let s = pet.at(now);
@@ -2229,10 +2290,40 @@ impl WebReaderApp {
                             s.xp,
                             s.life.dew
                         );
-                        let day = yejian_core::pet::local_day(now);
-                        let wishes = s.wishes(&day);
+                        let counts_summary = crate::trf!(
+                            "摸摸 {} 次 · 喂食 {} 次 · 玩耍 {} 次",
+                            "{} pats · {} snacks · {} games",
+                            s.count.pet,
+                            s.count.feed,
+                            s.count.play
+                        );
+                        let wishes = s.wishes(&today);
+                        let l = &s.life;
+                        let (pages, books) = (l.pages, l.books);
+                        let (hours, streak) = (f64::from(l.focus_minutes) / 60., l.streak);
+                        let badges_summary = crate::trf!(
+                            "读了 {pages} 页 · 读完 {books} 份 · 专注 {hours:.1} 小时 · 连续 {streak} 天",
+                            "{pages} pages · {books} finished · {hours:.1} h focused · {streak}-day streak"
+                        );
+                        let badges = Badge::ALL
+                            .iter()
+                            .map(|&badge| {
+                                let (name, need) = badge.text(en);
+                                let (done, goal) = s.badge_progress(badge);
+                                let earned = l.badges.contains(&badge);
+                                BadgeSnapshot {
+                                    name: name.to_owned(),
+                                    need: need.to_owned(),
+                                    earned,
+                                    progress: format!("{done} / {goal}"),
+                                }
+                            })
+                            .collect();
                         PetSnapshot {
+                            name: s.name.clone(),
+                            kind: s.kind,
                             stats,
+                            counts_summary,
                             asleep: s.asleep,
                             outfit: s.acc,
                             outfits: Outfit::ALL.map(|o| {
@@ -2241,21 +2332,35 @@ impl WebReaderApp {
                             decor: Decor::ALL.map(|d| (d, decor_label(&s, d), s.life.shows(d))),
                             wishes: std::array::from_fn(|i| {
                                 let wish = wishes[i];
-                                let done = s.wish_progress(wish, &day);
+                                let done = s.wish_progress(wish, &today);
                                 let goal = wish.goal();
                                 (
                                     format!("{} {done}/{goal}", crate::pet::wish_text(wish)),
-                                    done >= goal && !s.wish_granted(i, &day),
+                                    done >= goal && !s.wish_granted(i, &today),
                                 )
                             }),
+                            badges_summary,
+                            badges,
+                            catch_best: l.catch_best,
+                            memory_best: l.memory_best,
+                            games_played: l.games,
                         }
                     }),
-                    buddy: !home.hide_buddy
-                        && !home
-                            .hidden_on
-                            .as_ref()
-                            .is_some_and(|d| *d == yejian_core::pet::local_day(now)),
+                    tab: A11yGardenTab::from_index(self.garden.tab()),
+                    pick: self.garden.pick(),
+                    stage_zoom_percent: self.garden.stage_zoom_percent(),
+                    buddy: !home.hide_buddy && !hidden_today,
+                    buddy_enabled: !home.hide_buddy,
+                    hidden_today,
+                    buddy_scale_percent: (home.buddy.scale * 100.).round() as u32,
                     reduced: home.reduce_motion,
+                    save_failed: self.garden.save_failed,
+                    confirm_reset: self.garden.confirm_reset(),
+                    message: self
+                        .garden
+                        .active_message()
+                        .map(|(seq, text)| (seq, text.to_owned())),
+                    active_game,
                 }
             });
         let snapshot = A11ySnapshot {
@@ -5713,5 +5818,140 @@ mod tests {
             assert!(app.status_announcement.assertive);
             assert!(app.status_announcement.text.contains("Wrong password"));
         }
+    }
+
+    #[test]
+    fn pet_garden_a11y_controls_cover_tabs_settings_badges_games_and_escape() {
+        use yejian_core::pet::{Action, Badge, Game, Kind};
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+
+        // Open Pet Garden, choose species, adopt with custom name.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::Toggle),
+                A11yAction::Pet(PetControl::SelectKind(Kind::Astra)),
+                A11yAction::Pet(PetControl::AdoptWithName("Nova".into())),
+            ],
+        );
+        assert!(app.garden.open);
+        assert_eq!(app.garden.home.pet.as_ref().unwrap().name, "Nova");
+        assert_eq!(app.garden.home.pet.as_ref().unwrap().kind, Kind::Astra);
+
+        // Switch tabs, rename, switch species, adjust stage zoom & buddy size, hide/restore today.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::SelectTab(A11yGardenTab::Settings)),
+                A11yAction::Pet(PetControl::Rename("Star".into())),
+                A11yAction::Pet(PetControl::SelectKind(Kind::BudiRose)),
+                A11yAction::Pet(PetControl::StageZoomIn),
+                A11yAction::Pet(PetControl::SetBuddyScale(150)),
+                A11yAction::Pet(PetControl::StepBuddyScale(10)),
+                A11yAction::Pet(PetControl::HideBuddyToday),
+            ],
+        );
+        assert_eq!(app.garden.tab(), A11yGardenTab::Settings.index());
+        assert_eq!(app.garden.home.pet.as_ref().unwrap().name, "Star");
+        assert_eq!(app.garden.home.pet.as_ref().unwrap().kind, Kind::BudiRose);
+        assert!(app.garden.stage_zoom_percent() > 100);
+        assert_eq!((app.garden.home.buddy.scale * 100.).round() as u32, 160);
+        assert!(app.garden.home.hidden_on.is_some());
+
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::StageZoomReset),
+                A11yAction::Pet(PetControl::RestoreBuddyToday),
+                A11yAction::Pet(PetControl::ResetBuddy),
+                A11yAction::Pet(PetControl::Care(Action::Pat)),
+            ],
+        );
+        assert_eq!(app.garden.stage_zoom_percent(), 100);
+        assert!(app.garden.home.hidden_on.is_none());
+        assert_eq!((app.garden.home.buddy.scale * 100.).round() as u32, 100);
+
+        // Verify snapshot exposes all 16 badges, pet reply message, and save_failed alert.
+        app.garden.save_failed = true;
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        let garden_snap = snap.garden.as_ref().unwrap();
+        assert!(garden_snap.save_failed);
+        assert!(garden_snap.message.is_some());
+        let pet_snap = garden_snap.pet.as_ref().unwrap();
+        assert_eq!(pet_snap.badges.len(), Badge::ALL.len());
+        assert_eq!(pet_snap.badges.len(), 16);
+
+        // Start Element pairs, flip a card, then Escape exits game first, second Escape closes garden.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::StartGame(Game::Memory)),
+                A11yAction::Pet(PetControl::FlipMemoryCard(0)),
+            ],
+        );
+        app.sync_a11y();
+        assert!(matches!(
+            app.a11y
+                .last_snapshot()
+                .unwrap()
+                .garden
+                .as_ref()
+                .unwrap()
+                .active_game,
+            Some(GardenGameSnapshot::Memory { .. })
+        ));
+
+        app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::Escape)]);
+        assert!(app.garden.open);
+        assert!(app.garden.active_game_state(true).is_none());
+
+        // Start Dew catch, move leaf left/right, then Escape exits game.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::StartGame(Game::Catch)),
+                A11yAction::Pet(PetControl::CatchMoveLeft),
+            ],
+        );
+        app.sync_a11y();
+        match &app
+            .a11y
+            .last_snapshot()
+            .unwrap()
+            .garden
+            .as_ref()
+            .unwrap()
+            .active_game
+        {
+            Some(GardenGameSnapshot::Catch { leaf_percent, .. }) => {
+                assert!(*leaf_percent < 50);
+            }
+            other => panic!("expected Catch game snapshot, got {other:?}"),
+        }
+        app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::Escape)]);
+        assert!(app.garden.open);
+
+        // Two-step start-over reset confirmation
+        app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::RequestReset)]);
+        assert!(app.garden.confirm_reset());
+        app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::CancelReset)]);
+        assert!(!app.garden.confirm_reset());
+        assert!(app.garden.home.pet.is_some());
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::Pet(PetControl::RequestReset),
+                A11yAction::Pet(PetControl::ConfirmReset),
+            ],
+        );
+        assert!(app.garden.home.pet.is_none());
+
+        // Escape with no active game closes Pet Garden.
+        app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::Escape)]);
+        assert!(!app.garden.open);
     }
 }

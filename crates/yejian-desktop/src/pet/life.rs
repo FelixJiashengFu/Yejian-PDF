@@ -165,6 +165,7 @@ impl Garden {
         };
         self.stage.play(Motion::Cheer, time);
         self.react = Some((Motion::Cheer, time));
+        self.message_seq = self.message_seq.saturating_add(1);
         self.message = Some((text, time + 6.));
     }
 
