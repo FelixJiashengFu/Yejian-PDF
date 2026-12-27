@@ -2788,6 +2788,9 @@ impl YejianDesktopApp {
                         }
                     }
                     saved_flag.store(true, Ordering::SeqCst);
+                    // The GPU callback can finish after this window was covered.
+                    // Do not rely on another visible UI pass to close QA mode.
+                    ctx_clone.send_viewport_cmd(egui::ViewportCommand::Close);
                     ctx_clone.request_repaint();
                 }),
             ));
@@ -2801,6 +2804,10 @@ impl eframe::App for YejianDesktopApp {
     // eframe also calls logic when a minimized window or background tab isn't painted.
     // Drive clocks from elapsed time and stop the cabin bed even if no UI pass follows.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.qa_state.as_ref().is_some_and(|qa| qa.saved.load(Ordering::SeqCst)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         // Pause a multi-file request until the current password dialog is resolved.
         #[cfg(target_os = "macos")]
         if self.password_modal.is_none()

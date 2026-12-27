@@ -391,14 +391,19 @@ fn search_offset(
     content: Vec2,
     expanded: bool,
 ) -> Vec2 {
-    let center = norm_rect_to_screen(hit, rotation, page).center();
-    let y = if expanded {
+    let rect = norm_rect_to_screen(hit, rotation, page);
+    let center = rect.center();
+    let x = (center.x - viewport.x * 0.42).clamp(0., (content.x - viewport.x).max(0.));
+    let under_panel = rect.right() - x > viewport.x - 484.;
+    let y = if expanded && under_panel {
         (viewport.y * 0.6).max(382.).min(viewport.y * 0.78)
     } else {
-        viewport.y * 0.5
+        // If a hit is already clear of the overlay, keep its chapter heading
+        // visible instead of bringing the previous page into the viewport.
+        let min_y = if under_panel { 118. } else { 38. };
+        (viewport.y * 0.5).min((center.y - page.top() + 20.).max(min_y))
     };
-    let anchor = vec2(viewport.x * 0.42, y);
-    (center.to_vec2() - anchor).clamp(Vec2::ZERO, (content - viewport).max(Vec2::ZERO))
+    vec2(x, (center.y - y).clamp(0., (content.y - viewport.y).max(0.)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1673,7 +1678,10 @@ mod tests {
             let offset = search_offset(hit, rotation, page, view, vec2(4300., 5800.), true);
             let point = norm_rect_to_screen(hit, rotation, page).center() - offset;
             assert!(point.x > 0. && point.x < view.x);
-            assert!(point.y >= 360. && point.y < view.y - 65.);
+            assert!(point.y > 0. && point.y < view.y - 65.);
+            if point.x > view.x - 484. {
+                assert!(point.y >= 360.);
+            }
         }
         assert_eq!(search_offset(hit, PageRotation::Deg0, page, view, view, true), Vec2::ZERO);
     }
