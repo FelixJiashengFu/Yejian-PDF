@@ -129,6 +129,8 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
     let doc_key = loaded.doc.doc_key().to_string();
     let file_name = loaded.doc.file_name().to_string();
     let file_size_bytes = loaded.doc.file_size_bytes();
+    let source_format = loaded.doc.source_format().label();
+    let missing_glyphs = loaded.doc.missing_glyphs();
     let backend = loaded.doc.backend_name();
     let doc_id = server.open_doc_cache.insert_or_reuse(loaded).await;
 
@@ -139,6 +141,8 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
             "docKey": doc_key,
             "fileName": file_name,
             "fileSizeBytes": file_size_bytes,
+            "sourceFormat": source_format,
+            "missingGlyphs": missing_glyphs,
             "pageCount": page_count,
             "backend": backend,
             "metadata": metadata,

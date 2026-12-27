@@ -347,6 +347,24 @@
       flex-shrink: 0;
     }
 
+    .doc-format-badge {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      line-height: 1;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--ui-fg);
+      border: 1px solid var(--ui-border);
+      white-space: nowrap;
+      flex-shrink: 0;
+      align-self: center;
+    }
+
     .clarity-badge {
       font-family: var(--font-mono);
       font-size: 10.5px;
@@ -2174,6 +2192,11 @@
         max-width: 84px;
       }
 
+      .doc-format-badge {
+        font-size: 8.5px;
+        padding: 1.5px 4.5px;
+      }
+
       .btn-pill-appearance .btn-label {
         display: none;
       }
@@ -2320,6 +2343,11 @@
       border-radius: 999px;
       border: none;
       background: var(--glass-well);
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .doc-format-badge {
+      border: none;
       box-shadow: inset 0 0 0 0.5px var(--glass-edge);
     }
 
@@ -3073,7 +3101,7 @@
         <line x1="12" y1="18" x2="12" y2="12"></line>
         <polyline points="9 15 12 12 15 15"></polyline>
       </svg>
-      <span data-i18n="drop.hint">松手以在页间 PDF 中打开文档</span>
+      <span data-i18n="drop.hint">松手以在页间中打开文档</span>
     </div>
 
     <!-- Minimal Editorial Topbar -->
@@ -3089,15 +3117,16 @@
         <span class="v-divider" aria-hidden="true"></span>
         <div class="doc-meta">
           <h1 class="doc-title doc-title-loading" id="docTitle" title="正在加载文档…">正在加载文档…</h1>
+          <span class="doc-format-badge hidden" id="docFormatBadge"></span>
           <span class="doc-pages" id="docPagesBadge">· —</span>
         </div>
         <span class="clarity-badge" id="clarityBadge" data-i18n-title="clarity.badgeTitle" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
       </div>
 
       <div class="action-cluster" role="toolbar" data-i18n-aria="toolbar.aria" aria-label="阅读器工具栏">
-        <input type="file" id="fileInput" accept=".pdf,application/pdf" class="hidden" />
+        <input type="file" id="fileInput" accept=".pdf,.epub,.docx,.docm,.fb2,.md,.markdown,.mdown,.html,.htm,.xhtml,.svg,.cbz,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,application/pdf,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-word.document.macroEnabled.12,application/x-fictionbook+xml,text/markdown,text/html,application/xhtml+xml,image/svg+xml,application/vnd.comicbook+zip,application/x-cbz,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff" class="hidden" />
 
-        <button class="btn icon-only" id="openMenuBtn" data-i18n-title="toolbar.openTitle" data-i18n-aria="toolbar.openAria" title="打开 PDF / 最近阅读 (Ctrl/⌘+O)" aria-label="打开 PDF" aria-expanded="false">
+        <button class="btn icon-only" id="openMenuBtn" data-i18n-title="toolbar.openTitle" data-i18n-aria="toolbar.openAria" title="打开文档 / 最近阅读 (Ctrl/⌘+O)" aria-label="打开文档" aria-expanded="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
           </svg>
@@ -3171,7 +3200,7 @@
     </header>
 
     <!-- Open Document / Recent Popover -->
-    <div class="floating-panel" id="openPopover" role="dialog" data-i18n-aria="open.aria" aria-label="打开 PDF 文档">
+    <div class="floating-panel" id="openPopover" role="dialog" data-i18n-aria="open.aria" aria-label="打开文档">
       <div class="panel-title-row">
         <h2 class="panel-title" data-i18n="open.title">打开文档</h2>
         <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" data-i18n-aria="common.close" aria-label="关闭">
@@ -3186,16 +3215,16 @@
         <button class="connection-switch-btn" id="toggleServerFormBtn" type="button" data-i18n="open.switchServer">切换</button>
       </div>
       <div class="row-flex">
-        <button class="btn btn-accent" id="openFileBtn" style="flex:1;" data-i18n="open.chooseFile">选择本地 PDF</button>
+        <button class="btn btn-accent" id="openFileBtn" style="flex:1;" data-i18n="open.chooseFile">选择本地文档</button>
         <button class="btn outlined" id="openSampleBtn" data-i18n="open.sample">内置示例</button>
       </div>
       <div class="row-flex">
-        <label class="sr-only" for="pathInput" data-i18n="open.pathPlaceholder">本地 PDF 绝对路径</label>
-        <input type="text" id="pathInput" class="input-field" data-i18n-placeholder="open.pathPlaceholder" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
+        <label class="sr-only" for="pathInput" data-i18n="open.pathPlaceholder">本地文档绝对路径</label>
+        <input type="text" id="pathInput" class="input-field" data-i18n-placeholder="open.pathPlaceholder" placeholder="输入本地文档绝对路径…" style="flex:1;" />
         <button class="btn outlined" id="openPathBtn" data-i18n="open.loadPath">载入</button>
       </div>
       <div class="demo-mode-note hidden" id="demoModeNote" data-i18n="open.demoModeNote">
-        当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。
+        当前为演示模式，打开本地文档需要连接本地 HTTP MCP 服务或在宿主应用中运行。
       </div>
       <div id="standaloneServerBox" class="standalone-server-box hidden">
         <div class="section-hint" data-i18n="open.mcpHint">本地 MCP HTTP 连接</div>
@@ -3752,13 +3781,14 @@
           'doc.demoFileName': '安静的力量 · 页间示例.pdf',
           'doc.untitled': '未命名文档.pdf',
           'doc.pagesBadge': '· {count} 页',
+          'doc.formatBadgeTitle': '文档格式：{format}',
           'brand.name': '页间',
-          'drop.hint': '松手以在页间 PDF 中打开文档',
+          'drop.hint': '松手以在页间中打开文档',
           'common.close': '关闭',
           'common.cancel': '取消',
           'toolbar.aria': '阅读器工具栏',
-          'toolbar.openTitle': '打开 PDF / 最近阅读 (Ctrl/⌘+O)',
-          'toolbar.openAria': '打开 PDF',
+          'toolbar.openTitle': '打开文档 / 最近阅读 (Ctrl/⌘+O)',
+          'toolbar.openAria': '打开文档',
           'toolbar.searchTitle': '全文搜索 (Ctrl/⌘+F)',
           'toolbar.searchAria': '全文搜索',
           'toolbar.drawerTitle': '目录 / 缩略图 / 笔记 (T)',
@@ -3779,7 +3809,7 @@
           'more.aria': '更多阅读操作',
           'more.title': '更多操作',
           'more.closeAria': '关闭更多操作',
-          'open.aria': '打开 PDF 文档',
+          'open.aria': '打开文档',
           'open.title': '打开文档',
           'open.connectedLocal': '已连接本地服务',
           'open.connectedSameOriginDefault': '已连接本地服务 · 同源 /mcp',
@@ -3787,11 +3817,11 @@
           'open.connectedRemote': '已连接本地服务 · {endpoint}',
           'open.switchServer': '切换',
           'open.collapseServer': '收起',
-          'open.chooseFile': '选择本地 PDF',
+          'open.chooseFile': '选择本地文档',
           'open.sample': '内置示例',
-          'open.pathPlaceholder': '输入本地 PDF 绝对路径…',
+          'open.pathPlaceholder': '输入本地文档绝对路径…',
           'open.loadPath': '载入',
-          'open.demoModeNote': '当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。',
+          'open.demoModeNote': '当前为演示模式，打开本地文档需要连接本地 HTTP MCP 服务或在宿主应用中运行。',
           'open.mcpHint': '本地 MCP HTTP 连接（可选）',
           'open.mcpUrlLabel': '本地 MCP HTTP 地址',
           'open.connect': '连接',
@@ -3921,15 +3951,15 @@
           'stageError.retryRender': '重试渲染',
           'stageError.openDocFailed': '文档打开失败',
           'stageError.retryOpen': '重试打开',
-          'stageError.cannotReadLocal': '无法读取本地 PDF',
-          'stageError.emptyFile': '文件「{fileName}」为空（0 字节），无法作为 PDF 打开。',
-          'stageError.reselectPdf': '重新选择 PDF',
-          'stageError.fileTooLargeTitle': '本地 PDF 超出大小限制',
-          'stageError.fileTooLargeMsg': '文件「{fileName}」大小为 {sizeMb} MB，超过浏览器传输上限（{limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的 PDF 文件。',
-          'stageError.readFailedTitle': '本地 PDF 读取失败',
+          'stageError.cannotReadLocal': '无法读取本地文档',
+          'stageError.emptyFile': '文件「{fileName}」为空（0 字节），无法作为文档打开。',
+          'stageError.reselectPdf': '重新选择文档',
+          'stageError.fileTooLargeTitle': '本地文档超出大小限制',
+          'stageError.fileTooLargeMsg': '文件「{fileName}」大小为 {sizeMb} MB，超过浏览器传输上限（{limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的文档文件。',
+          'stageError.readFailedTitle': '本地文档读取失败',
           'stageError.readFailedMsg': '读取本地文件「{fileName}」失败{detail}。请确认文件未被移动或权限受限，然后重试。',
           'stageError.retryRead': '重试读取',
-          'stageError.readCancelledTitle': '本地 PDF 读取已取消',
+          'stageError.readCancelledTitle': '本地文档读取已取消',
           'stageError.readCancelledMsg': '文件「{fileName}」读取被中断。',
           'stageError.readStartFailedMsg': '无法开始读取「{fileName}」：{error}',
           'page.regionLabel': '第 {page} 页，共 {total} 页',
@@ -4032,11 +4062,12 @@
           'password.submit': '解锁并打开',
           'status.hostCancelled': '主机已取消文档加载请求',
           'status.receivingParams': '正在接收文档参数…',
-          'status.parsingPdf': '正在解析 PDF 文档…',
+          'status.parsingPdf': '正在打开文档…',
           'status.renderingSingle': '正在高清渲染第 {page} / {total} 页…',
           'status.renderingDual': '正在高清渲染第 {pageA}–{pageB} / {total} 页…',
-          'status.selectValidPdf': '请选择有效的 PDF 文件 (.pdf)',
-          'status.demoNoLocal': '独立演示模式下无法本地解码 PDF；请在「打开文档」中连接本地 MCP HTTP 服务，或在宿主中运行。',
+          'status.selectValidPdf': '请选择受支持的文档格式（PDF、EPUB、DOCX、FB2、Markdown、HTML、SVG、CBZ 或图片）',
+          'status.demoNoLocal': '独立演示模式下无法本地解码文档；请在「打开文档」中连接本地 MCP HTTP 服务，或在宿主中运行。',
+          'status.missingGlyphs': '{count} 个字没有可用的字体，页面上会留空',
           'status.readingFile': '正在读取 {fileName}…',
           'status.connecting': '正在连接服务…',
           'status.zenEntered': '已进入禅定全屏模式（移至顶部唤出工具栏，按 F 或 Esc 退出）',
@@ -4096,13 +4127,14 @@
           'doc.demoFileName': 'The Power of Quiet · Sample.pdf',
           'doc.untitled': 'Untitled.pdf',
           'doc.pagesBadge': '· {count} pp',
+          'doc.formatBadgeTitle': 'Document format: {format}',
           'brand.name': 'Yejian',
-          'drop.hint': 'Drop PDF to open in Yejian Reader',
+          'drop.hint': 'Drop a document to open in Yejian Reader',
           'common.close': 'Close',
           'common.cancel': 'Cancel',
           'toolbar.aria': 'Reader toolbar',
-          'toolbar.openTitle': 'Open PDF / Recent (Ctrl/⌘+O)',
-          'toolbar.openAria': 'Open PDF',
+          'toolbar.openTitle': 'Open document / Recent (Ctrl/⌘+O)',
+          'toolbar.openAria': 'Open document',
           'toolbar.searchTitle': 'Search document (Ctrl/⌘+F)',
           'toolbar.searchAria': 'Search document',
           'toolbar.drawerTitle': 'Outline / Thumbnails / Notes (T)',
@@ -4123,7 +4155,7 @@
           'more.aria': 'More reading actions',
           'more.title': 'More Actions',
           'more.closeAria': 'Close more actions',
-          'open.aria': 'Open PDF document',
+          'open.aria': 'Open document',
           'open.title': 'Open Document',
           'open.connectedLocal': 'Connected to local server',
           'open.connectedSameOriginDefault': 'Connected to local server · same-origin /mcp',
@@ -4131,11 +4163,11 @@
           'open.connectedRemote': 'Connected to local server · {endpoint}',
           'open.switchServer': 'Switch',
           'open.collapseServer': 'Hide',
-          'open.chooseFile': 'Choose PDF',
+          'open.chooseFile': 'Choose Document',
           'open.sample': 'Sample',
-          'open.pathPlaceholder': 'Enter absolute local PDF path…',
+          'open.pathPlaceholder': 'Enter absolute local document path…',
           'open.loadPath': 'Open',
-          'open.demoModeNote': 'Demo mode is active. Connect a local HTTP MCP server or run inside an MCP host to open local PDFs.',
+          'open.demoModeNote': 'Demo mode is active. Connect a local HTTP MCP server or run inside an MCP host to open local documents.',
           'open.mcpHint': 'Local MCP HTTP server (optional)',
           'open.mcpUrlLabel': 'Local MCP HTTP URL',
           'open.connect': 'Connect',
@@ -4265,15 +4297,15 @@
           'stageError.retryRender': 'Retry render',
           'stageError.openDocFailed': 'Failed to open document',
           'stageError.retryOpen': 'Retry open',
-          'stageError.cannotReadLocal': 'Cannot read local PDF',
-          'stageError.emptyFile': 'File "{fileName}" is empty (0 bytes) and cannot be opened as a PDF.',
-          'stageError.reselectPdf': 'Choose another PDF',
-          'stageError.fileTooLargeTitle': 'Local PDF exceeds size limit',
-          'stageError.fileTooLargeMsg': 'File "{fileName}" is {sizeMb} MB, exceeding the browser transfer limit ({limitMb} MB). Open it via "Open Document → server file path" or choose a smaller PDF.',
-          'stageError.readFailedTitle': 'Failed to read local PDF',
+          'stageError.cannotReadLocal': 'Cannot read local document',
+          'stageError.emptyFile': 'File "{fileName}" is empty (0 bytes) and cannot be opened as a document.',
+          'stageError.reselectPdf': 'Choose another document',
+          'stageError.fileTooLargeTitle': 'Local document exceeds size limit',
+          'stageError.fileTooLargeMsg': 'File "{fileName}" is {sizeMb} MB, exceeding the browser transfer limit ({limitMb} MB). Open it via "Open Document → server file path" or choose a smaller document.',
+          'stageError.readFailedTitle': 'Failed to read local document',
           'stageError.readFailedMsg': 'Failed to read local file "{fileName}"{detail}. Verify the file was not moved and permissions allow reading, then try again.',
           'stageError.retryRead': 'Retry read',
-          'stageError.readCancelledTitle': 'Local PDF read cancelled',
+          'stageError.readCancelledTitle': 'Local document read cancelled',
           'stageError.readCancelledMsg': 'Reading file "{fileName}" was interrupted.',
           'stageError.readStartFailedMsg': 'Could not start reading "{fileName}": {error}',
           'page.regionLabel': 'Page {page} of {total}',
@@ -4376,11 +4408,12 @@
           'password.submit': 'Unlock & Open',
           'status.hostCancelled': 'The host cancelled the document request.',
           'status.receivingParams': 'Receiving document details…',
-          'status.parsingPdf': 'Opening PDF document…',
+          'status.parsingPdf': 'Opening document…',
           'status.renderingSingle': 'Rendering page {page} / {total}…',
           'status.renderingDual': 'Rendering pages {pageA}–{pageB} / {total}…',
-          'status.selectValidPdf': 'Please select a valid PDF file (.pdf).',
-          'status.demoNoLocal': 'Local PDF files cannot be decoded in standalone demo mode. Connect a local MCP HTTP server in Open Document, or run inside an MCP host.',
+          'status.selectValidPdf': 'Unsupported format. Choose PDF, EPUB, DOCX, FB2, Markdown, HTML, SVG, CBZ, or an image.',
+          'status.demoNoLocal': 'Local documents cannot be decoded in standalone demo mode. Connect a local MCP HTTP server in Open Document, or run inside an MCP host.',
+          'status.missingGlyphs': 'No font for {count} characters; they are blank on the page',
           'status.readingFile': 'Reading {fileName}…',
           'status.connecting': 'Connecting to server…',
           'status.zenEntered': 'Entered Zen fullscreen (hover top edge for toolbar, press F or Esc to exit)',
@@ -4998,6 +5031,8 @@
         useSample: true,
         fileName: '',
         fileSizeBytes: 0,
+        sourceFormat: 'PDF',
+        missingGlyphs: 0,
         totalPages: 0,
         page: 1,
         password: null,
@@ -6061,6 +6096,8 @@
             docKey: DEMO_DOC_KEY,
             fileName: t('doc.demoFileName'),
             fileSizeBytes: 204800,
+            sourceFormat: 'PDF',
+            missingGlyphs: 0,
             pageCount: 4,
             metadata: { title: t('doc.demoFileName'), author: 'Yejian PDF' },
             outline: DEMO_OUTLINE,
@@ -7476,6 +7513,19 @@
           $('docTitle').title = state.lang === 'en' ? 'Loading document…' : '正在加载文档…';
           $('docTitle').classList.add('doc-title-loading');
         }
+        const formatBadge = $('docFormatBadge');
+        if (formatBadge) {
+          const fmt = state.sourceFormat || 'PDF';
+          const showFormat = Boolean(state.fileName) && fmt !== 'PDF';
+          formatBadge.classList.toggle('hidden', !showFormat);
+          if (showFormat) {
+            formatBadge.textContent = fmt;
+            formatBadge.title = t('doc.formatBadgeTitle', { format: fmt });
+          } else {
+            formatBadge.textContent = '';
+            formatBadge.removeAttribute('title');
+          }
+        }
         if (state.totalPages > 0) {
           $('docPagesBadge').textContent = t('doc.pagesBadge', { count: state.totalPages });
           $('totalPagesLabel').textContent = `/ ${state.totalPages}`;
@@ -8741,6 +8791,11 @@
           clearPageRenderCache();
           state.fileName = info.fileName || t('doc.untitled');
           state.fileSizeBytes = Number(info.fileSizeBytes) || 0;
+          state.sourceFormat =
+            typeof info.sourceFormat === 'string' && info.sourceFormat.trim()
+              ? info.sourceFormat.trim().toUpperCase()
+              : 'PDF';
+          state.missingGlyphs = Math.max(0, Number(info.missingGlyphs) || 0);
           state.totalPages = Math.max(1, Number(info.pageCount) || 1);
           state.filePath = typeof reqArgs.file_path === 'string' ? reqArgs.file_path : null;
           state.useSample = Boolean(reqArgs.use_sample);
@@ -8774,6 +8829,9 @@
 
           renderOutlineTree();
           await Promise.all([renderVisiblePages(), loadBookmarksAndNotes()]);
+          if (state.missingGlyphs > 0) {
+            setStatus(t('status.missingGlyphs', { count: state.missingGlyphs }), 6000);
+          }
 
           if ($('leftDrawer').classList.contains('open') && state.leftTab === 'thumbs') {
             void loadThumbnailsBatch(true);
@@ -8806,9 +8864,72 @@
         }
       }
 
+      const SUPPORTED_DOCUMENT_EXTENSIONS = new Set([
+        'pdf',
+        'epub',
+        'docx',
+        'docm',
+        'fb2',
+        'md',
+        'markdown',
+        'mdown',
+        'html',
+        'htm',
+        'xhtml',
+        'svg',
+        'cbz',
+        'png',
+        'jpg',
+        'jpeg',
+        'jfif',
+        'webp',
+        'gif',
+        'bmp',
+        'tif',
+        'tiff',
+      ]);
+
+      const SUPPORTED_DOCUMENT_MIMES = new Set([
+        'application/pdf',
+        'application/epub+zip',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-word.document.macroenabled.12',
+        'application/x-fictionbook+xml',
+        'application/x-fictionbook',
+        'text/markdown',
+        'text/x-markdown',
+        'text/html',
+        'application/xhtml+xml',
+        'image/svg+xml',
+        'application/vnd.comicbook+zip',
+        'application/x-cbz',
+        'image/png',
+        'image/jpeg',
+        'image/pjpeg',
+        'image/webp',
+        'image/gif',
+        'image/bmp',
+        'image/x-ms-bmp',
+        'image/tiff',
+      ]);
+
+      function isSupportedDocumentFile(file) {
+        const name = typeof file?.name === 'string' ? file.name.trim() : '';
+        const dotIdx = name.lastIndexOf('.');
+        const ext = dotIdx > 0 && dotIdx < name.length - 1 ? name.slice(dotIdx + 1).toLowerCase() : '';
+        if (ext && SUPPORTED_DOCUMENT_EXTENSIONS.has(ext)) {
+          return true;
+        }
+        const mime =
+          typeof file?.type === 'string'
+            ? file.type.split(';')[0].trim().toLowerCase()
+            : '';
+        return Boolean(mime && SUPPORTED_DOCUMENT_MIMES.has(mime));
+      }
+
       async function handleLocalPdfFile(file) {
-        if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-          setStatus(t('status.selectValidPdf'), 3000);
+        if (!isSupportedDocumentFile(file)) {
+          setStatus(t('status.selectValidPdf'), 4000);
           return;
         }
         if (state.mode === 'demo') {
