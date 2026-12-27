@@ -41,6 +41,7 @@ mod shared_ui;
 mod a11y;
 mod app;
 mod idb;
+mod layout;
 mod platform;
 #[path = "../../yejian-desktop/src/pet.rs"]
 mod pet;
