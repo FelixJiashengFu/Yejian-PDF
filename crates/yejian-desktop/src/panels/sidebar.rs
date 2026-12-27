@@ -388,7 +388,6 @@ fn show_outline_tab(
                 ui,
                 &tab.outline,
                 Some(reading_page),
-                false,
                 palette,
                 &|path| outline_expanded.contains(&(tab.id, path.to_string())),
             );
@@ -675,4 +674,118 @@ fn edit_note(
         }
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yejian_core::OutlineNode;
+
+    fn run_frame(
+        ctx: &egui::Context,
+        viewport: Rect,
+        ui_fn: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            ui_fn,
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn outline_nodes_use_24px_disclosure_aligned_leaves_and_accessible_nav_rows() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 300.0));
+        let nodes = [
+            OutlineNode {
+                title: "Chapter 1".into(),
+                page: Some(1),
+                level: 0,
+                children: vec![OutlineNode {
+                    title: "Section 1.1".into(),
+                    page: Some(2),
+                    level: 1,
+                    children: vec![],
+                }],
+            },
+            OutlineNode {
+                title: "Chapter 2".into(),
+                page: Some(5),
+                level: 0,
+                children: vec![],
+            },
+        ];
+
+        let out = run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(4, 4))
+                    .show(ui, |ui| {
+                        crate::shared_ui::render_outline_tree(ui, &nodes, Some(1), &palette, &|_| false);
+                    });
+            });
+        });
+
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit update");
+        let collapse_label = crate::trf!("收起「{}」", "Collapse {}", "Chapter 1");
+        let ch1_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Chapter 1", 1);
+        let ch2_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Chapter 2", 5);
+
+        let disclosure_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(collapse_label.as_str())
+                    && n.is_expanded() == Some(true))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("desktop outline disclosure button should expose expanded=true");
+        assert!(
+            disclosure_bounds.width() >= 24.0 && disclosure_bounds.height() >= 24.0,
+            "disclosure target must be at least 24x24 px, got {:?}",
+            disclosure_bounds
+        );
+
+        let ch1_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(ch1_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("active outline row should expose Toggled::True");
+        let ch2_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(ch2_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::False))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("leaf outline row should expose Toggled::False");
+        assert!(
+            (ch1_bounds.x0 - ch2_bounds.x0).abs() < 0.5,
+            "leaf outline row ({}) should align horizontally with parent row ({})",
+            ch2_bounds.x0,
+            ch1_bounds.x0
+        );
+    }
 }

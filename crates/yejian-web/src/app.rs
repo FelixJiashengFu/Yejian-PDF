@@ -3217,7 +3217,6 @@ impl WebReaderApp {
                                                 ui,
                                                 &outline,
                                                 (reading_page > 0).then_some(reading_page),
-                                                true,
                                                 palette,
                                                 &|path| self.outline_expanded.contains(path),
                                             );
@@ -3310,71 +3309,91 @@ impl WebReaderApp {
                                         .max_height((max_h - 36.0).max(80.0))
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            ui.spacing_mut().item_spacing.y = 4.0;
-                                            for bm in &bookmarks {
-                                                let active = bm.page == self.current_page;
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    let row_w =
-                                                        (ui.available_width() - 32.0).max(80.0);
-                                                    let (rect, resp) = ui.allocate_exact_size(
-                                                        vec2(row_w, 32.0),
-                                                        Sense::click(),
-                                                    );
-                                                    if active {
-                                                        ui.painter().rect_filled(
-                                                            rect,
-                                                            8,
-                                                            palette.accent.gamma_multiply(0.12),
-                                                        );
-                                                    } else if resp.hovered() || resp.has_focus() {
-                                                        ui.painter().rect_filled(
-                                                            rect,
-                                                            8,
-                                                            palette.card_hover,
-                                                        );
-                                                    }
-                                                    let title = if bm.title.trim().is_empty()
-                                                        || bm.title == format!("第 {} 页", bm.page)
-                                                        || bm.title == format!("Page {}", bm.page)
-                                                    {
-                                                        crate::trf!("第 {} 页", "Page {}", bm.page)
-                                                    } else {
-                                                        format!("P.{} · {}", bm.page, bm.title)
-                                                    };
-                                                    ui.painter().text(
-                                                        pos2(rect.left() + 10.0, rect.center().y),
-                                                        Align2::LEFT_CENTER,
-                                                        &title,
-                                                        egui::FontId::proportional(12.5),
-                                                        if active {
-                                                            palette.accent
+                                            egui::Frame::new()
+                                                .inner_margin(Margin::symmetric(4, 4))
+                                                .show(ui, |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                                    for bm in &bookmarks {
+                                                        let active = bm.page == self.current_page;
+                                                        let title = if bm.title.trim().is_empty()
+                                                            || bm.title
+                                                                == format!("第 {} 页", bm.page)
+                                                            || bm.title
+                                                                == format!("Page {}", bm.page)
+                                                        {
+                                                            crate::trf!(
+                                                                "第 {} 页",
+                                                                "Page {}",
+                                                                bm.page
+                                                            )
                                                         } else {
-                                                            palette.text_primary
-                                                        },
-                                                    );
-                                                    if resp.hovered() {
-                                                        ui.ctx().set_cursor_icon(
-                                                            egui::CursorIcon::PointingHand,
-                                                        );
-                                                    }
-                                                    if resp.on_hover_text(&title).clicked() {
-                                                        jump_page = Some(bm.page);
-                                                    }
-                                                    if glass_ui::icon_button(
-                                                        ui,
-                                                        IconKind::Trash,
-                                                        tr("删除书签", "Delete bookmark"),
-                                                        false,
-                                                        palette,
-                                                        26.0,
-                                                    )
-                                                    .clicked()
-                                                    {
-                                                        remove_bm_id = Some(bm.id.clone());
+                                                            format!("P.{} · {}", bm.page, bm.title)
+                                                        };
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                                            let row_w =
+                                                                (ui.available_width() - 32.0)
+                                                                    .max(80.0);
+                                                            let resp = glass_ui::nav_row(
+                                                                ui,
+                                                                vec2(row_w, 32.0),
+                                                                &title,
+                                                                active,
+                                                                palette,
+                                                                |ui, rect, _resp| {
+                                                                    let clip = Rect::from_min_max(
+                                                                        pos2(
+                                                                            rect.left() + 10.0,
+                                                                            rect.top(),
+                                                                        ),
+                                                                        pos2(
+                                                                            (rect.right() - 8.0)
+                                                                                .max(
+                                                                                    rect.left()
+                                                                                        + 12.0,
+                                                                                ),
+                                                                            rect.bottom(),
+                                                                        ),
+                                                                    );
+                                                                    ui.painter()
+                                                                        .with_clip_rect(clip)
+                                                                        .text(
+                                                                            pos2(
+                                                                                clip.left(),
+                                                                                rect.center().y,
+                                                                            ),
+                                                                            Align2::LEFT_CENTER,
+                                                                            &title,
+                                                                            egui::FontId::proportional(
+                                                                                12.5,
+                                                                            ),
+                                                                            if active {
+                                                                                palette.accent
+                                                                            } else {
+                                                                                palette.text_primary
+                                                                            },
+                                                                        );
+                                                                },
+                                                            );
+                                                            if resp.on_hover_text(&title).clicked()
+                                                            {
+                                                                jump_page = Some(bm.page);
+                                                            }
+                                                            if glass_ui::icon_button(
+                                                                ui,
+                                                                IconKind::Trash,
+                                                                tr("删除书签", "Delete bookmark"),
+                                                                false,
+                                                                palette,
+                                                                26.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                remove_bm_id = Some(bm.id.clone());
+                                                            }
+                                                        });
                                                     }
                                                 });
-                                            }
                                         });
                                 }
                             }
@@ -3441,11 +3460,15 @@ impl WebReaderApp {
                             palette,
                             28.0,
                         );
-                        let input = ui.add(
+                        let search_label = tr("搜索全文", "Search document");
+                        let input = glass_ui::labeled_text_edit(
+                            ui,
                             egui::TextEdit::singleline(&mut self.search.query)
                                 .desired_width((ui.available_width() - 116.0).max(56.0))
                                 .margin(Margin::symmetric(9, 6))
-                                .hint_text(tr("搜索全文", "Search document")),
+                                .hint_text(search_label),
+                            search_label,
+                            palette,
                         );
                         let enter = (input.lost_focus() || input.has_focus())
                             && ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -6654,5 +6677,172 @@ mod tests {
         assert!(app.sync_a11y());
         assert!(app.a11y.last_snapshot().unwrap().garden.is_none());
         assert!(!app.sync_a11y());
+    }
+
+    #[test]
+    fn web_outline_bookmarks_and_search_expose_shared_accessible_primitives() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(true);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0));
+
+        // 1. Outline disclosure target >= 24x24 px, aligned leaf indentation, AccessKit state.
+        let outline_nodes = [
+            OutlineNode {
+                title: "Part I".into(),
+                page: Some(1),
+                level: 0,
+                children: vec![OutlineNode {
+                    title: "Child".into(),
+                    page: Some(2),
+                    level: 1,
+                    children: vec![],
+                }],
+            },
+            OutlineNode {
+                title: "Part II".into(),
+                page: Some(4),
+                level: 0,
+                children: vec![],
+            },
+        ];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(4, 4))
+                        .show(ui, |ui| {
+                            crate::shared_ui::render_outline_tree(ui, &outline_nodes, Some(1), &palette, &|_| false);
+                        });
+                });
+            },
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("outline accesskit update");
+        let collapse_label = crate::trf!("收起「{}」", "Collapse {}", "Part I");
+        let part1_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Part I", 1);
+        let part2_label = crate::trf!("{}，第 {} 页", "{}, page {}", "Part II", 4);
+
+        let disc_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(collapse_label.as_str())
+                    && n.is_expanded() == Some(true))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("web outline disclosure button should expose expanded=true");
+        assert!(disc_bounds.width() >= 24.0 && disc_bounds.height() >= 24.0);
+
+        let p1_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(part1_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("active web outline row should expose Toggled::True");
+        let p2_bounds = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(part2_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::False))
+                .then(|| n.bounds())
+                .flatten()
+            })
+            .expect("leaf web outline row should expose Toggled::False");
+        assert!((p1_bounds.x0 - p2_bounds.x0).abs() < 0.5);
+
+        // 2. Bookmarks and search overlay expose labeled_text_edit and nav_row buttons.
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        app.toggle_bookmark_current_page(&ctx);
+        app.nav_drawer_open = true;
+        app.nav_tab = NavTab::Bookmarks;
+        app.search.open = true;
+        app.search.query = "sample".into();
+        app.search.last_executed_query = "sample".into();
+        app.search.show_snippets = true;
+        app.search.request_id = 1;
+        app.search.flat_hits = vec![WebSearchHit {
+            page: 1,
+            snippet: "A sample snippet".into(),
+            page_matches: 1,
+        }];
+        app.search.active_hit_idx = 0;
+
+        // Frame 1 lays out the new floating Areas; Frame 2 has settled AccessKit nodes.
+        let mut warmup = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                let c = ui.ctx().clone();
+                app.show_nav_drawer(&c, &palette);
+                app.show_search_overlay(&c, None, &palette);
+            },
+        );
+        warmup.textures_delta.clear();
+
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ui| {
+                let c = ui.ctx().clone();
+                app.show_nav_drawer(&c, &palette);
+                app.show_search_overlay(&c, None, &palette);
+            },
+        );
+        out2.textures_delta.clear();
+        let update2 = out2
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("drawer/search accesskit update");
+
+        let search_label = tr("搜索全文", "Search document");
+        assert!(
+            update2.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::TextInput && n.label() == Some(search_label)
+            }),
+            "web search input should expose localized AccessKit label"
+        );
+        let bm_label = crate::trf!("第 {} 页", "Page {}", 1);
+        assert!(
+            update2.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(bm_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True)
+            }),
+            "web bookmark row should expose Button role, label, and Toggled::True"
+        );
+        let snippet_label = crate::trf!("第 {} 页：{}", "Page {}: {}", 1, "A sample snippet");
+        assert!(
+            update2.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(snippet_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True)
+            }),
+            "web search snippet row should expose Button role, label, and Toggled::True"
+        );
     }
 }

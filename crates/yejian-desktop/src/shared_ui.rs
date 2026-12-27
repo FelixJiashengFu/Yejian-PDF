@@ -8,6 +8,7 @@ use eframe::egui::{
 use yejian_core::OutlineNode;
 
 use crate::glass::Surface;
+use crate::glass_ui;
 use crate::icons::{IconKind, paint_icon};
 use crate::style::{YejianPalette, floating_glass};
 
@@ -293,7 +294,6 @@ pub fn render_outline_tree(
     ui: &mut egui::Ui,
     nodes: &[OutlineNode],
     active_page: Option<u32>,
-    pointing_hand_on_hover: bool,
     palette: &YejianPalette,
     is_toggled: &impl Fn(&str) -> bool,
 ) -> OutlineTreeResponse {
@@ -303,7 +303,6 @@ pub fn render_outline_tree(
         render_outline_node(
             ui,
             active_page,
-            pointing_hand_on_hover,
             node,
             &path,
             0,
@@ -319,7 +318,6 @@ pub fn render_outline_tree(
 fn render_outline_node(
     ui: &mut egui::Ui,
     active_page: Option<u32>,
-    pointing_hand_on_hover: bool,
     node: &OutlineNode,
     path: &str,
     depth: usize,
@@ -334,86 +332,91 @@ fn render_outline_node(
     let is_current = matches!((node.page, active_page), (Some(p), Some(a)) if p == a);
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         let indent = (depth as f32 * 12.0).min(48.0);
         if indent > 0.0 {
             ui.add_space(indent);
         }
 
         if has_children {
-            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-            paint_icon(
-                ui.painter(),
-                cr.shrink(3.5),
-                if is_expanded {
-                    IconKind::ChevronDown
-                } else {
-                    IconKind::ChevronRight
-                },
-                palette.text_muted,
-            );
-            if cresp.clicked() {
-                response.toggle_path = Some(path.to_string());
+            let disclosure_label = if is_expanded {
+                crate::trf!("收起「{}」", "Collapse {}", node.title)
+            } else {
+                crate::trf!("展开「{}」", "Expand {}", node.title)
+            };
+            if glass_ui::disclosure_button(ui, is_expanded, &disclosure_label, palette)
+                .on_hover_text(&disclosure_label)
+                .clicked()
+            {
+                response.toggle_path = Some(path.to_owned());
             }
         } else {
-            ui.add_space(18.0);
+            ui.add_space(glass_ui::DISCLOSURE_SIZE + ui.spacing().item_spacing.x);
         }
 
         let row_w = (ui.available_width() - 4.0).max(80.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
-        if is_current {
-            ui.painter()
-                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
-            ui.painter().rect_filled(
-                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
-                2,
-                palette.accent,
-            );
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect, 8, palette.card_hover);
-        }
-
-        let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
-        let right_reserve = if page_str.is_empty() {
-            6.0
-        } else {
-            15.0 + 7.0 * page_str.len() as f32
+        let row_label = match node.page {
+            Some(p) => crate::trf!("{}，第 {} 页", "{}, page {}", node.title, p),
+            None => node.title.clone(),
         };
-        let title_clip = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.top()),
-            pos2(
-                (rect.right() - right_reserve).max(rect.left() + 12.0),
-                rect.bottom(),
-            ),
-        );
-        ui.painter().with_clip_rect(title_clip).text(
-            pos2(title_clip.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &node.title,
-            FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
-            if is_current {
-                palette.text_primary
-            } else {
-                palette.text_secondary
+        let resp = glass_ui::nav_row(
+            ui,
+            vec2(row_w, 30.0),
+            &row_label,
+            is_current,
+            palette,
+            |ui, rect, _resp| {
+                if is_current {
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(
+                            pos2(rect.left() + 2.0, rect.center().y),
+                            vec2(3.0, 14.0),
+                        ),
+                        2,
+                        palette.accent,
+                    );
+                }
+
+                let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
+                let right_reserve = if page_str.is_empty() {
+                    6.0
+                } else {
+                    15.0 + 7.0 * page_str.len() as f32
+                };
+                let title_clip = Rect::from_min_max(
+                    pos2(rect.left() + 10.0, rect.top()),
+                    pos2(
+                        (rect.right() - right_reserve).max(rect.left() + 12.0),
+                        rect.bottom(),
+                    ),
+                );
+                ui.painter().with_clip_rect(title_clip).text(
+                    pos2(title_clip.left(), rect.center().y),
+                    Align2::LEFT_CENTER,
+                    &node.title,
+                    FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
+                    if is_current {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    },
+                );
+                if !page_str.is_empty() {
+                    ui.painter().text(
+                        pos2(rect.right() - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        page_str,
+                        FontId::monospace(11.0),
+                        if is_current {
+                            palette.accent
+                        } else {
+                            palette.text_secondary
+                        },
+                    );
+                }
             },
         );
-        if !page_str.is_empty() {
-            ui.painter().text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                page_str,
-                FontId::monospace(11.0),
-                if is_current {
-                    palette.accent
-                } else {
-                    palette.text_secondary
-                },
-            );
-        }
 
-        if pointing_hand_on_hover && resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
         if resp.on_hover_text(&node.title).clicked()
             && let Some(p) = node.page
         {
@@ -427,8 +430,7 @@ fn render_outline_node(
             render_outline_node(
                 ui,
                 active_page,
-                pointing_hand_on_hover,
-                child,
+                    child,
                 &cpath,
                 depth + 1,
                 is_toggled,
@@ -493,24 +495,8 @@ pub fn render_search_snippet_row(
         Some(min_w) => raw_w.max(min_w),
         None => raw_w,
     };
-    let (r, resp) = ui.allocate_exact_size(vec2(row_w, style.row_height), Sense::click());
-    if active && scroll_to_active {
-        resp.scroll_to_me(None);
-    }
-    if !ui.is_rect_visible(r) {
-        return false;
-    }
-    if active || resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(
-            r,
-            8,
-            if active {
-                palette.accent.gamma_multiply(0.13)
-            } else {
-                palette.card_hover
-            },
-        );
-    }
+    let label = crate::trf!("第 {} 页：{}", "Page {}: {}", page_badge.trim_start_matches("P.").split(' ').next().unwrap_or_default(), snippet);
+    let resp = glass_ui::nav_row(ui, vec2(row_w, style.row_height), &label, active, palette, |ui, r, _| {
     let page_rect = ui.painter().text(
         pos2(r.left() + style.badge_left_offset, r.center().y),
         Align2::LEFT_CENTER,
@@ -574,8 +560,9 @@ pub fn render_search_snippet_row(
         galley,
         palette.text_primary,
     );
-    if style.pointing_hand_on_hover && resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    });
+    if active && scroll_to_active {
+        resp.scroll_to_me(None);
     }
     resp.on_hover_text(snippet).clicked()
 }

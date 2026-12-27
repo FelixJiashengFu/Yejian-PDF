@@ -54,11 +54,15 @@ pub fn show_floating_search_bar(
                         palette,
                         28.0,
                     );
-                    let input = ui.add(
+                    let search_label = tr("搜索全文", "Search document");
+                    let input = glass_ui::labeled_text_edit(
+                        ui,
                         egui::TextEdit::singleline(&mut search.query)
                             .desired_width((ui.available_width() - 116.0).max(56.0))
                             .margin(Margin::symmetric(9, 6))
-                            .hint_text(tr("搜索全文", "Search document")),
+                            .hint_text(search_label),
+                        search_label,
+                        palette,
                     );
                     // Single-line edits yield focus on Enter. Reclaim it so repeated
                     // Return / Shift+Return keeps moving through matches.
@@ -258,4 +262,126 @@ fn show_results(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::SearchHitCursor;
+    use eframe::egui::{Rect, vec2};
+
+    fn run_frame(
+        ctx: &egui::Context,
+        viewport: Rect,
+        time: f64,
+        ui_fn: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                time: Some(time),
+                ..Default::default()
+            },
+            ui_fn,
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn has_accent_focus_ring(
+        shapes: &[egui::epaint::ClippedShape],
+        palette: &YejianPalette,
+    ) -> bool {
+        fn visit(shape: &egui::Shape, accent: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => {
+                    r.stroke.color == accent && (r.stroke.width - 2.0).abs() < 0.01
+                }
+                egui::Shape::Vec(v) => v.iter().any(|s| visit(s, accent)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, palette.accent))
+    }
+
+    #[test]
+    fn floating_search_bar_exposes_labeled_input_and_accessible_snippet_rows() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(true);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let mut search = SearchState {
+            open: true,
+            focus_requested: true,
+            query: "PDF".into(),
+            last_executed_query: "PDF".into(),
+            request_id: 1,
+            show_snippets: true,
+            active_hit_idx: 0,
+            flat_hits: vec![
+                SearchHitCursor {
+                    page: 2,
+                    match_index_on_page: 0,
+                    snippet: "First PDF match".into(),
+                },
+                SearchHitCursor {
+                    page: 5,
+                    match_index_on_page: 0,
+                    snippet: "Second PDF match".into(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Frame 1 settles the new floating Area; Frame 2 requests focus; Frame 3 paints full-opacity focus ring.
+        search.focus_requested = false;
+        let _ = run_frame(&ctx, viewport, 0.0, |ui| {
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, false, 0.0, 48.0, &palette);
+        });
+        search.focus_requested = true;
+        let out = run_frame(&ctx, viewport, 0.5, |ui| {
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, false, 0.0, 48.0, &palette);
+        });
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit update");
+
+        let expected_input_label = tr("搜索全文", "Search document");
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::TextInput
+                    && n.label() == Some(expected_input_label)
+            }),
+            "desktop search input should expose localized AccessKit label"
+        );
+
+        let active_label = crate::trf!("第 {} 页：{}", "Page {}: {}", 2, "First PDF match");
+        let inactive_label = crate::trf!("第 {} 页：{}", "Page {}: {}", 5, "Second PDF match");
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(active_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True)
+            }),
+            "active desktop snippet row should expose Button role, localized name, and Toggled::True"
+        );
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(inactive_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::False)
+            }),
+            "inactive desktop snippet row should expose Button role, localized name, and Toggled::False"
+        );
+
+        let focused = run_frame(&ctx, viewport, 1.0, |ui| {
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, false, 0.0, 48.0, &palette);
+        });
+        assert!(
+            has_accent_focus_ring(&focused.shapes, &palette),
+            "focused desktop search input should paint focus ring"
+        );
+    }
 }
