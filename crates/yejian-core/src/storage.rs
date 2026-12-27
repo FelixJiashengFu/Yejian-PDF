@@ -269,6 +269,9 @@ pub struct GlobalPreferences {
     /// Position and size of the focus timer window: [x, y, width, height] in points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer_rect: Option<[f32; 4]>,
+    /// Interface chrome zoom factor (`1.0..=2.0`), independent of PDF page zoom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_scale: Option<f32>,
 }
 
 fn default_background_id() -> String {
@@ -314,6 +317,7 @@ impl Default for GlobalPreferences {
             brand_collapsed: None,
             single_key_shortcuts: None,
             timer_rect: None,
+            ui_scale: None,
         }
     }
 }
@@ -344,6 +348,7 @@ pub struct GlobalPreferencesPatch {
     pub brand_collapsed: Option<bool>,
     pub single_key_shortcuts: Option<bool>,
     pub timer_rect: Option<[f32; 4]>,
+    pub ui_scale: Option<f32>,
 }
 
 /// Top-level JSON structure of `reading-memory.json` (`version: 1`).
@@ -587,6 +592,11 @@ impl ReadingMemoryStore {
             }
             if let Some(v) = patch.timer_rect {
                 p.timer_rect = Some(v);
+            }
+            if let Some(v) = patch.ui_scale
+                && v.is_finite()
+            {
+                p.ui_scale = Some(v.clamp(1.0, 2.0));
             }
             p.updated_at = now_iso8601();
 

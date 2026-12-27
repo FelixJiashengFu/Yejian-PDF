@@ -49,6 +49,7 @@ pub struct PetSnapshot {
 pub enum A11yDrawerTab {
     Backdrop,
     Ink,
+    Clarity,
     Interface,
 }
 
@@ -353,6 +354,7 @@ pub const fn drawer_tab_element_id(tab: A11yDrawerTab) -> &'static str {
     match tab {
         A11yDrawerTab::Backdrop => "yejian_a11y_tab_backdrop",
         A11yDrawerTab::Ink => "yejian_a11y_tab_ink",
+        A11yDrawerTab::Clarity => "yejian_a11y_tab_clarity",
         A11yDrawerTab::Interface => "yejian_a11y_tab_interface",
     }
 }
@@ -792,6 +794,11 @@ impl A11yBridge {
                         A11yDrawerTab::Ink,
                     ),
                     (
+                        "yejian_a11y_tab_clarity",
+                        "yejian_a11y_panel_clarity",
+                        A11yDrawerTab::Clarity,
+                    ),
+                    (
                         "yejian_a11y_tab_interface",
                         "yejian_a11y_panel_interface",
                         A11yDrawerTab::Interface,
@@ -847,6 +854,13 @@ impl A11yBridge {
                     }
                     self.attach_roving_keydown(&ink_group, roving);
                 }
+            }
+
+            if let Some(clarity_panel) =
+                self.ensure_el(&drawer, "div", "yejian_a11y_panel_clarity", None)
+            {
+                let _ = clarity_panel.set_attribute("role", "tabpanel");
+                let _ = clarity_panel.set_attribute("aria-labelledby", "yejian_a11y_tab_clarity");
             }
 
             if let Some(iface) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_interface", None) {
@@ -1438,6 +1452,7 @@ impl A11yBridge {
         let tab_specs = [
             ("yejian_a11y_tab_backdrop", A11yDrawerTab::Backdrop, "背景", "Backdrop"),
             ("yejian_a11y_tab_ink", A11yDrawerTab::Ink, "纸墨", "Ink"),
+            ("yejian_a11y_tab_clarity", A11yDrawerTab::Clarity, "清晰", "Clarity"),
             ("yejian_a11y_tab_interface", A11yDrawerTab::Interface, "界面", "Interface"),
         ];
         let active_tab_idx = tab_specs
@@ -1488,6 +1503,10 @@ impl A11yBridge {
                     let _ = btn.set_attribute("tabindex", roving_tabindex(idx, active_ink_idx));
                 }
             }
+        }
+
+        if let Some(clarity_panel) = self.el("yejian_a11y_panel_clarity") {
+            set_hidden(&clarity_panel, s.drawer_tab != A11yDrawerTab::Clarity);
         }
 
         if let Some(iface) = self.el("yejian_a11y_panel_interface") {

@@ -1017,6 +1017,10 @@ pub fn build_tools_list() -> Value {
                 "type": "boolean",
                 "description": "Smart Image Preservation keeping raster figures vivid (default true)"
             })),
+            ("smart_diagram_adaptive", json!({
+                "type": "boolean",
+                "description": "Soften white chart backgrounds into dark paper while preserving colored data lines (default false)"
+            })),
             ("contrast", json!({
                 "type": "number",
                 "minimum": 0.7,
@@ -1193,11 +1197,13 @@ pub fn build_tools_list() -> Value {
             ("dim_percent", json!({ "type": "number", "minimum": 0, "maximum": 60, "description": "Background dimming 0-60%" })),
             ("blur_px", json!({ "type": "number", "minimum": 0, "maximum": 16, "description": "Background blur 0-16px" })),
             ("preserve_images", json!({ "type": "boolean", "description": "Smart Image Preservation flag" })),
+            ("smart_diagram_adaptive", json!({ "type": "boolean", "description": "Adaptive diagram background softening flag" })),
             ("contrast", json!({ "type": "number", "minimum": 0.7, "maximum": 1.5, "description": "Contrast multiplier 0.7-1.5" })),
             ("gamma", json!({ "type": "number", "minimum": 0.7, "maximum": 1.4, "description": "Gamma curve 0.7-1.4" })),
             ("sharpen", json!({ "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Sharpen strength 0.0-1.0" })),
             ("rotation", json!({ "type": "integer", "enum": [0, 90, 180, 270], "description": "View rotation in degrees" })),
             ("language", json!({ "type": "string", "description": "Interface language preference (zh-CN or en)" })),
+            ("ui_scale", json!({ "type": "number", "minimum": 1.0, "maximum": 2.0, "description": "Interface chrome scale 1.0-2.0" })),
             ("note", json!({ "type": "string", "description": "Optional short note" })),
         ], &[]),
         "_meta": app_only_meta()
