@@ -110,12 +110,7 @@ impl Garden {
     pub(super) fn buddy(&mut self, ctx: &Context, p: &YejianPalette, space: Rect) {
         let now = now_ms();
         ctx.request_repaint_after(Duration::from_secs(60));
-        if self
-            .home
-            .hidden_on
-            .as_ref()
-            .is_some_and(|day| *day == local_day(now))
-        {
+        if self.home.is_hidden_today(now) {
             return;
         }
         let Some(s) = self.home.pet.as_ref().map(|s| s.at(now)) else {
@@ -134,21 +129,10 @@ impl Garden {
             )
         });
         let pinching = multi.is_some() && owns_zoom(ctx);
-        let suppress = self.motion.pinch || pinching;
-        self.motion.pinch = suppress && down;
-        if pinching || anchor.is_some_and(|pos| hit(ctx, pos, ICON)) && multi.is_none() {
-            let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
-            let factor = ctx.input_mut(|i| {
-                let wheel = std::mem::take(&mut i.smooth_scroll_delta);
-                if !pinching && i.zoom_delta() == 1. {
-                    (speed * wheel.y).exp()
-                } else {
-                    i.zoom_delta()
-                }
-            });
-            if let Some(at) = multi.map(|t| t.center_pos).or(anchor) {
-                scale_at(bounds, &mut self.home.buddy, factor, at);
-            }
+        let active = pinching || multi.is_none() && anchor.is_some_and(|pos| hit(ctx, pos, ICON));
+        let (factor, suppress) = read_zoom_gesture(ctx, &mut self.motion.pinch, active, false);
+        if active && let Some(at) = multi.map(|t| t.center_pos).or(anchor) {
+            scale_at(bounds, &mut self.home.buddy, factor, at);
         }
         if ctx.input(|i| !i.events.is_empty()) {
             self.motion.awake = time;

@@ -8,8 +8,8 @@ mod games;
 mod life;
 pub use life::OpenPages;
 use life::dew_tag;
-#[allow(unused_imports)] // The browser mirrors these for screen readers.
-pub(crate) use life::{outfit_name, wish_text};
+#[allow(unused_imports)] // The browser mirrors this for screen readers.
+pub(crate) use life::wish_text;
 #[path = "pet/lines.rs"]
 mod lines;
 #[path = "pet/scene.rs"]
@@ -29,6 +29,47 @@ use std::time::Duration;
 use yejian_core::pet::{
     Action, DAILY_LIMIT, Home, Kind, Mood, Outfit, Pet, Refusal, Snack, local_day,
 };
+
+pub(crate) const GARDEN_TITLE: (&str, &str) = ("宠物花园", "Pet garden");
+pub(crate) const SHOW_BUDDY_LABEL: (&str, &str) = ("显示陪读伙伴", "Show reading buddy");
+pub(crate) const REDUCE_MOTION_LABEL: (&str, &str) = ("减少动态效果", "Reduce motion");
+
+/// Read wheel and pinch zoom for an active pet view, consuming scroll input
+/// only when `active` is true, and update the tap-suppression latch.
+fn read_zoom_gesture(
+    ctx: &egui::Context,
+    latch: &mut bool,
+    active: bool,
+    suppress_on_zoom: bool,
+) -> (f32, bool) {
+    let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
+    let (factor, multi, down) = ctx.input_mut(|i| {
+        let multi = i.multi_touch().is_some();
+        let factor = if active {
+            // Consume wheel input before outer scroll areas, even at a zoom limit.
+            // Ctrl-wheel is already reflected in zoom_delta.
+            let wheel = std::mem::take(&mut i.smooth_scroll_delta);
+            let zoom = i.zoom_delta();
+            if zoom == 1. && !multi {
+                (speed * wheel.y).exp()
+            } else {
+                zoom
+            }
+        } else {
+            1.
+        };
+        (factor, multi, i.pointer.primary_down() || i.any_touches())
+    });
+    // A pinch can end with one finger still down and a synthetic click.
+    let trigger = if suppress_on_zoom {
+        multi || factor != 1.
+    } else {
+        multi && active
+    };
+    let suppress = *latch || trigger;
+    *latch = suppress && down;
+    (factor, suppress)
+}
 
 #[derive(Default)]
 pub struct Garden {
@@ -258,7 +299,7 @@ impl Garden {
                 ui.spacing_mut().item_spacing = vec2(8., 8.);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tr("宠物花园", "Pet garden"))
+                        RichText::new(tr(GARDEN_TITLE.0, GARDEN_TITLE.1))
                             .font(kai(23.))
                             .color(p.text_primary),
                     );
@@ -666,23 +707,16 @@ impl Garden {
         );
         let time = ui.input(|i| i.time);
         ui.horizontal_wrapped(|ui| {
-            let sleep = if s.asleep {
-                tr("叫醒", "Wake")
+            let sleep_action = if s.asleep {
+                Action::Wake
             } else {
-                tr("睡觉", "Sleep")
+                Action::Sleep
             };
             for (text, act) in [
-                (tr("摸摸", "Pat"), Some(Action::Pat)),
+                (Action::Pat.name(is_en()), Some(Action::Pat)),
                 (tr("喂食", "Feed"), None),
-                (tr("玩耍", "Play"), Some(Action::Play)),
-                (
-                    sleep,
-                    Some(if s.asleep {
-                        Action::Wake
-                    } else {
-                        Action::Sleep
-                    }),
-                ),
+                (Action::Play.name(is_en()), Some(Action::Play)),
+                (sleep_action.name(is_en()), Some(sleep_action)),
             ] {
                 let enabled = !(s.asleep && matches!(act, None | Some(Action::Play)));
                 if ui
@@ -700,14 +734,8 @@ impl Garden {
             }
         });
         if self.feeding {
-            for (snack, label) in [
-                (Snack::Cookie, tr("苯环饼干", "Benzene cookie")),
-                (Snack::Jelly, tr("水分子果冻", "Water jelly")),
-                (Snack::Candy, tr("富勒烯糖球", "Buckyball candy")),
-                (Snack::Cake, tr("草莓蛋糕", "Strawberry cake")),
-                (Snack::Cocoa, tr("热可可", "Hot cocoa")),
-                (Snack::Star, tr("星星糖", "Star candy")),
-            ] {
+            for snack in Snack::ALL {
+                let label = snack.name(is_en());
                 let price = snack.price();
                 let (food, joy, energy) = snack.benefits();
                 let (area, r) =
@@ -850,17 +878,16 @@ impl Garden {
         });
         let mut enabled = !self.home.hide_buddy;
         if ui
-            .checkbox(&mut enabled, tr("显示陪读伙伴", "Show reading buddy"))
+            .checkbox(
+                &mut enabled,
+                tr(SHOW_BUDDY_LABEL.0, SHOW_BUDDY_LABEL.1),
+            )
             .changed()
         {
             self.home.hide_buddy = !enabled;
             self.home.hidden_on = None;
         }
-        if self
-            .home
-            .hidden_on
-            .as_ref()
-            .is_some_and(|day| *day == local_day(now_ms()))
+        if self.home.is_hidden_today(now_ms())
             && ui
                 .link(tr("恢复今天的陪读", "Show buddy again today"))
                 .clicked()
@@ -880,7 +907,7 @@ impl Garden {
         }
         ui.checkbox(
             &mut self.home.reduce_motion,
-            tr("减少动态效果", "Reduce motion"),
+            tr(REDUCE_MOTION_LABEL.0, REDUCE_MOTION_LABEL.1),
         );
         let c = &s.count;
         ui.label(
