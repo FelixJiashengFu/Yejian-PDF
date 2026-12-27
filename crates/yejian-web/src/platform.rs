@@ -68,30 +68,33 @@ pub fn pick_file(inbox: &Inbox, _ctx: &egui::Context) {
     ));
 }
 
-/// Download the bundled sample book.
+/// Fetch bytes from a URL relative to `index.html`.
 #[cfg(target_arch = "wasm32")]
-pub fn fetch_sample(inbox: &Inbox, ctx: &egui::Context) {
+async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen_futures::JsFuture;
 
+    let window = web_sys::window().ok_or("no window")?;
+    let resp = JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let resp: web_sys::Response = resp.dyn_into().map_err(|e| format!("{e:?}"))?;
+    if !resp.ok() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+}
+
+/// Download the bundled sample book.
+#[cfg(target_arch = "wasm32")]
+pub fn fetch_sample(inbox: &Inbox, ctx: &egui::Context) {
     let inbox = inbox.clone();
     let ctx = ctx.clone();
     wasm_bindgen_futures::spawn_local(async move {
-        let result: Result<Vec<u8>, String> = async {
-            let window = web_sys::window().ok_or("no window")?;
-            let resp = JsFuture::from(window.fetch_with_str(SAMPLE_FILE))
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-            let resp: web_sys::Response = resp.dyn_into().map_err(|e| format!("{e:?}"))?;
-            if !resp.ok() {
-                return Err(format!("HTTP {}", resp.status()));
-            }
-            let buf = JsFuture::from(resp.array_buffer().map_err(|e| format!("{e:?}"))?)
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-            Ok(js_sys::Uint8Array::new(&buf).to_vec())
-        }
-        .await;
+        let result = fetch_bytes(SAMPLE_FILE).await;
         inbox.push(match result {
             Ok(bytes) => Incoming::Loaded {
                 name: SAMPLE_FILE.to_string(),
@@ -209,6 +212,30 @@ export function download(filename, content, mime) {
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(catch)]
     pub fn download(filename: &str, content: &[u8], mime: &str) -> Result<(), wasm_bindgen::JsValue>;
+}
+
+/// Fetch a static asset relative to `index.html` and trigger a browser download.
+#[cfg(target_arch = "wasm32")]
+pub fn download_static_asset(
+    url: String,
+    filename: String,
+    mime: &'static str,
+    ctx: egui::Context,
+    error_slot: Arc<Mutex<Option<String>>>,
+    error_msg: String,
+) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let ok = match fetch_bytes(&url).await {
+            Ok(bytes) => download(&filename, &bytes, mime).is_ok(),
+            Err(_) => false,
+        };
+        if !ok {
+            if let Ok(mut slot) = error_slot.lock() {
+                *slot = Some(error_msg);
+            }
+            ctx.request_repaint();
+        }
+    });
 }
 
 #[cfg(test)]

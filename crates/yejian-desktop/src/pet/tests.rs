@@ -184,6 +184,25 @@ fn every_portrait_and_model_is_bundled() {
 }
 
 #[test]
+fn every_mascot_maps_to_an_existing_glb_asset_path() {
+    let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yejian-desktop/assets");
+    for kind in Kind::ALL {
+        let rel = model_asset_path(kind);
+        assert!(rel.starts_with("pet/") && rel.ends_with(".glb"), "unexpected path: {rel}");
+        let disk_path = assets_dir.join(&rel);
+        let bytes = std::fs::read(&disk_path)
+            .unwrap_or_else(|e| panic!("missing GLB asset {}: {e}", disk_path.display()));
+        assert_eq!(&bytes[..4], b"glTF");
+        assert_eq!(
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize,
+            bytes.len()
+        );
+        let (_, _, bundled) = assets(kind);
+        assert_eq!(bytes, bundled);
+    }
+}
+
+#[test]
 fn buddy_can_visit_hide_and_resume_without_losing_progress() {
     let mut test = TestGarden::new(1024., 760.);
     test.click("领养", "Adopt");
