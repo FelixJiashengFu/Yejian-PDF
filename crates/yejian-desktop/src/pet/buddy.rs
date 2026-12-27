@@ -121,6 +121,30 @@ fn move_to(bounds: Rect, layout: &mut BuddyLayout, min: Pos2) {
 
 const BUBBLE_GAP: f32 = 6.;
 
+/// On a compact screen a large, centered buddy can leave no room on any
+/// side. Fit just the on-screen portrait for the duration of the popover;
+/// closing it restores the exact position and scale saved by the reader.
+fn fit_beside_bubble(icon: Rect, screen: Rect, bounds: Rect, bubble: Vec2) -> Rect {
+    let gap = BUBBLE_GAP + 2.;
+    if icon.top() - screen.top() >= bubble.y + gap
+        || screen.bottom() - icon.bottom() >= bubble.y + gap
+        || icon.left() - screen.left() >= bubble.x + gap
+        || screen.right() - icon.right() >= bubble.x + gap
+    {
+        return icon;
+    }
+    let mut room = bounds;
+    if icon.center().y < screen.center().y {
+        room.max.y = room.bottom().min(screen.bottom() - bubble.y - gap);
+    } else {
+        room.min.y = room.top().max(screen.top() + bubble.y + gap);
+    }
+    let side = room.height().min(icon.height()).max(1.);
+    let left = (icon.center().x - side / 2.).clamp(screen.left(), (screen.right() - side).max(screen.left()));
+    let top = icon.top().clamp(room.top(), (room.bottom() - side).max(room.top()));
+    Rect::from_min_size(pos2(left, top), Vec2::splat(side))
+}
+
 fn place_bubble(
     icon: Rect,
     screen: Rect,
@@ -363,8 +387,23 @@ impl Garden {
         } else {
             self.motion.elapsed(time)
         };
+        let screen = ctx.content_rect().shrink(8.);
+        let max_bubble_h = (screen.height() - 112.).max(88.);
+        let bubble_size = if self.bubble {
+            let mut size = ctx
+                .memory(|m| m.area_rect(Id::unique(BUBBLE)))
+                .map(|r| r.size())
+                .unwrap_or_else(|| vec2(272_f32.min(screen.width()), 236.));
+            size.y = size.y.min(max_bubble_h);
+            size
+        } else {
+            Vec2::ZERO
+        };
         let layout = &mut self.home.buddy;
-        let icon = icon_rect(bounds, *layout);
+        let mut icon = icon_rect(bounds, *layout);
+        if self.bubble {
+            icon = fit_beside_bubble(icon, screen, bounds, bubble_size);
+        }
         let mut dragging_now = false;
         let response = egui::Area::new(Id::unique(ICON))
             .order(Order::Foreground)
@@ -492,11 +531,6 @@ impl Garden {
             }
             return;
         }
-        let screen = ctx.content_rect().shrink(8.);
-        let bubble_size = ctx
-            .memory(|m| m.area_rect(Id::unique(BUBBLE)))
-            .map(|r| r.size())
-            .unwrap_or_else(|| vec2(270_f32.min(screen.width()), 180.));
         let (side, pivot, at) = place_bubble(icon, screen, bubble_size, self.motion.bubble_side);
         self.motion.bubble_side = Some(side);
         let layout_before_bubble = self.home.buddy;
@@ -508,22 +542,27 @@ impl Garden {
             .movable(false)
             .show(ctx, |ui| {
                 dialog_frame(p).show(ui, |ui| {
-                    ui.set_width(234_f32.min(screen.width() - 40.));
-                    ui.label(
-                        RichText::new(format!("{} · {}", s.name, mood_name(mood))).strong(),
-                    );
-                    ui.label(lines::line(&s, self.seed));
-                    ui.add_space(3.);
-                    self.size_controls(ui, p);
-                    ui.horizontal_wrapped(|ui| {
-                        if glass_ui::button(ui, tr("去小窝", "Visit"), true, p).clicked() {
-                            self.visit();
-                        }
-                        if ui.link(tr("今天先收起", "Hide for today")).clicked() {
-                            self.home.hidden_on = Some(local_day(now));
-                            self.bubble = false;
-                        }
-                    });
+                    ui.set_width(234_f32.min((screen.width() - 40.).max(64.)));
+                    egui::ScrollArea::vertical()
+                        .id_salt("buddy-settings")
+                        .max_height((max_bubble_h - 40.).max(48.))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", s.name, mood_name(mood))).strong(),
+                            );
+                            ui.label(lines::line(&s, self.seed));
+                            ui.add_space(3.);
+                            self.size_controls(ui, p);
+                            ui.horizontal_wrapped(|ui| {
+                                if glass_ui::button(ui, tr("去小窝", "Visit"), true, p).clicked() {
+                                    self.visit();
+                                }
+                                if ui.link(tr("今天先收起", "Hide for today")).clicked() {
+                                    self.home.hidden_on = Some(local_day(now));
+                                    self.bubble = false;
+                                }
+                            });
+                        });
                 });
             });
         if self.home.buddy != layout_before_bubble {

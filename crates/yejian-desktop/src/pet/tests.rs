@@ -576,6 +576,29 @@ fn options_bubble_stays_disjoint_from_buddy_up_to_400_percent() {
     );
 }
 
+#[test]
+fn compact_buddy_options_leave_the_portrait_visible_without_resizing_the_save() {
+    let mut t = TestGarden::with_buddy();
+    t.screen = Rect::from_min_size(Pos2::ZERO, vec2(320., 390.));
+    t.garden.home.buddy = yejian_core::pet::BuddyLayout { scale: 4., x: 0.5, y: 0.5 };
+    let saved = t.garden.home.buddy;
+    t.garden.bubble = true;
+    for _ in 0..6 {
+        t.frame(vec![]);
+    }
+    let icon = t.buddy_rect();
+    let bubble = t.ctx.memory(|m| m.area_rect(egui::Id::unique("yejian-pet-bubble"))).unwrap();
+    assert!(t.screen.contains_rect(bubble), "{bubble:?}");
+    assert!(!icon.intersects(bubble), "icon={icon:?}, bubble={bubble:?}");
+    assert_eq!(t.garden.home.buddy, saved);
+    t.garden.bubble = false;
+    for _ in 0..3 {
+        t.frame(vec![]);
+    }
+    assert!((t.buddy_rect().width() - 240.).abs() < 1.);
+    assert_eq!(t.garden.home.buddy, saved);
+}
+
 fn with_dew(dew: u32) -> TestGarden {
     let mut t = TestGarden::new(1024., 760.);
     t.click("领养", "Adopt");
