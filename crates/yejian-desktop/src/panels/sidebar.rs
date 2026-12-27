@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind,
     Ui, Vec2, pos2, vec2,
 };
-use yejian_core::{OutlineNode, RenderPageRequest, ThemeRenderOptions};
+use yejian_core::{RenderPageRequest, ThemeRenderOptions};
 
 use crate::cache::{CachedTexture, LruCache, ThumbCacheKey, theme_signature};
 use crate::glass_ui::{self, Seg};
@@ -378,174 +378,30 @@ fn show_outline_tab(
     actions: &mut Vec<SidebarAction>,
 ) {
     // The chapter being read: the last outline entry starting on or before the current page.
-    let reading_page = outline_reading_page(&tab.outline, tab.current_page);
+    let reading_page = crate::shared_ui::outline_reading_page(&tab.outline, tab.current_page);
     egui::ScrollArea::vertical()
         .id_salt(("yejian_outline_scroll", tab.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (idx, node) in tab.outline.iter().enumerate() {
-                let path = format!("{idx}");
-                render_outline_node(
-                    ui,
-                    tab.id,
-                    reading_page,
-                    node,
-                    &path,
-                    0,
-                    outline_expanded,
-                    palette,
-                    actions,
-                );
-            }
-        });
-}
-
-/// Start page of the outline entry that contains `current_page` (0 when none does).
-fn outline_reading_page(nodes: &[OutlineNode], current_page: u32) -> u32 {
-    fn walk(nodes: &[OutlineNode], current_page: u32, best: &mut u32) {
-        for n in nodes {
-            if let Some(p) = n.page
-                && p <= current_page
-                && p >= *best
-            {
-                *best = p;
-            }
-            walk(&n.children, current_page, best);
-        }
-    }
-    let mut best = 0;
-    walk(nodes, current_page, &mut best);
-    best
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_outline_node(
-    ui: &mut Ui,
-    doc_id: u64,
-    current_page: u32,
-    node: &OutlineNode,
-    path: &str,
-    depth: usize,
-    expanded_set: &mut OutlineExpandedSet,
-    palette: &YejianPalette,
-    actions: &mut Vec<SidebarAction>,
-) {
-    let has_children = !node.children.is_empty();
-    let key = (doc_id, path.to_string());
-    // Auto-expand top-level chapters by default unless user collapsed them
-    let is_expanded = if depth == 0 {
-        !expanded_set.contains(&key)
-    } else {
-        expanded_set.contains(&key)
-    };
-    let is_current = node.page == Some(current_page);
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        let indent = (depth as f32 * 12.0).min(48.0);
-        if indent > 0.0 {
-            ui.add_space(indent);
-        }
-
-        if has_children {
-            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-            paint_icon(
-                ui.painter(),
-                cr.shrink(3.5),
-                if is_expanded {
-                    IconKind::ChevronDown
-                } else {
-                    IconKind::ChevronRight
-                },
-                palette.text_muted,
+            let resp = crate::shared_ui::render_outline_tree(
+                ui,
+                &tab.outline,
+                Some(reading_page),
+                false,
+                palette,
+                &|path| outline_expanded.contains(&(tab.id, path.to_string())),
             );
-            if cresp.clicked() {
-                if expanded_set.contains(&key) {
-                    expanded_set.remove(&key);
-                } else {
-                    expanded_set.insert(key);
+            if let Some(path) = resp.toggle_path {
+                let key = (tab.id, path);
+                if !outline_expanded.remove(&key) {
+                    outline_expanded.insert(key);
                 }
             }
-        } else {
-            ui.add_space(18.0);
-        }
-
-        let row_w = (ui.available_width() - 4.0).max(80.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 30.0), Sense::click());
-        if is_current {
-            ui.painter()
-                .rect_filled(rect, 8, palette.accent.gamma_multiply(0.12));
-            ui.painter().rect_filled(
-                Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(3.0, 14.0)),
-                2,
-                palette.accent,
-            );
-        } else if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect, 8, palette.card_hover);
-        }
-
-        let page_str = node.page.map(|p| p.to_string()).unwrap_or_default();
-        let right_reserve = if page_str.is_empty() {
-            6.0
-        } else {
-            15.0 + 7.0 * page_str.len() as f32
-        };
-        let title_clip = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.top()),
-            pos2(
-                (rect.right() - right_reserve).max(rect.left() + 12.0),
-                rect.bottom(),
-            ),
-        );
-        ui.painter().with_clip_rect(title_clip).text(
-            pos2(title_clip.left(), rect.center().y),
-            Align2::LEFT_CENTER,
-            &node.title,
-            FontId::proportional(if depth == 0 { 13.0 } else { 12.5 }),
-            if is_current {
-                palette.text_primary
-            } else {
-                palette.text_secondary
-            },
-        );
-        if !page_str.is_empty() {
-            ui.painter().text(
-                pos2(rect.right() - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                page_str,
-                FontId::monospace(11.0),
-                if is_current {
-                    palette.accent
-                } else {
-                    palette.text_secondary
-                },
-            );
-        }
-
-        if resp.on_hover_text(&node.title).clicked()
-            && let Some(p) = node.page
-        {
-            actions.push(SidebarAction::JumpToPage(p));
-        }
-    });
-
-    if has_children && is_expanded {
-        for (i, child) in node.children.iter().enumerate() {
-            let cpath = format!("{path}.{i}");
-            render_outline_node(
-                ui,
-                doc_id,
-                current_page,
-                child,
-                &cpath,
-                depth + 1,
-                expanded_set,
-                palette,
-                actions,
-            );
-        }
-    }
+            if let Some(page) = resp.jump_page {
+                actions.push(SidebarAction::JumpToPage(page));
+            }
+        });
 }
 
 fn show_bookmarks_and_notes_tab(
