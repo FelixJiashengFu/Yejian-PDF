@@ -229,7 +229,9 @@ pub struct DevArgs {
     pub appearance: bool,
     pub interface: bool,
     pub flight: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     pub window: Option<[f32; 2]>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub screenshot: Option<PathBuf>,
     pub pen: bool,
 }
@@ -839,6 +841,12 @@ impl WebReaderApp {
 
     fn theme_render_key(&self) -> ThemeRenderKey {
         ThemeRenderKey::from_options(&self.theme_render_options())
+    }
+
+    fn reset_clarity(&mut self) {
+        self.settings.contrast = 1.;
+        self.settings.gamma = 1.;
+        self.settings.sharpen = 0.;
     }
 
     fn reset_appearance_to_defaults(&mut self) {
@@ -2357,6 +2365,13 @@ impl WebReaderApp {
                     self.pages
                         .retain(|_, t| matches!(t, PageRenderState::Ready(p) if p.theme_key == want_key));
                 }
+                A11yAction::PreserveImages(v) => self.settings.preserve_images = v,
+                A11yAction::AdaptDiagrams(v) => self.settings.smart_diagram_adaptive = v,
+                A11yAction::SetContrast(v) => self.settings.contrast = v.clamp(70, 150) as f32 / 100.,
+                A11yAction::SetGamma(v) => self.settings.gamma = v.clamp(70, 140) as f32 / 100.,
+                A11yAction::SetSharpen(v) => self.settings.sharpen = v.min(100) as f32 / 100.,
+                A11yAction::ResetClarity => self.reset_clarity(),
+                A11yAction::SelectTone(tone) => self.settings.ui_tone = tone,
                 A11yAction::SelectLang(lang) => {
                     self.settings.lang = lang.id().into();
                     crate::i18n::set_lang(lang);
@@ -3086,6 +3101,11 @@ impl WebReaderApp {
             drawer_tab: self.drawer_tab.into(),
             background_id: self.settings.background.clone(),
             ink_id: self.settings.ink.clone(),
+            preserve_images: self.settings.preserve_images,
+            adapt_diagrams: self.settings.smart_diagram_adaptive,
+            clarity_percent: [self.settings.contrast, self.settings.gamma, self.settings.sharpen]
+                .map(|v| (v * 100.).round() as u32),
+            tone: self.settings.ui_tone,
             ui_scale_percent: (self.settings.ui_scale * 100.0).round() as u32,
             script_subtitle: self.settings.script_subtitle,
             pencil_writes: self.settings.pencil_writes,
@@ -4592,9 +4612,7 @@ impl WebReaderApp {
             ui.add_space(8.0);
             if glass_ui::button(ui, tr("重置清晰度参数", "Reset clarity"), false, palette).clicked()
             {
-                self.settings.contrast = 1.0;
-                self.settings.gamma = 1.0;
-                self.settings.sharpen = 0.0;
+                self.reset_clarity();
                 changed = true;
             }
         });
@@ -7001,6 +7019,27 @@ mod tests {
                 .is_some(),
             "global loading pill must render even when self.doc.is_some()"
         );
+    }
+
+    #[test]
+    fn keyboard_clarity_controls_change_render_keys_and_reset_independently() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.handle_a11y_actions(&ctx, vec![
+            A11yAction::SelectDrawerTab(A11yDrawerTab::Clarity),
+            A11yAction::SetContrast(900), A11yAction::SetGamma(18), A11yAction::SetSharpen(25),
+            A11yAction::AdaptDiagrams(true), A11yAction::SelectTone(UiTone::Dark),
+        ]);
+        let changed = app.theme_render_key();
+        app.sync_a11y();
+        assert_eq!(app.a11y.last_snapshot().unwrap().clarity_percent, [150, 70, 25]);
+        app.handle_a11y_actions(&ctx, vec![A11yAction::ResetClarity]);
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert_eq!(snap.clarity_percent, [100, 100, 0]);
+        assert!(snap.adapt_diagrams);
+        assert_eq!(snap.tone, UiTone::Dark);
+        assert_ne!(app.theme_render_key(), changed);
     }
 
     #[test]

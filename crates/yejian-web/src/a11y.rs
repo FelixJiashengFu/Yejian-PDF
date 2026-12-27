@@ -133,6 +133,16 @@ pub enum PetControl {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn tone_buttons() -> [(&'static str, yejian_core::UiTone, &'static str, &'static str); 3] {
+    use yejian_core::UiTone;
+    [
+        ("yejian_tone_auto", UiTone::Auto, "自动界面", "Automatic interface"),
+        ("yejian_tone_light", UiTone::Light, "浅色界面", "Light interface"),
+        ("yejian_tone_dark", UiTone::Dark, "深色界面", "Dark interface"),
+    ]
+}
+
+#[cfg(target_arch = "wasm32")]
 fn buddy_controls() -> [(&'static str, &'static str, &'static str, PetControl); 8] {
     use PetControl::{DockBuddy, MoveBuddy};
     [
@@ -392,6 +402,13 @@ pub enum A11yAction {
     SelectDrawerTab(A11yDrawerTab),
     SelectBackground(String),
     SelectInk(String),
+    PreserveImages(bool),
+    AdaptDiagrams(bool),
+    SetContrast(u32),
+    SetGamma(u32),
+    SetSharpen(u32),
+    ResetClarity,
+    SelectTone(yejian_core::UiTone),
     SelectLang(Lang),
     SetUiScalePercent(u32),
     SetScriptSubtitle(bool),
@@ -836,6 +853,10 @@ pub struct A11ySnapshot {
     pub drawer_tab: A11yDrawerTab,
     pub background_id: String,
     pub ink_id: String,
+    pub preserve_images: bool,
+    pub adapt_diagrams: bool,
+    pub clarity_percent: [u32; 3],
+    pub tone: yejian_core::UiTone,
     pub ui_scale_percent: u32,
     pub script_subtitle: bool,
     pub pencil_writes: bool,
@@ -1304,6 +1325,10 @@ impl A11yBridge {
                 || p.drawer_tab != snapshot.drawer_tab
                 || p.background_id != snapshot.background_id
                 || p.ink_id != snapshot.ink_id
+                || p.preserve_images != snapshot.preserve_images
+                || p.adapt_diagrams != snapshot.adapt_diagrams
+                || p.clarity_percent != snapshot.clarity_percent
+                || p.tone != snapshot.tone
                 || p.ui_scale_percent != snapshot.ui_scale_percent
                 || p.script_subtitle != snapshot.script_subtitle
                 || p.pencil_writes != snapshot.pencil_writes
@@ -1748,11 +1773,20 @@ impl A11yBridge {
             {
                 let _ = clarity_panel.set_attribute("role", "tabpanel");
                 let _ = clarity_panel.set_attribute("aria-labelledby", "yejian_a11y_tab_clarity");
+                let _ = self.ensure_switch(&clarity_panel, "yejian_keep_images", A11yAction::PreserveImages);
+                let _ = self.ensure_switch(&clarity_panel, "yejian_adapt_diagrams", A11yAction::AdaptDiagrams);
+                let _ = self.ensure_range(&clarity_panel, "yejian_contrast", 70, 150, 1, A11yAction::SetContrast);
+                let _ = self.ensure_range(&clarity_panel, "yejian_gamma", 70, 140, 1, A11yAction::SetGamma);
+                let _ = self.ensure_range(&clarity_panel, "yejian_sharpen", 0, 100, 1, A11yAction::SetSharpen);
+                let _ = self.ensure_button(&clarity_panel, "yejian_reset_clarity", A11yAction::ResetClarity);
             }
 
             if let Some(iface) = self.ensure_el(&drawer, "div", "yejian_a11y_panel_interface", None) {
                 let _ = iface.set_attribute("role", "tabpanel");
                 let _ = iface.set_attribute("aria-labelledby", "yejian_a11y_tab_interface");
+                for (id, tone, _, _) in tone_buttons() {
+                    let _ = self.ensure_button(&iface, id, A11yAction::SelectTone(tone));
+                }
                 if let Some(lang_group) = self.ensure_el(&iface, "div", "yejian_a11y_lang_group", None) {
                     let _ = lang_group.set_attribute("role", "radiogroup");
                     let lang_items = [
@@ -3377,10 +3411,37 @@ impl A11yBridge {
 
         if let Some(clarity_panel) = self.el("yejian_a11y_panel_clarity") {
             set_hidden(&clarity_panel, s.drawer_tab != A11yDrawerTab::Clarity);
+            self.sync_switch("yejian_keep_images", pick(l, "保留图片原色", "Preserve images"), s.preserve_images);
+            self.sync_switch("yejian_adapt_diagrams", pick(l, "自适应图表", "Adapt diagrams"), s.adapt_diagrams);
+            if let Some(el) = self.el("yejian_adapt_diagrams") {
+                set_disabled(&el, !s.preserve_images);
+            }
+            for ((id, zh, en), percent) in [
+                ("yejian_contrast", "对比度", "Contrast"),
+                ("yejian_gamma", "伽马曲线", "Gamma"),
+                ("yejian_sharpen", "边缘锐化", "Sharpen"),
+            ].into_iter().zip(s.clarity_percent) {
+                if let Some(el) = self.el(id) {
+                    let _ = el.set_attribute("aria-label", pick(l, zh, en));
+                    let _ = el.set_attribute("aria-valuetext", &format!("{:.2}", percent as f32 / 100.));
+                    if let Ok(input) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el) {
+                        input.set_value(&percent.to_string());
+                    }
+                }
+            }
+            if let Some(btn) = self.el("yejian_reset_clarity") {
+                btn.set_text_content(Some(pick(l, "重置清晰度参数", "Reset clarity")));
+            }
         }
 
         if let Some(iface) = self.el("yejian_a11y_panel_interface") {
             set_hidden(&iface, s.drawer_tab != A11yDrawerTab::Interface);
+            for (id, tone, zh, en) in tone_buttons() {
+                if let Some(btn) = self.el(id) {
+                    btn.set_text_content(Some(pick(l, zh, en)));
+                    let _ = btn.set_attribute("aria-pressed", bool_str(tone == s.tone));
+                }
+            }
             if let Some(lg) = self.el("yejian_a11y_lang_group") {
                 let _ = lg.set_attribute("aria-label", pick(l, "界面语言", "Language"));
             }
@@ -3465,7 +3526,6 @@ impl A11yBridge {
     // using the shared modal dialog framework and APG tablist helpers.
     fn sync_garden(&mut self, snapshot: &A11ySnapshot) {
         let lang = snapshot.lang;
-        let en = lang == Lang::En;
         let open = snapshot.garden.is_some();
         if let Some(toggle) = self.el("yejian_pet_toggle") {
             toggle.set_text_content(Some(if open {
@@ -5000,6 +5060,10 @@ mod tests {
             drawer_tab: A11yDrawerTab::Backdrop,
             background_id: "sea_salt".into(),
             ink_id: "original".into(),
+            preserve_images: true,
+            adapt_diagrams: false,
+            clarity_percent: [100, 100, 0],
+            tone: yejian_core::UiTone::Auto,
             ui_scale_percent: 100,
             script_subtitle: true,
             pencil_writes: true,

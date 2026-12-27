@@ -106,10 +106,22 @@
   <script type="module">
     // Apple Pencil: remember whether the current contact is a pen, so the reader can let the
     // pencil write while fingers keep scrolling.
+    const pens = new Set();
+    const options = { capture: true, passive: true };
+    const updatePen = (event) => {
+      if (event.pointerType !== "pen") return;
+      if (event.type === "pointerdown" || (event.type === "pointermove" && event.buttons)) {
+        pens.add(event.pointerId);
+      } else {
+        pens.delete(event.pointerId);
+      }
+      window.__yejianPen = pens.size !== 0;
+    };
     window.__yejianPen = false;
-    const markPointer = (e) => { window.__yejianPen = e.pointerType === "pen"; };
-    addEventListener("pointerdown", markPointer, { capture: true, passive: true });
-    addEventListener("pointermove", (e) => { if (e.buttons) markPointer(e); }, { capture: true, passive: true });
+    for (const name of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
+      addEventListener(name, updatePen, options);
+    }
+    addEventListener("blur", () => { pens.clear(); window.__yejianPen = false; });
     // Keep Ctrl/Cmd+O and Ctrl/Cmd +/-/0 inside the canvas instead of triggering the browser's
     // native open-file dialog or page zoom.
     const canvasEl = document.getElementById("yejian_canvas");
