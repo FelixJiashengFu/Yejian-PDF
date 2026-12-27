@@ -5,6 +5,7 @@
 //! Strings stay next to the code that shows them: `tr("中文", "English")` for plain text and
 //! `trf!("第 {} 页", "Page {}", n)` for formatted text.
 
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use yejian_core::{BACKGROUNDS, ImportErrorKind, PAPER_INKS};
@@ -56,18 +57,38 @@ impl Lang {
     }
 }
 
+#[cfg(not(test))]
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(not(test))]
 pub fn set_lang(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
 }
 
+#[cfg(not(test))]
 pub fn lang() -> Lang {
     if CURRENT.load(Ordering::Relaxed) == Lang::En as u8 {
         Lang::En
     } else {
         Lang::Zh
     }
+}
+
+// Each parallel UI test owns an independent reader. A language switch in
+// another test must not reflow this reader between pointer-down and release.
+#[cfg(test)]
+thread_local! {
+    static TEST_LANGUAGE: std::cell::Cell<Lang> = const { std::cell::Cell::new(Lang::Zh) };
+}
+
+#[cfg(test)]
+pub fn set_lang(lang: Lang) {
+    TEST_LANGUAGE.set(lang);
+}
+
+#[cfg(test)]
+pub fn lang() -> Lang {
+    TEST_LANGUAGE.get()
 }
 
 #[inline]
@@ -315,6 +336,21 @@ pub fn highlight_label(color: yejian_core::HighlightColor) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_reader_tests_can_render_different_languages_concurrently() {
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let ready = &ready;
+            for language in [Lang::Zh, Lang::En] {
+                scope.spawn(move || {
+                    set_lang(language);
+                    ready.wait();
+                    assert_eq!(lang(), language);
+                });
+            }
+        });
+    }
 
     #[test]
     fn parse_and_switch() {
