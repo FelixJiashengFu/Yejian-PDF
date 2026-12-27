@@ -459,19 +459,25 @@ pub fn search_results(
         data.insert_temp(id, cursor);
         changed
     });
-    let max_h = (ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 82.)
-        .clamp(HEIGHT, 228.);
+    // A floating Area inherits its previous frame's size. If the first batch
+    // contained two hits the next one must still be able to grow to six rows.
+    let room = ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 82.;
+    let count = (((room + GAP) / (HEIGHT + GAP)).floor() as usize)
+        .clamp(1, 6)
+        .min(hits.len().max(1));
+    let max_h = count as f32 * (HEIGHT + GAP) - GAP;
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("yejian_search_snippets", request))
+        .min_scrolled_height(max_h)
         .max_height(max_h);
     if follow {
-        let center = selected as f32 * (HEIGHT + GAP) + HEIGHT / 2.;
-        let extent = (hits.len() as f32 * (HEIGHT + GAP) - GAP - max_h).max(0.);
-        area = area.vertical_scroll_offset((center - max_h / 2.).clamp(0., extent));
+        let top = selected.saturating_sub(count / 2).min(hits.len().saturating_sub(count));
+        area = area.vertical_scroll_offset(top as f32 * (HEIGHT + GAP));
     }
     let mut clicked = None;
     egui::Frame::new().inner_margin(Margin::same(4)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = GAP;
+        ui.set_height(max_h);
         area.show_rows(ui, HEIGHT, hits.len(), |ui, rows| {
             for i in rows {
                 let hit = &hits[i];
@@ -673,6 +679,47 @@ mod tests {
 
         assert_eq!(desktop_action, StorageErrorBannerAction::None);
         assert_eq!(web_action, StorageErrorBannerAction::None);
+    }
+
+    #[test]
+    fn streaming_results_grow_from_two_complete_rows_to_six() {
+        let ctx = egui::Context::default();
+        let palette = YejianPalette::for_polarity(false);
+        let hits: Vec<_> = (1..=200)
+            .map(|page| yejian_core::search::ReaderHit {
+                page,
+                page_matches: 1,
+                snippet: "A match".into(),
+                span: 2..7,
+                highlights: Vec::new(),
+            })
+            .collect();
+        let frame = |len: usize, selected: usize| {
+            let mut height = 0.;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(840., 650.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let area = egui::Area::new(egui::Id::unique("streamed_matches"))
+                        .fixed_pos(pos2(100., 90.))
+                        .show(ui.ctx(), |ui| {
+                            ui.set_width(420.);
+                            search_results(ui, &hits[..len], selected, 7, &palette);
+                        });
+                    height = area.response.rect.height();
+                },
+            );
+            output.textures_delta.clear();
+            height
+        };
+        frame(2, 0);
+        let small = frame(2, 0);
+        frame(200, 0);
+        let large = frame(200, 0);
+        assert!((large - small - 4. * 39.).abs() <= 1., "{small} -> {large}");
+        assert_eq!(frame(200, 199), large);
     }
 
     #[test]
