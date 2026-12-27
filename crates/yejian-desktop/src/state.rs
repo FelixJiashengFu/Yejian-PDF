@@ -319,6 +319,29 @@ pub struct ContinuousLayoutCache {
     pub total_content_h: f32,
 }
 
+/// Text and hyperlinks come from the same job and must be evicted together.
+/// None is a cached extraction failure, avoiding a new request on every frame.
+pub struct PageDetails {
+    pub text: Option<PageTextData>,
+    pub links: Vec<PageLink>,
+}
+
+impl PageDetails {
+    fn byte_size(&self) -> usize {
+        let text = self.text.as_ref().map_or(0, |data| {
+            data.text.capacity()
+                + data.chars.capacity() * size_of::<yejian_core::CharBox>()
+                + data.words.capacity() * size_of::<yejian_core::TextRect>()
+                + data.words.iter().map(|w| w.text.capacity()).sum::<usize>()
+        });
+        text + self.links.capacity() * size_of::<PageLink>()
+            + self.links.iter().map(|link| match &link.target {
+                yejian_core::LinkTarget::Uri(url) => url.capacity(),
+                _ => 0,
+            }).sum::<usize>()
+    }
+}
+
 /// One open PDF document tab.
 /// A zoom step that should keep `point` (relative to the viewport) in place.
 #[derive(Debug, Clone, Copy)]
@@ -365,8 +388,7 @@ pub struct DocumentTab {
     pub last_page_phys_px: [u32; 2],
 
     /// Cached extracted page text & hyperlinks (loaded asynchronously on demand).
-    pub page_text_cache: HashMap<u32, PageTextData>,
-    pub page_links_cache: HashMap<u32, Vec<PageLink>>,
+    pub page_details: crate::cache::LruCache<u32, PageDetails>,
     /// Cached continuous layout geometry, invalidated on rotation/zoom/viewport/DPI changes.
     pub continuous_layout_cache: Option<Arc<ContinuousLayoutCache>>,
 
@@ -442,8 +464,7 @@ impl DocumentTab {
             pending_search_rect: None,
             tiled_mode_active: false,
             last_page_phys_px: [0, 0],
-            page_text_cache: HashMap::new(),
-            page_links_cache: HashMap::new(),
+            page_details: crate::cache::LruCache::with_budget(32, 16 << 20, PageDetails::byte_size),
             continuous_layout_cache: None,
             search: SearchState { show_snippets: true, ..Default::default() },
             selection: None,

@@ -409,9 +409,9 @@ impl YejianDesktopApp {
             storage_error: None,
             recent_books,
             recent_memories,
-            page_cache: LruCache::new(36),
-            tile_cache: LruCache::new(96),
-            thumb_cache: LruCache::new(120),
+            page_cache: LruCache::with_budget(36, crate::cache::PAGE_BYTES, PageRenderState::byte_size),
+            tile_cache: LruCache::with_budget(96, crate::cache::TILE_BYTES, PageRenderState::byte_size),
+            thumb_cache: LruCache::with_budget(120, crate::cache::THUMB_BYTES, CachedTexture::byte_size),
             bg_cache_key: None,
             bg_texture: None,
             bg_frost_texture: None,
@@ -1468,6 +1468,17 @@ impl YejianDesktopApp {
             .is_some_and(|t| t.tiled_mode_active);
 
         for ev in self.worker.drain_events() {
+            // A closed tab can still have a raster job running. Never upload its
+            // pixels or reintroduce its cache entries when a late reply arrives.
+            let doc = match &ev {
+                WorkerEvent::FullPageReady { key, .. } | WorkerEvent::FullPageFailed { key, .. } => Some(key.doc_id),
+                WorkerEvent::TileReady { key, .. } | WorkerEvent::TileFailed { key, .. } => Some(key.doc_id),
+                WorkerEvent::ThumbnailReady { key, .. } => Some(key.doc_id),
+                _ => None,
+            };
+            if doc.is_some_and(|id| !self.tabs.iter().any(|t| t.id == id)) {
+                continue;
+            }
             match ev {
                 WorkerEvent::FullPageReady {
                     key,
@@ -1636,10 +1647,7 @@ impl YejianDesktopApp {
                     links,
                 } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id) {
-                        if let Some(t) = text {
-                            tab.page_text_cache.insert(page, t);
-                        }
-                        tab.page_links_cache.insert(page, links);
+                        tab.page_details.insert(page, crate::state::PageDetails { text, links });
                     }
                 }
                 WorkerEvent::ToolkitDone {

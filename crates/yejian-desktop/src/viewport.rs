@@ -821,7 +821,7 @@ fn draw_single_page_with_overlays(
     painter.rect_filled(page_rect, CornerRadius::ZERO, paper_fill);
 
     // Ensure async text + hyperlink data is loaded for this visible page
-    if !tab.page_text_cache.contains_key(&page) && !tab.page_links_cache.contains_key(&page) {
+    if !tab.page_details.contains(&page) {
         res.worker
             .submit_page_text_and_links(tab.id, tab.doc.clone(), page);
     }
@@ -1155,9 +1155,9 @@ fn draw_single_page_with_overlays(
 
     // 4. Interactive PDF hyperlinks (hover underline + tooltip + click jump/open)
     let mut hovered_link = false;
-    if let Some(links) = tab.page_links_cache.get(&page) {
+    if let Some(details) = tab.page_details.get(&page) {
         let hover_pos = ui.ctx().pointer_hover_pos();
-        for link in links {
+        for link in &details.links {
             let lrect = norm_rect_to_screen(link.rect_norm, tab.rotation, page_rect);
             if let Some(pos) = hover_pos
                 && lrect.contains(pos)
@@ -1236,7 +1236,7 @@ fn draw_single_page_with_overlays(
     if !hovered_link
         && tab.pointer_tool == PointerTool::SelectText
         && !space_held
-        && let Some(text_data) = tab.page_text_cache.get(&page)
+        && let Some(text_data) = tab.page_details.peek(&page).and_then(|d| d.text.as_ref())
     {
         handle_page_text_selection(
             ui,
