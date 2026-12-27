@@ -611,10 +611,11 @@ fn sanitize_file_name(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    Path::new(trimmed)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty() && s != "." && s != "..")
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !matches!(*name, "" | "." | "..") && !name.contains(char::is_control))
+        .map(str::to_owned)
 }
 
 fn percent_decode_utf8(input: &str) -> String {
@@ -639,7 +640,21 @@ fn percent_decode_utf8(input: &str) -> String {
 
 fn extract_content_disposition_filename(header: &str) -> Option<String> {
     let mut plain_filename: Option<String> = None;
-    for part in header.split(';').skip(1) {
+    // A quoted filename can itself contain semicolons and escaped quotes.
+    let (mut quoted, mut escaped) = (false, false);
+    let parts = header.split(|ch| {
+        if escaped {
+            escaped = false;
+        } else if quoted && ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if ch == ';' && !quoted {
+            return true;
+        }
+        false
+    });
+    for part in parts.skip(1) {
         let Some((key, value)) = part.split_once('=') else {
             continue;
         };
@@ -647,16 +662,17 @@ fn extract_content_disposition_filename(header: &str) -> Option<String> {
         let value = value.trim();
         if key == "filename*" {
             // RFC 5987 format: charset'language'percent-encoded-value
-            let encoded = value
-                .split_once("''")
-                .map(|(_, rest)| rest)
-                .unwrap_or(value);
+            let Some((charset, rest)) = value.split_once('\'') else { continue };
+            if !charset.eq_ignore_ascii_case("utf-8") {
+                continue;
+            }
+            let Some((_, encoded)) = rest.split_once('\'') else { continue };
             let decoded = percent_decode_utf8(encoded);
             if let Some(clean) = sanitize_file_name(&decoded) {
                 return Some(clean);
             }
         } else if key == "filename" && plain_filename.is_none() {
-            plain_filename = sanitize_file_name(value);
+            plain_filename = sanitize_file_name(&value.replace("\\\"", "\""));
         }
     }
     plain_filename
@@ -714,17 +730,14 @@ fn derive_remote_file_name(
         })
         .and_then(|seg| sanitize_file_name(&seg));
 
-    if let Some(ref seg) = url_segment
-        && has_extension(seg)
-    {
-        return seg.clone();
-    }
-
     let cd_name = content_disposition.and_then(extract_content_disposition_filename);
-    if let Some(ref name) = cd_name
-        && has_extension(name)
-    {
+    // A handler URL such as /download.php is not the file the server supplied.
+    // Never reinterpret a blocked source suffix using a generic MIME hint.
+    if let Some(name) = cd_name.as_ref().filter(|name| has_extension(name)) {
         return name.clone();
+    }
+    if let Some(seg) = url_segment.as_ref().filter(|name| has_extension(name)) {
+        return seg.clone();
     }
 
     let base = url_segment
@@ -1099,6 +1112,27 @@ mod tests {
             derive_remote_file_name("https://example.com/asset/photo", None, Some("image/png")),
             "photo.png"
         );
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/download.php",
+                Some(r#"attachment; filename="a;b.md""#),
+                Some("application/octet-stream")
+            ),
+            "a;b.md"
+        );
+        assert_eq!(
+            derive_remote_file_name(
+                "https://example.com/fetch",
+                Some("attachment; filename=fallback.pdf; filename*=UTF-8'en'%E9%A1%B5%E9%97%B4.epub"),
+                None
+            ),
+            "页间.epub"
+        );
+        assert_eq!(
+            derive_remote_file_name("https://example.com/config.toml", None, Some("text/markdown")),
+            "config.toml"
+        );
+        assert_eq!(sanitize_file_name(r"C:\Documents\paper.pdf").as_deref(), Some("paper.pdf"));
         // Extensionless URL returning generic text/html must NOT synthesize .html
         assert_eq!(
             derive_remote_file_name(

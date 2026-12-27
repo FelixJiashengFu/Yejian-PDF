@@ -9035,46 +9035,44 @@
         'tiff',
       ]);
 
-      const SUPPORTED_DOCUMENT_MIMES = new Set([
-        'application/pdf',
-        'application/epub+zip',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        'application/vnd.ms-word.document.macroenabled.12',
-        'application/x-fictionbook+xml',
-        'application/x-fictionbook',
-        'text/markdown',
-        'text/x-markdown',
-        'text/html',
-        'application/xhtml+xml',
-        'image/svg+xml',
-        'application/vnd.comicbook+zip',
-        'application/x-cbz',
-        'image/png',
-        'image/jpeg',
-        'image/pjpeg',
-        'image/webp',
-        'image/gif',
-        'image/bmp',
-        'image/x-ms-bmp',
-        'image/tiff',
+      const DOCUMENT_MIME_EXTENSIONS = new Map([
+        ['application/pdf', 'pdf'],
+        ['application/epub+zip', 'epub'],
+        ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+        ['application/vnd.ms-word.document.macroenabled.12', 'docm'],
+        ['application/x-fictionbook+xml', 'fb2'],
+        ['application/x-fictionbook', 'fb2'],
+        ['text/markdown', 'md'],
+        ['text/x-markdown', 'md'],
+        ['text/html', 'html'],
+        ['application/xhtml+xml', 'xhtml'],
+        ['image/svg+xml', 'svg'],
+        ['application/vnd.comicbook+zip', 'cbz'],
+        ['application/x-cbz', 'cbz'],
+        ['image/png', 'png'],
+        ['image/jpeg', 'jpg'],
+        ['image/pjpeg', 'jpg'],
+        ['image/webp', 'webp'],
+        ['image/gif', 'gif'],
+        ['image/bmp', 'bmp'],
+        ['image/x-ms-bmp', 'bmp'],
+        ['image/tiff', 'tif'],
       ]);
 
-      function isSupportedDocumentFile(file) {
-        const name = typeof file?.name === 'string' ? file.name.trim() : '';
-        const dotIdx = name.lastIndexOf('.');
-        const ext = dotIdx > 0 && dotIdx < name.length - 1 ? name.slice(dotIdx + 1).toLowerCase() : '';
-        if (ext && SUPPORTED_DOCUMENT_EXTENSIONS.has(ext)) {
-          return true;
+      function localDocumentName(file) {
+        const name = file?.name?.trim() || 'document';
+        const dot = name.lastIndexOf('.');
+        if (dot > 0 && dot < name.length - 1) {
+          return SUPPORTED_DOCUMENT_EXTENSIONS.has(name.slice(dot + 1).toLowerCase()) ? name : null;
         }
-        const mime =
-          typeof file?.type === 'string'
-            ? file.type.split(';')[0].trim().toLowerCase()
-            : '';
-        return Boolean(mime && SUPPORTED_DOCUMENT_MIMES.has(mime));
+        const mime = file?.type?.split(';')[0].trim().toLowerCase();
+        const ext = DOCUMENT_MIME_EXTENSIONS.get(mime);
+        return ext ? name.replace(/\.+$/, '') + '.' + ext : null;
       }
 
       async function handleLocalPdfFile(file) {
-        if (!isSupportedDocumentFile(file)) {
+        const documentName = localDocumentName(file);
+        if (!documentName) {
           setStatus(t('status.selectValidPdf'), 4000);
           return;
         }
@@ -9103,7 +9101,7 @@
           const dataUrl = String(reader.result || '');
           const idx = dataUrl.indexOf(',');
           const base64 = idx !== -1 ? dataUrl.slice(idx + 1) : dataUrl;
-          void openPdfSource({ pdf_base64: base64, file_name: file.name });
+          void openPdfSource({ pdf_base64: base64, file_name: documentName });
         };
         reader.onerror = () => {
           const detail = reader.error && reader.error.message ? ` (${reader.error.message})` : '';
