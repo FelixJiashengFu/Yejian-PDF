@@ -67,7 +67,7 @@ impl PreviewItem {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Outfit(outfit) => outfit_name(outfit),
+            Self::Outfit(outfit) => outfit.name(is_en()),
             Self::Decor(decor) => decor.name(is_en()),
         }
     }
