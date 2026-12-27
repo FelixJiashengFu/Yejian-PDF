@@ -1683,16 +1683,37 @@ mod tests {
 
         let s1 = InkStroke::new(4, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
         let s2 = InkStroke::new(4, InkTool::Pen, "#C8463A", 0.0026, vec![[0.3, 0.4, 0.5]]);
-        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 2);
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::AddInkBatch {
+                    doc_key: doc.to_string(),
+                    strokes: vec![s1.clone(), s2.clone()],
+                }])
+                .unwrap()
+        );
         // Deduplicates on repeat batch restore.
-        assert_eq!(store.add_ink_batch(doc, &[s1.clone(), s2.clone()]).unwrap(), 0);
+        assert!(
+            !store
+                .apply_batch(&[AnnotationMutation::AddInkBatch {
+                    doc_key: doc.to_string(),
+                    strokes: vec![s1.clone(), s2.clone()],
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).ink.len(), 2);
 
         // Remove and restore bookmark, highlight, and page note with original metadata.
         let bm = store.add_bookmark(doc, 4, "Stationary States").unwrap();
         assert!(store.remove_bookmark(doc, &bm.id).unwrap());
         assert!(store.get_document_annotations(doc).bookmarks.is_empty());
-        store.restore_bookmark(doc, bm.clone()).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::SaveBookmark {
+                    doc_key: doc.to_string(),
+                    entry: bm.clone(),
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).bookmarks, vec![bm]);
 
         let hl = store
@@ -1711,12 +1732,26 @@ mod tests {
             )
             .unwrap();
         assert!(store.remove_highlight(doc, &hl.id).unwrap());
-        store.restore_highlight(doc, hl.clone()).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::SaveHighlight {
+                    doc_key: doc.to_string(),
+                    entry: hl.clone(),
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).highlights, vec![hl]);
 
         let note = store.add_note(doc, 4, "Verify Hermiticity proof", None).unwrap();
         assert!(store.remove_note(doc, &note.id).unwrap());
-        store.restore_note(doc, note.clone()).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::SaveNote {
+                    doc_key: doc.to_string(),
+                    entry: note.clone(),
+                }])
+                .unwrap()
+        );
         assert_eq!(store.get_document_annotations(doc).notes, vec![note]);
     }
 
@@ -1729,7 +1764,14 @@ mod tests {
         let store = AnnotationStore::new(dir.path());
         let doc = "readonly.pdf::512";
         let s1 = InkStroke::new(1, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
-        store.add_ink(doc, s1).unwrap();
+        assert!(
+            store
+                .apply_batch(&[AnnotationMutation::AddInk {
+                    doc_key: doc.to_string(),
+                    stroke: s1,
+                }])
+                .unwrap()
+        );
 
         // Make directory read-only so atomic write / lock fails.
         let mut perms = fs::metadata(dir.path()).unwrap().permissions();
@@ -1737,7 +1779,10 @@ mod tests {
         fs::set_permissions(dir.path(), perms).unwrap();
 
         let s2 = InkStroke::new(1, InkTool::Pen, "#C8463A", 0.0026, vec![[0.5, 0.6, 0.5]]);
-        let write_result = store.add_ink(doc, s2);
+        let write_result = store.apply_batch(&[AnnotationMutation::AddInk {
+            doc_key: doc.to_string(),
+            stroke: s2,
+        }]);
 
         // Restore permissions so tempdir cleans up cleanly.
         let mut restore = fs::metadata(dir.path()).unwrap().permissions();
