@@ -12,7 +12,7 @@ use yejian_core::{
     AnnotationMutation, BACKGROUNDS, BookmarkEntry, DetailedPdfInfo, DocumentAnnotations,
     HighlightColor, HighlightEntry, ImageOutputFormat, InkHistory, NormRect, OutlineNode, PageLink,
     PageNoteEntry, PageRotation, PageSizePt, PageTextData, Polarity, ResolvedPaperInk,
-    SearchPdfResult, ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
+    ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
 };
 
 use crate::cli::LayoutMode;
@@ -89,13 +89,7 @@ pub enum BgGroupFilter {
     Atmosphere,
 }
 
-/// Flattened search hit reference for next/prev stepping across pages.
-#[derive(Debug, Clone)]
-pub struct SearchHitCursor {
-    pub page: u32,
-    pub match_index_on_page: usize,
-    pub snippet: String,
-}
+pub const SEARCH_LIMIT: usize = 200;
 
 /// Per-tab full-text search state.
 #[derive(Debug, Clone, Default)]
@@ -107,56 +101,28 @@ pub struct SearchState {
     pub case_sensitive: bool,
     pub regex: bool,
     pub request_id: u64,
-    pub result: Option<SearchPdfResult>,
+    pub searching: bool,
+    pub searched: u32,
+    pub total_pages: u32,
+    pub complete: bool,
     pub error: Option<String>,
-    pub flat_hits: Vec<SearchHitCursor>,
+    pub flat_hits: Vec<yejian_core::search::ReaderHit>,
     pub active_hit_idx: usize,
     pub show_snippets: bool,
 }
 
 impl SearchState {
-    pub fn rebuild_flat_hits(&mut self) {
+    pub fn clear_results(&mut self) {
+        self.request_id = 0;
+        self.searching = false;
+        self.searched = 0;
+        self.complete = false;
+        self.error = None;
         self.flat_hits.clear();
-        if let Some(res) = &self.result {
-            for pm in &res.matches {
-                if pm.highlights.is_empty() {
-                    let count = pm.count.max(1);
-                    for idx in 0..count {
-                        let snippet = pm
-                            .snippets
-                            .get(idx)
-                            .or_else(|| pm.snippets.first())
-                            .cloned()
-                            .unwrap_or_default();
-                        self.flat_hits.push(SearchHitCursor {
-                            page: pm.page,
-                            match_index_on_page: idx,
-                            snippet,
-                        });
-                    }
-                } else {
-                    for (idx, _h) in pm.highlights.iter().enumerate() {
-                        let snippet = pm
-                            .snippets
-                            .get(idx)
-                            .or_else(|| pm.snippets.first())
-                            .cloned()
-                            .unwrap_or_default();
-                        self.flat_hits.push(SearchHitCursor {
-                            page: pm.page,
-                            match_index_on_page: idx,
-                            snippet,
-                        });
-                    }
-                }
-            }
-        }
-        if self.active_hit_idx >= self.flat_hits.len() {
-            self.active_hit_idx = 0;
-        }
+        self.active_hit_idx = 0;
     }
 
-    pub fn active_hit(&self) -> Option<&SearchHitCursor> {
+    pub fn active_hit(&self) -> Option<&yejian_core::search::ReaderHit> {
         self.flat_hits.get(self.active_hit_idx)
     }
 }
@@ -392,6 +358,7 @@ pub struct DocumentTab {
 
     /// Programmatic scroll to a page and relative vertical position on the next frame.
     pub pending_scroll_to_page: Option<(u32, f32)>,
+    pub pending_search_rect: Option<NormRect>,
     /// True when the active zoom currently exceeds the tiling threshold (>3072px).
     pub tiled_mode_active: bool,
     /// Last rendered physical page pixel size for HUD clarity readout.
@@ -472,12 +439,13 @@ impl DocumentTab {
             cover_page: true,
             pointer_tool: PointerTool::SelectText,
             pending_scroll_to_page: Some((1, 0.0)),
+            pending_search_rect: None,
             tiled_mode_active: false,
             last_page_phys_px: [0, 0],
             page_text_cache: HashMap::new(),
             page_links_cache: HashMap::new(),
             continuous_layout_cache: None,
-            search: SearchState::default(),
+            search: SearchState { show_snippets: true, ..Default::default() },
             selection: None,
             session_started_at: now_iso8601(),
             session_start_instant: Instant::now(),
@@ -510,6 +478,24 @@ impl DocumentTab {
         self.scroll_ratio = 0.0;
         self.session_visited_pages.insert(clamped);
         self.pending_scroll_to_page = Some((clamped, 0.0));
+        self.pending_search_rect = None;
+    }
+
+    pub fn jump_to_hit(&mut self, idx: usize) {
+        let Some(hit) = self.search.flat_hits.get(idx) else { return };
+        let page = hit.page;
+        let first_line = hit.highlights.first().map(|h| h.rect_norm);
+        self.search.active_hit_idx = idx;
+        self.jump_to_page(page);
+        self.pending_search_rect = first_line;
+    }
+
+    pub fn append_search_hits(&mut self, hits: Vec<yejian_core::search::ReaderHit>) {
+        let first = self.search.flat_hits.is_empty() && !hits.is_empty();
+        self.search.flat_hits.extend(hits);
+        if first {
+            self.jump_to_hit(0);
+        }
     }
 
     pub fn step_page(&mut self, delta: i32) {

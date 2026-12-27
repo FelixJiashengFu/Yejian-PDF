@@ -11,6 +11,7 @@ use crate::style::{YejianPalette, floating_glass};
 #[derive(Debug, Clone)]
 pub enum SearchAction {
     RunSearch,
+    Cancel,
     NextHit,
     PrevHit,
     JumpToHit(usize),
@@ -20,7 +21,6 @@ pub enum SearchAction {
 pub fn show_floating_search_bar(
     ctx: &egui::Context,
     search: &mut SearchState,
-    is_busy: bool,
     right_panel_width: f32,
     top_offset: f32,
     palette: &YejianPalette,
@@ -93,11 +93,10 @@ pub fn show_floating_search_bar(
 
                     if input.changed() || case || regex {
                         // Prevent stale snippets / highlights and late replies for edited text.
-                        search.request_id = 0;
-                        search.result = None;
-                        search.error = None;
-                        search.flat_hits.clear();
-                        search.active_hit_idx = 0;
+                        if search.searching {
+                            actions.push(SearchAction::Cancel);
+                        }
+                        search.clear_results();
                     }
                     if !search.query.trim().is_empty() && (enter || find.clicked() || case || regex)
                     {
@@ -115,11 +114,11 @@ pub fn show_floating_search_bar(
                     }
                 });
 
-                if is_busy && search.request_id != 0 {
+                if search.searching {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(palette.accent));
                         ui.label(
-                            RichText::new(tr("正在查找…", "Searching…"))
+                            RichText::new(crate::trf!("正在查找… {} / {} 页", "Searching… {} / {} pages", search.searched, search.total_pages))
                                 .size(12.0)
                                 .color(palette.text_secondary),
                         );
@@ -130,9 +129,10 @@ pub fn show_floating_search_bar(
                             .truncate(),
                     )
                     .on_hover_text(err);
-                } else if !search.flat_hits.is_empty() {
+                }
+                if !search.flat_hits.is_empty() {
                     show_results(ui, search, palette, &mut actions);
-                } else if search.result.is_some() {
+                } else if search.complete {
                     ui.label(
                         RichText::new(tr(
                             "未找到匹配项，试试更短的关键词。",
@@ -164,6 +164,9 @@ fn show_results(
                 .size(12.5)
                 .color(palette.accent),
         );
+        if total >= crate::state::SEARCH_LIMIT {
+            ui.label(RichText::new(tr("已达上限", "Limit reached")).size(11.0).color(palette.text_secondary));
+        }
         if ui.available_width() > 210.0
             && let Some(hit) = search.active_hit()
         {
@@ -218,56 +221,17 @@ fn show_results(
     }
 
     glass_ui::hdivider(ui, palette);
-    // Follow keyboard navigation once. A manual scroll should stay where the reader left it.
-    let id = ui.make_persistent_id("yejian_search_cursor");
-    let cursor = (search.request_id, idx);
-    let follow = ui.ctx().data_mut(|data| {
-        let changed = data.get_temp::<(u64, usize)>(id) != Some(cursor);
-        data.insert_temp(id, cursor);
-        changed
-    });
-    let height =
-        (ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 70.0).clamp(56.0, 248.0);
-    egui::ScrollArea::vertical()
-        .id_salt(("yejian_search_snippets", search.request_id))
-        .max_height(height)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            let row_style = crate::shared_ui::SearchSnippetRowStyle {
-                row_height: 36.0,
-                row_width_inset: 5.0,
-                min_row_width: None,
-                badge_left_offset: 9.0,
-                badge_font_size: 11.5,
-                snippet_left_min_offset: 52.0,
-                snippet_font_size: 12.5,
-                pointing_hand_on_hover: false,
-            };
-            let query_trim = search.query.trim();
-            for (i, hit) in search.flat_hits.iter().enumerate() {
-                let page_badge = format!("P.{}", hit.page);
-                if crate::shared_ui::render_search_snippet_row(
-                    ui,
-                    &page_badge,
-                    &hit.snippet,
-                    query_trim,
-                    search.regex,
-                    search.case_sensitive,
-                    i == idx,
-                    follow,
-                    &row_style,
-                    palette,
-                ) {
-                    actions.push(SearchAction::JumpToHit(i));
-                }
-            }
-        });
+    if let Some(i) = crate::shared_ui::search_results(
+        ui, &search.flat_hits, idx, search.request_id, palette,
+    ) {
+        actions.push(SearchAction::JumpToHit(i));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::SearchHitCursor;
+    use yejian_core::search::ReaderHit;
     use eframe::egui::{Rect, vec2};
 
     fn run_frame(
@@ -319,15 +283,19 @@ mod tests {
             show_snippets: true,
             active_hit_idx: 0,
             flat_hits: vec![
-                SearchHitCursor {
+                ReaderHit {
                     page: 2,
-                    match_index_on_page: 0,
+                    page_matches: 1,
+                    highlights: Vec::new(),
                     snippet: "First PDF match".into(),
+                    span: 6..9,
                 },
-                SearchHitCursor {
+                ReaderHit {
                     page: 5,
-                    match_index_on_page: 0,
+                    page_matches: 1,
+                    highlights: Vec::new(),
                     snippet: "Second PDF match".into(),
+                    span: 7..10,
                 },
             ],
             ..Default::default()
@@ -336,11 +304,11 @@ mod tests {
         // Frame 1 settles the new floating Area; Frame 2 requests focus; Frame 3 paints full-opacity focus ring.
         search.focus_requested = false;
         let _ = run_frame(&ctx, viewport, 0.0, |ui| {
-            let _ = show_floating_search_bar(ui.ctx(), &mut search, false, 0.0, 48.0, &palette);
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, 0.0, 48.0, &palette);
         });
         search.focus_requested = true;
         let out = run_frame(&ctx, viewport, 0.5, |ui| {
-            let _ = show_floating_search_bar(ui.ctx(), &mut search, false, 0.0, 48.0, &palette);
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, 0.0, 48.0, &palette);
         });
         let update = out
             .platform_output
@@ -377,7 +345,7 @@ mod tests {
         );
 
         let focused = run_frame(&ctx, viewport, 1.0, |ui| {
-            let _ = show_floating_search_bar(ui.ctx(), &mut search, false, 0.0, 48.0, &palette);
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, 0.0, 48.0, &palette);
         });
         assert!(
             has_accent_focus_ring(&focused.shapes, &palette),

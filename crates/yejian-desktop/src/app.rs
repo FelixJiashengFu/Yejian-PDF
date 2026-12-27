@@ -519,7 +519,7 @@ impl YejianDesktopApp {
             if let Some(tab) = app.tabs.get_mut(app.active_tab) {
                 tab.search.open = true;
                 tab.search.query = q;
-                tab.search.show_snippets = false;
+                tab.search.show_snippets = true;
             }
             app.trigger_search_for_active_tab();
         }
@@ -943,6 +943,7 @@ impl YejianDesktopApp {
         self.flush_pending_persistence_sync(Some(idx));
         if let Some(tab) = self.tabs.get(idx) {
             self.worker.cancel_doc_persistence(tab.doc.doc_key());
+            self.worker.cancel_search(tab.id);
         }
         self.record_tab_session_and_memory(idx);
         let removed = self.tabs.remove(idx);
@@ -1242,16 +1243,17 @@ impl YejianDesktopApp {
             return;
         };
         let query = tab.search.query.trim().to_string();
+        tab.search.clear_results();
         if query.is_empty() {
-            tab.search.result = None;
-            tab.search.flat_hits.clear();
-            tab.search.error = None;
+            self.worker.cancel_search(tab.id);
             tab.search.last_executed_query.clear();
             return;
         }
         let req_id = self.next_search_req_id;
         self.next_search_req_id += 1;
         tab.search.request_id = req_id;
+        tab.search.searching = true;
+        tab.search.total_pages = tab.page_count();
         tab.search.last_executed_query = query.clone();
         tab.search.error = None;
 
@@ -1261,7 +1263,7 @@ impl YejianDesktopApp {
             SearchOptions::literal(query)
         };
         opts.case_sensitive = tab.search.case_sensitive;
-        opts.max_matches = 100;
+        opts.max_matches = crate::state::SEARCH_LIMIT;
         opts.include_rects = true;
 
         self.worker
@@ -1602,28 +1604,27 @@ impl YejianDesktopApp {
                     );
                     self.bg_swatches.insert(preset_id, tex);
                 }
-                WorkerEvent::SearchDone {
-                    doc_id,
-                    request_id,
-                    result,
-                } => {
+                WorkerEvent::SearchProgress { doc_id, request_id, searched, hits } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id)
                         && tab.search.request_id == request_id
                     {
+                        tab.search.searched = searched;
+                        tab.append_search_hits(hits);
+                    }
+                }
+                WorkerEvent::SearchDone { doc_id, request_id, result } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id)
+                        && tab.search.request_id == request_id
+                    {
+                        tab.search.searching = false;
                         match result {
-                            Ok(res) => {
-                                tab.search.result = Some(res);
-                                tab.search.error = None;
-                                tab.search.active_hit_idx = 0;
-                                tab.search.rebuild_flat_hits();
-                                if let Some(first) = tab.search.active_hit().cloned() {
-                                    tab.jump_to_page(first.page);
-                                }
+                            Ok(hits) => {
+                                tab.search.complete = true;
+                                tab.append_search_hits(hits);
                             }
                             Err(err) => {
+                                tab.search.clear_results();
                                 tab.search.error = Some(err);
-                                tab.search.result = None;
-                                tab.search.flat_hits.clear();
                             }
                         }
                     }
@@ -1815,9 +1816,7 @@ impl YejianDesktopApp {
                 .get(self.active_tab)
                 .is_some_and(|t| t.search.open)
             {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    tab.search.open = false;
-                }
+                self.close_search();
             } else if inking {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.ink.mode = crate::ink::InkMode::Off;
@@ -2047,11 +2046,11 @@ impl YejianDesktopApp {
                 ChromeAction::CloseTab(i) => self.close_tab(i),
                 ChromeAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
                 ChromeAction::ToggleSearch => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.search.open = !tab.search.open;
-                        if tab.search.open {
-                            tab.search.focus_requested = true;
-                        }
+                    if self.tabs.get(self.active_tab).is_some_and(|tab| tab.search.open) {
+                        self.close_search();
+                    } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.search.open = true;
+                        tab.search.focus_requested = true;
                     }
                 }
                 ChromeAction::ToggleDualSpread => {
@@ -2645,47 +2644,31 @@ impl YejianDesktopApp {
         }
     }
 
+    fn close_search(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.search.open = false;
+            tab.search.focus_requested = false;
+            tab.pending_search_rect = None;
+            if tab.search.searching {
+                self.worker.cancel_search(tab.id);
+                tab.search.clear_results();
+            }
+        }
+    }
+
     fn apply_search_actions(&mut self, actions: Vec<SearchAction>) {
         for act in actions {
+            let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+            let len = tab.search.flat_hits.len();
+            let idx = tab.search.active_hit_idx;
             match act {
                 SearchAction::RunSearch => self.trigger_search_for_active_tab(),
-                SearchAction::NextHit => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
-                        && !tab.search.flat_hits.is_empty()
-                    {
-                        tab.search.active_hit_idx =
-                            (tab.search.active_hit_idx + 1) % tab.search.flat_hits.len();
-                        if let Some(h) = tab.search.active_hit().cloned() {
-                            tab.jump_to_page(h.page);
-                        }
-                    }
-                }
-                SearchAction::PrevHit => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
-                        && !tab.search.flat_hits.is_empty()
-                    {
-                        let len = tab.search.flat_hits.len();
-                        tab.search.active_hit_idx = (tab.search.active_hit_idx + len - 1) % len;
-                        if let Some(h) = tab.search.active_hit().cloned() {
-                            tab.jump_to_page(h.page);
-                        }
-                    }
-                }
-                SearchAction::JumpToHit(idx) => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
-                        && idx < tab.search.flat_hits.len()
-                    {
-                        tab.search.active_hit_idx = idx;
-                        if let Some(h) = tab.search.active_hit().cloned() {
-                            tab.jump_to_page(h.page);
-                        }
-                    }
-                }
-                SearchAction::Close => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.search.open = false;
-                    }
-                }
+                SearchAction::Cancel => self.worker.cancel_search(tab.id),
+                SearchAction::NextHit if len > 0 => tab.jump_to_hit((idx + 1) % len),
+                SearchAction::PrevHit if len > 0 => tab.jump_to_hit((idx + len - 1) % len),
+                SearchAction::JumpToHit(i) => tab.jump_to_hit(i),
+                SearchAction::Close => self.close_search(),
+                _ => {}
             }
         }
     }
@@ -3263,12 +3246,10 @@ impl eframe::App for YejianDesktopApp {
             }
         }
         self.focus_flight.sync_sound(&mut self.sound);
-        let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let search_actions = show_floating_search_bar(
                 &ctx,
                 &mut tab.search,
-                search_busy,
                 right_panel_width,
                 top_bar_h,
                 &palette,

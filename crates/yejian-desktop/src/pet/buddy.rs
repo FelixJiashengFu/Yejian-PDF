@@ -278,6 +278,16 @@ impl Garden {
                 .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
+    #[allow(dead_code)] // Browser controls use the same step as arrow keys.
+    pub(crate) fn move_buddy(&mut self, dx: i8, dy: i8) {
+        self.nudge_buddy(f32::from(dx) * NUDGE_STEP, f32::from(dy) * NUDGE_STEP);
+    }
+
+    pub(crate) fn dock_buddy(&mut self, right: bool, bottom: bool) {
+        self.home.buddy.x = if right { 1. } else { 0. };
+        self.home.buddy.y = if bottom { 1. } else { 0. };
+    }
+
     fn nudge_buddy(&mut self, dx: f32, dy: f32) {
         let layout = &mut self.home.buddy;
         layout.x = (layout.x + dx).clamp(0., 1.);
@@ -651,8 +661,7 @@ impl Garden {
                 ),
             ] {
                 if glass_ui::icon_button(ui, icon, tip, false, p, 24.).clicked() {
-                    self.home.buddy.x = (self.home.buddy.x + dx).clamp(0., 1.);
-                    self.home.buddy.y = (self.home.buddy.y + dy).clamp(0., 1.);
+                    self.nudge_buddy(dx, dy);
                 }
             }
             glass_ui::vdivider(ui, p, 14.);
@@ -668,8 +677,7 @@ impl Garden {
                     .on_hover_text(label)
                     .clicked()
                 {
-                    self.home.buddy.x = cx;
-                    self.home.buddy.y = cy;
+                    self.dock_buddy(cx == 1., cy == 1.);
                 }
             }
         });

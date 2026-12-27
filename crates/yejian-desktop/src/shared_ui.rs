@@ -441,130 +441,87 @@ fn render_outline_node(
     }
 }
 
-/// Return the byte range of the first literal match of `query` in `snippet`.
-pub fn literal_span(
-    snippet: &str,
-    query: &str,
-    case_sensitive: bool,
-) -> Option<std::ops::Range<usize>> {
-    if query.is_empty() {
-        return None;
-    }
-    // ASCII folding keeps UTF-8 byte offsets intact. If a Unicode case fold changes
-    // length, leave the snippet as-is and let the PDF's search rectangles locate it.
-    let start = if case_sensitive {
-        snippet.find(query)
-    } else {
-        snippet
-            .to_ascii_lowercase()
-            .find(&query.to_ascii_lowercase())
-    }?;
-    Some(start..start + query.len())
-}
-
-/// Visual configuration for a search result snippet row.
-#[derive(Debug, Clone, Copy)]
-pub struct SearchSnippetRowStyle {
-    pub row_height: f32,
-    pub row_width_inset: f32,
-    pub min_row_width: Option<f32>,
-    pub badge_left_offset: f32,
-    pub badge_font_size: f32,
-    pub snippet_left_min_offset: f32,
-    pub snippet_font_size: f32,
-    pub pointing_hand_on_hover: bool,
-}
-
-/// Render a single search result row with a page badge and highlighted snippet.
-/// Returns `true` when the row was clicked.
-#[allow(clippy::too_many_arguments)]
-pub fn render_search_snippet_row(
+/// Build only the visible rows. Move the list when navigating, but leave it
+/// alone when a reader scrolls through results or a later batch arrives.
+pub fn search_results(
     ui: &mut egui::Ui,
-    page_badge: &str,
-    snippet: &str,
-    query_trimmed: &str,
-    is_regex: bool,
-    case_sensitive: bool,
-    active: bool,
-    scroll_to_active: bool,
-    style: &SearchSnippetRowStyle,
+    hits: &[yejian_core::search::ReaderHit],
+    selected: usize,
+    request: u64,
     palette: &YejianPalette,
-) -> bool {
-    let raw_w = ui.available_width() - style.row_width_inset;
-    let row_w = match style.min_row_width {
-        Some(min_w) => raw_w.max(min_w),
-        None => raw_w,
-    };
-    let label = crate::trf!("第 {} 页：{}", "Page {}: {}", page_badge.trim_start_matches("P.").split(' ').next().unwrap_or_default(), snippet);
-    let resp = glass_ui::nav_row(ui, vec2(row_w, style.row_height), &label, active, palette, |ui, r, _| {
-    let page_rect = ui.painter().text(
-        pos2(r.left() + style.badge_left_offset, r.center().y),
-        Align2::LEFT_CENTER,
-        page_badge,
-        FontId::monospace(style.badge_font_size),
-        if active {
-            palette.accent
-        } else {
-            palette.text_secondary
-        },
-    );
-    let clip = Rect::from_min_max(
-        pos2(
-            (r.left() + style.snippet_left_min_offset).max(page_rect.right() + 8.0),
-            r.top(),
-        ),
-        pos2(r.right() - 8.0, r.bottom()),
-    );
-    let painter = ui.painter().with_clip_rect(clip);
-    let mut job = egui::text::LayoutJob::default();
-    let text_style = egui::TextFormat {
-        font_id: FontId::proportional(style.snippet_font_size),
-        color: palette.text_primary,
-        ..Default::default()
-    };
-    // Keep the hit on screen even when the left context is a long CJK phrase.
-    let span = (!is_regex)
-        .then(|| literal_span(snippet, query_trimmed, case_sensitive))
-        .flatten();
-    let start = span.as_ref().map_or(0, |s| s.start);
-    let end = span.as_ref().map_or(0, |s| s.end);
-    let prefix = &snippet[..start];
-    let prefix_width = painter
-        .layout_no_wrap(
-            prefix.to_owned(),
-            text_style.font_id.clone(),
-            text_style.color,
-        )
-        .size()
-        .x;
-    job.append(prefix, 0.0, text_style.clone());
-    if end > start {
-        job.append(
-            &snippet[start..end],
-            0.0,
-            egui::TextFormat {
-                background: palette.search_fill,
-                ..text_style.clone()
-            },
-        );
-    }
-    job.append(&snippet[end..], 0.0, text_style);
-    let galley = painter.layout_job(job);
-    let offset =
-        (prefix_width - clip.width() * 0.3).clamp(0.0, (galley.size().x - clip.width()).max(0.0));
-    painter.galley(
-        pos2(
-            clip.left() - offset,
-            clip.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        palette.text_primary,
-    );
+) -> Option<usize> {
+    const HEIGHT: f32 = 36.;
+    const GAP: f32 = 3.;
+    let cursor = (request, selected);
+    let id = ui.make_persistent_id("yejian_search_cursor");
+    let follow = ui.ctx().data_mut(|data| {
+        let changed = data.get_temp::<(u64, usize)>(id) != Some(cursor);
+        data.insert_temp(id, cursor);
+        changed
     });
-    if active && scroll_to_active {
-        resp.scroll_to_me(None);
+    let max_h = (ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 82.)
+        .clamp(HEIGHT, 228.);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt(("yejian_search_snippets", request))
+        .max_height(max_h);
+    if follow {
+        let center = selected as f32 * (HEIGHT + GAP) + HEIGHT / 2.;
+        let extent = (hits.len() as f32 * (HEIGHT + GAP) - GAP - max_h).max(0.);
+        area = area.vertical_scroll_offset((center - max_h / 2.).clamp(0., extent));
     }
-    resp.on_hover_text(snippet).clicked()
+    let mut clicked = None;
+    egui::Frame::new().inner_margin(Margin::same(4)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = GAP;
+        area.show_rows(ui, HEIGHT, hits.len(), |ui, rows| {
+            for i in rows {
+                let hit = &hits[i];
+                let active = i == selected;
+                let label = crate::trf!("第 {} 页：{}", "Page {}: {}", hit.page, hit.snippet);
+                let size = vec2((ui.available_width() - 6.).max(48.), HEIGHT);
+                let response = glass_ui::nav_row(ui, size, &label, active, palette, |ui, rect, _| {
+                    if active {
+                        ui.painter().rect_filled(
+                            Rect::from_center_size(pos2(rect.left() + 2., rect.center().y), vec2(3., 16.)),
+                            2., palette.accent);
+                    }
+                    let badge = ui.painter().text(
+                        pos2(rect.left() + 10., rect.center().y),
+                        Align2::LEFT_CENTER, format!("P.{}", hit.page), FontId::monospace(11.5),
+                        if active { palette.accent } else { palette.text_secondary },
+                    );
+                    let clip = Rect::from_min_max(
+                        pos2((rect.left() + 53.).max(badge.right() + 9.), rect.top()),
+                        pos2(rect.right() - 8., rect.bottom()),
+                    );
+                    if !clip.is_positive() { return; }
+                    let painter = ui.painter().with_clip_rect(clip);
+                    let mut job = egui::text::LayoutJob::default();
+                    let style = egui::TextFormat {
+                        font_id: FontId::proportional(12.5),
+                        color: palette.text_primary,
+                        ..Default::default()
+                    };
+                    let prefix = &hit.snippet[..hit.span.start];
+                    job.append(prefix, 0., style.clone());
+                    job.append(&hit.snippet[hit.span.clone()], 0., egui::TextFormat {
+                        background: if active { palette.search_active_fill } else { palette.search_fill },
+                        ..style.clone()
+                    });
+                    job.append(&hit.snippet[hit.span.end..], 0., style);
+                    let galley = painter.layout_job(job);
+                    let start = galley.pos_from_cursor(egui::text::CCursor::end_of_str(prefix)).left();
+                    let offset = (start - clip.width() * 0.3)
+                        .clamp(0., (galley.size().x - clip.width()).max(0.));
+                    painter.galley(pos2(clip.left() - offset, clip.center().y - galley.size().y * 0.5),
+                        galley, palette.text_primary);
+                });
+                if response.on_hover_text(&hit.snippet).clicked() {
+                    clicked = Some(i);
+                }
+            }
+        });
+    });
+    clicked
 }
 
 /// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
@@ -719,14 +676,20 @@ mod tests {
     }
 
     #[test]
-    fn literal_hit_ranges_preserve_multibyte_boundaries() {
-        let text = "…云端读 PDF，慢一点。";
-        assert_eq!(
-            &text[literal_span(text, "读 pdf", false).unwrap()],
-            "读 PDF"
-        );
-        assert!(literal_span(text, "pdf", true).is_none());
-        assert!(literal_span(text, "", false).is_none());
+    fn exact_hit_ranges_preserve_multibyte_boundaries() {
+        let ctx = egui::Context::default();
+        let palette = YejianPalette::for_polarity(false);
+        let text = "…云端读 PDF，慢一点。读 PDF";
+        let offset = text.rfind("读 PDF").unwrap();
+        let hit = yejian_core::search::ReaderHit {
+            page: 1, snippet: text.into(), span: offset..offset + "读 PDF".len(),
+            page_matches: 2, highlights: Vec::new(),
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(search_results(ui, std::slice::from_ref(&hit), 0, 5, &palette), None);
+        });
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
     }
 
     #[test]

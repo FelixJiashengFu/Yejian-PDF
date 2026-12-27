@@ -851,6 +851,7 @@ impl Garden {
 
     #[allow(dead_code)]
     pub(crate) fn set_tab(&mut self, tab: usize) {
+        if self.tab != tab.min(5) { self.cancel_preview(); }
         self.tab = tab.min(5);
         self.feeding = false;
         self.confirm_reset = false;
@@ -1000,6 +1001,7 @@ impl Garden {
 
     #[allow(dead_code)]
     pub(crate) fn handle_escape(&mut self) {
+        self.cancel_preview();
         if self.play.take().is_none() {
             self.open = false;
         }

@@ -257,6 +257,50 @@ impl Garden {
         }
     }
 
+    /// Canvas and keyboard/DOM controls must use the same two-step purchase.
+    pub(crate) fn select_outfit(&mut self, outfit: Outfit, time: f64) {
+        let Some(pet) = &self.home.pet else { return };
+        if outfit.price() > 0 && !pet.can_wear(outfit) && pet.level() >= outfit.unlock_at() {
+            self.preview_item = Some(PreviewItem::Outfit(outfit));
+        } else {
+            self.preview_item = None;
+            self.wear(outfit, time);
+        }
+    }
+
+    pub(crate) fn select_decor(&mut self, decor: Decor, time: f64) {
+        let Some(pet) = &self.home.pet else { return };
+        if pet.life.decor.contains(&decor) {
+            self.preview_item = None;
+            self.decorate(decor, time);
+        } else {
+            self.preview_item = Some(PreviewItem::Decor(decor));
+        }
+    }
+
+    #[allow(dead_code)] // Used by the browser's semantic controls.
+    pub(crate) fn purchase_preview(&self) -> Option<(&'static str, u32, u32)> {
+        let item = self.preview_item?;
+        Some((item.name(), item.price(), self.home.pet.as_ref()?.life.dew))
+    }
+
+    pub(crate) fn cancel_preview(&mut self) {
+        self.preview_item = None;
+    }
+
+    pub(crate) fn confirm_preview(&mut self, time: f64) {
+        let Some(item) = self.preview_item else { return };
+        let Some(pet) = &self.home.pet else { return };
+        if pet.life.dew < item.price() || item.is_owned(pet) {
+            return;
+        }
+        self.preview_item = None;
+        match item {
+            PreviewItem::Outfit(outfit) => self.wear(outfit, time),
+            PreviewItem::Decor(decor) => self.decorate(decor, time),
+        }
+    }
+
     /// Put something on, buying it first if needed.
     pub(crate) fn wear(&mut self, outfit: Outfit, time: f64) {
         let name = outfit.name(is_en());
@@ -379,15 +423,11 @@ impl Garden {
                     glass_ui::button(ui, tr("购买", "Buy"), can_afford, p)
                 });
                 if buy.clicked() {
-                    self.preview_item = None;
-                    match item {
-                        PreviewItem::Outfit(outfit) => self.wear(outfit, time),
-                        PreviewItem::Decor(decor) => self.decorate(decor, time),
-                    }
+                    self.confirm_preview(time);
                     ui.ctx().request_repaint();
                 }
                 if glass_ui::button(ui, tr("取消", "Cancel"), false, p).clicked() {
-                    self.preview_item = None;
+                    self.cancel_preview();
                     ui.ctx().request_repaint();
                 }
             });
@@ -436,14 +476,8 @@ impl Garden {
             )
         });
         if let Some(i) = picked {
-            let outfit = Outfit::ALL[i];
-            if outfit.price() > 0 && !s.can_wear(outfit) {
-                self.preview_item = Some(PreviewItem::Outfit(outfit));
-                ui.ctx().request_repaint();
-            } else {
-                self.preview_item = None;
-                self.wear(outfit, ui.input(|i| i.time));
-            }
+            self.select_outfit(Outfit::ALL[i], ui.input(|i| i.time));
+            ui.ctx().request_repaint();
         }
     }
 
@@ -487,14 +521,8 @@ impl Garden {
             )
         });
         if let Some(i) = picked {
-            let decor = Decor::ALL[i];
-            if !s.life.decor.contains(&decor) {
-                self.preview_item = Some(PreviewItem::Decor(decor));
-                ui.ctx().request_repaint();
-            } else {
-                self.preview_item = None;
-                self.decorate(decor, ui.input(|i| i.time));
-            }
+            self.select_decor(Decor::ALL[i], ui.input(|i| i.time));
+            ui.ctx().request_repaint();
         }
     }
 

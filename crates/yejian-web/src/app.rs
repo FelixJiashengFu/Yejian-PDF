@@ -1,6 +1,6 @@
 //! The browser reader: a continuous page column with the desktop app's glass chrome.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 #[cfg(target_arch = "wasm32")]
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use yejian_core::{
     InkStroke, OutlineNode, PAPER_INKS, PageRotation, PdfEngine, Polarity,
     RenderPageRequest, SearchOptions, ThemeRenderOptions, UiTone, YejianDocument, YejianError,
     clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id, now_iso8601,
-    remove_strokes_by_ids, render_background, resolve_paper_ink, search_document,
+    remove_strokes_by_ids, render_background, resolve_paper_ink,
 };
 
 use crate::a11y::{
@@ -413,22 +413,7 @@ impl From<A11yNavTab> for NavTab {
     }
 }
 
-#[derive(Clone, Debug)]
-struct WebSearchHit {
-    page: u32,
-    snippet: String,
-    page_matches: usize,
-}
-
-#[derive(Clone, Debug)]
-struct WebSearchJob {
-    query: String,
-    case_sensitive: bool,
-    regex: bool,
-    next_page: u32,
-    total_pages: u32,
-    jumped_initial: bool,
-}
+use yejian_core::search::{ReaderHit as WebSearchHit, ReaderSearch};
 
 #[derive(Clone, Debug)]
 struct WebSearchState {
@@ -447,7 +432,7 @@ struct WebSearchState {
     flat_hits: Vec<WebSearchHit>,
     active_hit_idx: usize,
     error: Option<String>,
-    active_job: Option<WebSearchJob>,
+    active_job: Option<ReaderSearch>,
 }
 
 impl Default for WebSearchState {
@@ -483,6 +468,23 @@ impl WebSearchState {
         self.active_hit_idx = 0;
         self.error = None;
         self.active_job = None;
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.focus_requested = false;
+        if self.is_searching() {
+            self.clear_results();
+        }
+    }
+
+    fn toggle(&mut self) {
+        if self.open {
+            self.close();
+        } else {
+            self.open = true;
+            self.focus_requested = true;
+        }
     }
 
     fn is_searching(&self) -> bool {
@@ -553,7 +555,7 @@ pub struct WebReaderApp {
     password_modal: Option<WebPasswordModal>,
     loading: bool,
     loading_status: Option<String>,
-    pending_open: Option<(String, Vec<u8>)>,
+    pending_open: VecDeque<(String, Vec<u8>)>,
     pending_reads: usize,
     status_announcement: StatusAnnouncement,
     dev: DevArgs,
@@ -648,7 +650,7 @@ fn wardrobe_label(pet: &yejian_core::pet::Pet, outfit: yejian_core::pet::Outfit)
     let name = outfit.name(crate::i18n::is_en());
     let price = outfit.price();
     if price > 0 && !pet.can_wear(outfit) {
-        crate::trf!("购买{name}，{price} 露珠", "Buy {name} for {price} dew")
+        crate::trf!("预览{name}，{price} 露珠", "Preview {name}, {price} dew")
     } else {
         name.to_owned()
     }
@@ -660,7 +662,7 @@ fn decor_label(pet: &yejian_core::pet::Pet, decor: yejian_core::pet::Decor) -> S
     if pet.life.decor.contains(&decor) {
         name.to_owned()
     } else {
-        crate::trf!("购买{name}，{price} 露珠", "Buy {name} for {price} dew")
+        crate::trf!("预览{name}，{price} 露珠", "Preview {name}, {price} dew")
     }
 }
 
@@ -756,7 +758,7 @@ impl WebReaderApp {
             password_modal: None,
             loading: false,
             loading_status: None,
-            pending_open: None,
+            pending_open: VecDeque::new(),
             pending_reads: 0,
             status_announcement: StatusAnnouncement::default(),
             dev,
@@ -784,6 +786,8 @@ impl WebReaderApp {
             app.ink.mode = InkMode::Draw;
         }
         if app.dev.sample {
+            app.pending_reads += 1;
+            app.start_loading(tr("正在打开…", "Opening…"));
             platform::fetch_sample(&app.inbox, &cc.egui_ctx);
         } else if let Some(p) = app.dev.pdf.clone() {
             #[cfg(not(target_arch = "wasm32"))]
@@ -914,7 +918,7 @@ impl WebReaderApp {
     }
 
     fn clear_loading_if_idle(&mut self) {
-        if self.pending_reads == 0 && self.pending_open.is_none() {
+        if self.pending_reads == 0 && self.pending_open.is_empty() {
             self.loading = false;
             self.loading_status = None;
         }
@@ -1061,9 +1065,14 @@ impl WebReaderApp {
     }
 
     fn handle_incoming(&mut self, ctx: &egui::Context) {
-        if let Some((name, bytes)) = self.pending_open.take() {
+        // The web reader shows a single document. Process completed reads in order
+        // and never replace a password prompt with the next queued file.
+        if self.password_modal.is_none() && let Some((name, bytes)) = self.pending_open.pop_front() {
             self.open_bytes(ctx, name, bytes, None);
             self.clear_loading_if_idle();
+            if !self.pending_open.is_empty() && self.password_modal.is_none() {
+                ctx.request_repaint();
+            }
         }
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
         if !dropped.is_empty() {
@@ -1081,7 +1090,7 @@ impl WebReaderApp {
                     if !self.loading {
                         self.start_loading(tr("正在打开…", "Opening…"));
                     }
-                    self.pending_open = Some((name, bytes));
+                    self.pending_open.push_back((name, bytes));
                     ctx.request_repaint();
                 }
                 Incoming::Cancelled => {
@@ -1586,26 +1595,53 @@ impl WebReaderApp {
             Lang::En => format!("Searching for \"{query}\""),
         };
         self.announce_polite(start_msg);
-        self.search.active_job = Some(WebSearchJob {
-            query,
-            case_sensitive: self.search.case_sensitive,
-            regex: self.search.regex,
-            next_page: 1,
-            total_pages,
-            jumped_initial: false,
-        });
+        let mut options = SearchOptions::literal(query);
+        options.case_sensitive = self.search.case_sensitive;
+        options.regex = self.search.regex;
+        options.max_matches = SEARCH_MAX_MATCHES;
+        options.include_rects = false;
+        if let Some(doc) = &self.doc {
+            match ReaderSearch::new(&doc.doc, &options) {
+                Ok(search) => self.search.active_job = Some(search),
+                Err(err) => self.search_error(err),
+            }
+        }
         ctx.request_repaint();
     }
 
+    fn search_error(&mut self, err: YejianError) {
+        self.search.clear_results();
+        self.search.completed = true;
+        self.search.error = Some(err.to_string());
+        self.announce_assertive(match self.lang() {
+            Lang::Zh => format!("搜索出错：{err}"),
+            Lang::En => format!("Search error: {err}"),
+        });
+    }
+
     fn step_search(&mut self, ctx: &egui::Context) {
-        let Some(mut job) = self.search.active_job.take() else {
-            return;
-        };
-        let Some(doc) = &self.doc else {
-            return;
-        };
-        let remaining = SEARCH_MAX_MATCHES.saturating_sub(self.search.total_matches);
-        if remaining == 0 || job.next_page > job.total_pages {
+        let Some(mut job) = self.search.active_job.take() else { return };
+        // Reuse the compiled matcher. Return control to the browser on the first
+        // result, after 16 cheap pages, or after a costly text extraction.
+        let deadline = current_unix_secs_f64() + 0.005;
+        let was_empty = self.search.flat_hits.is_empty();
+        for _ in 0..SEARCH_PAGES_PER_FRAME {
+            match job.advance(&mut self.search.flat_hits) {
+                Ok(Some(page)) => self.search.searched_pages = page,
+                Ok(None) => break,
+                Err(err) => {
+                    self.search_error(err);
+                    return;
+                }
+            }
+            if was_empty && let Some(first) = self.search.flat_hits.first() {
+                self.jump_to = Some(first.page);
+                break;
+            }
+            if current_unix_secs_f64() >= deadline { break; }
+        }
+        self.search.total_matches = self.search.flat_hits.len();
+        if job.finished() {
             self.search.completed = true;
             let first_page = self.search.flat_hits.first().map(|h| h.page);
             self.announce_polite(format_search_completed_announcement(
@@ -1614,73 +1650,9 @@ impl WebReaderApp {
                 first_page,
                 self.lang(),
             ));
-            return;
-        }
-
-        let chunk_end = (job.next_page + SEARCH_PAGES_PER_FRAME - 1).min(job.total_pages);
-        let opts = SearchOptions {
-            query: job.query.clone(),
-            case_sensitive: job.case_sensitive,
-            regex: job.regex,
-            start_page: Some(job.next_page),
-            end_page: Some(chunk_end),
-            max_matches: remaining,
-            include_rects: false,
-        };
-
-        match search_document(&doc.doc, &opts) {
-            Ok(res) => {
-                self.search.total_matches += res.total_matches;
-                self.search.searched_pages = chunk_end;
-                for m in res.matches {
-                    if m.snippets.is_empty() {
-                        self.search.flat_hits.push(WebSearchHit {
-                            page: m.page,
-                            snippet: crate::trf!("第 {} 页（{} 处匹配）", "Page {} ({} matches)", m.page, m.count),
-                            page_matches: m.count,
-                        });
-                    } else {
-                        for snippet in m.snippets {
-                            self.search.flat_hits.push(WebSearchHit {
-                                page: m.page,
-                                snippet,
-                                page_matches: m.count,
-                            });
-                        }
-                    }
-                }
-                if !job.jumped_initial && !self.search.flat_hits.is_empty() {
-                    job.jumped_initial = true;
-                    self.search.active_hit_idx = 0;
-                    self.jump_to = Some(self.search.flat_hits[0].page);
-                }
-                job.next_page = chunk_end + 1;
-                if job.next_page > job.total_pages
-                    || self.search.total_matches >= SEARCH_MAX_MATCHES
-                {
-                    self.search.completed = true;
-                    let first_page = self.search.flat_hits.first().map(|h| h.page);
-                    self.announce_polite(format_search_completed_announcement(
-                        self.search.flat_hits.len(),
-                        self.search.total_matches,
-                        first_page,
-                        self.lang(),
-                    ));
-                } else {
-                    self.search.active_job = Some(job);
-                    ctx.request_repaint();
-                }
-            }
-            Err(e) => {
-                let err = e.to_string();
-                self.search.error = Some(err.clone());
-                self.search.completed = true;
-                let msg = match self.lang() {
-                    Lang::Zh => format!("搜索出错：{err}"),
-                    Lang::En => format!("Search error: {err}"),
-                };
-                self.announce_assertive(msg);
-            }
+        } else {
+            self.search.active_job = Some(job);
+            ctx.request_repaint();
         }
     }
 
@@ -2035,8 +2007,12 @@ impl WebReaderApp {
                         }
                         PetControl::Rename(name) => self.garden.rename_pet(&name),
                         PetControl::Care(action) => self.garden.act(action, now, time),
-                        PetControl::Wear(acc) => self.garden.wear(acc, time),
-                        PetControl::Decorate(decor) => self.garden.decorate(decor, time),
+                        PetControl::Wear(acc) => self.garden.select_outfit(acc, time),
+                        PetControl::Decorate(decor) => self.garden.select_decor(decor, time),
+                        PetControl::ConfirmPurchase => self.garden.confirm_preview(time),
+                        PetControl::CancelPurchase => self.garden.cancel_preview(),
+                        PetControl::MoveBuddy(x, y) => self.garden.move_buddy(x, y),
+                        PetControl::DockBuddy(right, bottom) => self.garden.dock_buddy(right, bottom),
                         PetControl::Collect(wish) => self.garden.collect(wish, now, time),
                         PetControl::StageTurnLeft => self.garden.stage_turn(-0.52, time),
                         PetControl::StageFaceForward => self.garden.stage_turn(0., time),
@@ -2121,17 +2097,11 @@ impl WebReaderApp {
                 }
                 A11yAction::ToggleSearch => {
                     if self.doc.is_some() {
-                        self.search.open = !self.search.open;
-                        if self.search.open {
-                            self.search.focus_requested = true;
-                        } else {
-                            self.search.active_job = None;
-                        }
+                        self.search.toggle();
                     }
                 }
                 A11yAction::CloseSearch => {
-                    self.search.open = false;
-                    self.search.active_job = None;
+                    self.search.close();
                 }
                 A11yAction::SetSearchQuery(query) => {
                     if self.search.query != query {
@@ -2522,7 +2492,7 @@ impl WebReaderApp {
         self.garden.home != before
     }
 
-    /// Zero-allocation fingerprint of every field that feeds into [`A11ySnapshot`].
+    /// Fast path for the settled reading surface. Interactive panels use exact snapshots.
     ///
     /// Computing this hash before constructing `A11ySnapshot` avoids allocating
     /// `Vec<PageTextSection>` and cloning `self.page_texts` strings on unchanged frames.
@@ -2537,6 +2507,7 @@ impl WebReaderApp {
         let (has_doc, page_count, doc_key) = match &self.doc {
             Some(d) => {
                 true.hash(&mut h);
+                d.doc.instance_id().hash(&mut h);
                 d.doc.file_name().hash(&mut h);
                 let count = d.doc.page_count();
                 count.hash(&mut h);
@@ -2664,59 +2635,19 @@ impl WebReaderApp {
             }
         }
 
-        let garden_open =
-            self.garden.open && self.password_modal.is_none() && !self.focus_flight.open;
-        garden_open.hash(&mut h);
-        if garden_open {
-            use yejian_core::pet::{Decor, Outfit};
-            let now = (current_unix_secs_f64() * 1000.) as i64;
-            let day = yejian_core::pet::local_day(now);
-            let home = &self.garden.home;
-            let buddy_visible = !home.hide_buddy
-                && !home.hidden_on.as_ref().is_some_and(|d| *d == day);
-            buddy_visible.hash(&mut h);
-            home.reduce_motion.hash(&mut h);
-            if let Some(pet) = &home.pet {
-                true.hash(&mut h);
-                let s = pet.at(now);
-                s.name.hash(&mut h);
-                s.level().hash(&mut h);
-                (s.full.round() as i64).hash(&mut h);
-                (s.joy.round() as i64).hash(&mut h);
-                (s.energy.round() as i64).hash(&mut h);
-                s.xp.hash(&mut h);
-                s.life.dew.hash(&mut h);
-                s.asleep.hash(&mut h);
-                std::mem::discriminant(&s.acc).hash(&mut h);
-                for o in Outfit::ALL {
-                    (s.level() >= o.unlock_at()).hash(&mut h);
-                    s.can_wear(o).hash(&mut h);
-                }
-                for d in Decor::ALL {
-                    s.life.shows(d).hash(&mut h);
-                    s.life.decor.contains(&d).hash(&mut h);
-                }
-                let wishes = s.wishes(&day);
-                for (i, wish) in wishes.iter().enumerate() {
-                    std::mem::discriminant(wish).hash(&mut h);
-                    wish.goal().hash(&mut h);
-                    s.wish_progress(*wish, &day).hash(&mut h);
-                    s.wish_granted(i, &day).hash(&mut h);
-                }
-            } else {
-                false.hash(&mut h);
-            }
-        }
-
         h.finish()
     }
 
     fn sync_a11y(&mut self) -> bool {
-        let fingerprint = self.a11y_fingerprint();
-        if self.last_a11y_fingerprint == Some(fingerprint) {
+        // Modal, game, navigation and search controls have dynamic nested state.
+        // Compare their full snapshot rather than maintaining two competing field lists.
+        let dynamic = self.garden.open || self.focus_flight.open || self.search.open
+            || self.nav_drawer_open || self.drawer_open || self.ink.active();
+        let fingerprint = (!dynamic).then(|| self.a11y_fingerprint());
+        if fingerprint.is_some() && self.last_a11y_fingerprint == fingerprint {
             return false;
         }
-        self.last_a11y_fingerprint = Some(fingerprint);
+        self.last_a11y_fingerprint = fingerprint;
         let lang = self.lang();
         let (has_doc, doc_name, page_count, doc_key) = match &self.doc {
             Some(d) => (
@@ -2944,7 +2875,7 @@ impl WebReaderApp {
                 let en = lang == Lang::En;
                 let home = &self.garden.home;
                 let today = yejian_core::pet::local_day(now);
-                let hidden_today = home.hidden_on.as_ref().is_some_and(|d| *d == today);
+                let hidden_today = home.is_hidden_today(now);
                 let active_game = self.garden.active_game_state(en).map(|g| match g {
                     crate::pet::ActiveGameState::Catch {
                         score,
@@ -2972,6 +2903,8 @@ impl WebReaderApp {
                     },
                 });
                 GardenSnapshot {
+                    preview: self.garden.purchase_preview().map(|(name, price, dew)| (name.to_owned(), price, dew)),
+                    buddy_position: ((home.buddy.x * 100.).round() as u8, (home.buddy.y * 100.).round() as u8),
                     pet: home.pet.as_ref().map(|pet| {
                         let s = pet.at(now);
                         let stats = crate::trf!(
@@ -3168,8 +3101,7 @@ impl WebReaderApp {
             status_announcement: self.status_announcement.clone(),
             visible_pages,
         };
-        self.a11y.sync(&snapshot);
-        true
+        self.a11y.sync(&snapshot)
     }
 
     // --------------------------------------------------------------- top bar
@@ -3370,10 +3302,7 @@ impl WebReaderApp {
                         )
                         .clicked()
                         {
-                            self.search.open = !self.search.open;
-                            if self.search.open {
-                                self.search.focus_requested = true;
-                            }
+                            self.search.toggle();
                         }
                         if glass_ui::icon_button(
                             ui,
@@ -4095,15 +4024,11 @@ impl WebReaderApp {
                                     .size(12.5)
                                     .color(palette.accent),
                             );
-                            if total_matches > hit_count {
+                            if total_matches == SEARCH_MAX_MATCHES && ui.available_width() > 210.0 {
                                 ui.label(
-                                    RichText::new(crate::trf!(
-                                        "共 {} 处",
-                                        "{} hits",
-                                        total_matches
-                                    ))
-                                    .size(11.5)
-                                    .color(palette.text_muted),
+                                    RichText::new(tr("已达上限", "Limit reached"))
+                                        .size(11.5)
+                                        .color(palette.text_secondary),
                                 );
                             }
                             if ui.available_width() > 175.0
@@ -4161,48 +4086,9 @@ impl WebReaderApp {
 
                         if self.search.show_snippets {
                             glass_ui::hdivider(ui, palette);
-                            let list_h = (screen.bottom() - ui.next_widget_position().y - 76.0)
-                                .clamp(56.0, 236.0);
-                            let query_trim = self.search.query.trim().to_string();
-                            let is_regex = self.search.regex;
-                            let case_sensitive = self.search.case_sensitive;
-                            egui::ScrollArea::vertical()
-                                .id_salt(("web-search-snippets", self.search.request_id))
-                                .max_height(list_h)
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    let row_style = crate::shared_ui::SearchSnippetRowStyle {
-                                        row_height: 34.0,
-                                        row_width_inset: 4.0,
-                                        min_row_width: Some(120.0),
-                                        badge_left_offset: 8.0,
-                                        badge_font_size: 11.0,
-                                        snippet_left_min_offset: 50.0,
-                                        snippet_font_size: 12.0,
-                                        pointing_hand_on_hover: true,
-                                    };
-                                    for (i, hit) in self.search.flat_hits.iter().enumerate() {
-                                        let page_badge = if hit.page_matches > 1 {
-                                            format!("P.{} ({})", hit.page, hit.page_matches)
-                                        } else {
-                                            format!("P.{}", hit.page)
-                                        };
-                                        if crate::shared_ui::render_search_snippet_row(
-                                            ui,
-                                            &page_badge,
-                                            &hit.snippet,
-                                            &query_trim,
-                                            is_regex,
-                                            case_sensitive,
-                                            i == idx,
-                                            false,
-                                            &row_style,
-                                            palette,
-                                        ) {
-                                            jump_idx = Some(i);
-                                        }
-                                    }
-                                });
+                            jump_idx = crate::shared_ui::search_results(
+                                ui, &self.search.flat_hits, idx, self.search.request_id, palette,
+                            );
                         }
                     } else if self.search.completed && self.search.error.is_none() {
                         ui.add_space(4.0);
@@ -4219,8 +4105,7 @@ impl WebReaderApp {
             });
 
         if close_search {
-            self.search.open = false;
-            self.search.active_job = None;
+            self.search.close();
         } else if run_search {
             self.start_search(ctx);
         } else if let Some(i) = jump_idx {
@@ -5471,8 +5356,7 @@ impl WebReaderApp {
         } else if self.page_jump_editing {
             self.page_jump_editing = false;
         } else if self.search.open {
-            self.search.open = false;
-            self.search.active_job = None;
+            self.search.close();
         } else if self.focus_flight.open {
             self.focus_flight.open = false;
         } else if self.nav_drawer_open {
@@ -6050,7 +5934,7 @@ mod tests {
             password_modal: None,
             loading: false,
             loading_status: None,
-            pending_open: None,
+            pending_open: VecDeque::new(),
             pending_reads: 0,
             status_announcement: StatusAnnouncement::default(),
             dev: DevArgs::default(),
@@ -6596,6 +6480,30 @@ mod tests {
     }
 
     #[test]
+    fn closing_an_incomplete_search_does_not_trap_subsequent_submits_on_page_one() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+        app.search.open = true;
+        app.search.query = "e".into();
+        app.start_search(&ctx);
+        app.step_search(&ctx);
+        assert!(app.search.is_searching());
+        assert!(app.search.flat_hits.len() > 3);
+        assert!(app.search.flat_hits.iter().all(|h| h.page == 1));
+        let next = app.search.flat_hits[4].clone();
+        assert_eq!(next.snippet[next.span].to_lowercase(), "e");
+        app.handle_escape_key();
+        assert!(!app.search.is_searching());
+        assert!(app.search.flat_hits.is_empty());
+        app.search.toggle();
+        app.handle_a11y_actions(&ctx, vec![A11yAction::SearchSubmit { reverse: false }]);
+        while app.search.is_searching() { app.step_search(&ctx); }
+        assert!(app.search.flat_hits.iter().any(|h| h.page > 1));
+        assert_eq!(app.search.flat_hits.len(), app.search.total_matches);
+    }
+
+    #[test]
     fn chunked_search_finds_hits_and_steps_through_results() {
         let ctx = egui::Context::default();
         let mut app = make_test_web_app();
@@ -6925,6 +6833,25 @@ mod tests {
     }
 
     #[test]
+    fn two_completed_reads_in_one_frame_are_both_processed_in_order() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.pending_reads = 2;
+        for name in ["first.pdf", "second.pdf"] {
+            app.inbox.push(Incoming::Loaded { name: name.into(), bytes: TEST_PDF.to_vec() });
+        }
+        app.handle_incoming(&ctx);
+        assert_eq!(app.pending_open.len(), 2);
+        assert!(app.loading);
+        app.handle_incoming(&ctx);
+        assert_eq!(app.doc.as_ref().unwrap().doc.file_name(), "first.pdf");
+        assert!(app.loading);
+        app.handle_incoming(&ctx);
+        assert_eq!(app.doc.as_ref().unwrap().doc.file_name(), "second.pdf");
+        assert!(app.pending_open.is_empty() && !app.loading);
+    }
+
+    #[test]
     fn dropped_file_sets_loading_stages_pending_open_and_clears_after_open() {
         #[derive(Debug)]
         struct TestDroppedFile {
@@ -6973,7 +6900,7 @@ mod tests {
             "drop must set loading_status label"
         );
         assert!(
-            app.pending_open.is_some(),
+            !app.pending_open.is_empty(),
             "Incoming::Loaded must stage pending_open for the next frame"
         );
         assert!(
@@ -6987,7 +6914,7 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(app.doc.is_some(), "staged file must open on the next frame");
-        assert!(app.pending_open.is_none());
+        assert!(app.pending_open.is_empty());
         assert!(!app.loading, "loading must clear after open_bytes completes");
         assert!(
             app.loading_status.is_none(),
@@ -7012,13 +6939,13 @@ mod tests {
         });
         app.handle_incoming(&ctx);
         assert_eq!(app.pending_reads, 1);
-        assert!(app.pending_open.is_some());
+        assert!(!app.pending_open.is_empty());
         assert!(app.loading);
 
         // Next frame opens file 1, but loading must remain active while file 2 is still in flight.
         app.handle_incoming(&ctx);
         assert!(app.doc.is_some());
-        assert!(app.pending_open.is_none());
+        assert!(app.pending_open.is_empty());
         assert_eq!(app.pending_reads, 1);
         assert!(
             app.loading,
@@ -7360,6 +7287,8 @@ mod tests {
         app.search.flat_hits = vec![WebSearchHit {
             page: 1,
             snippet: "A sample snippet".into(),
+                span: 2..8,
+                highlights: Vec::new(),
             page_matches: 1,
         }];
         app.search.active_hit_idx = 0;
@@ -7481,11 +7410,15 @@ mod tests {
             WebSearchHit {
                 page: 1,
                 snippet: "First hit".into(),
+                span: 6..9,
+                highlights: Vec::new(),
                 page_matches: 1,
             },
             WebSearchHit {
                 page: 2,
                 snippet: "Second hit".into(),
+                span: 7..10,
+                highlights: Vec::new(),
                 page_matches: 1,
             },
         ];
@@ -7586,6 +7519,43 @@ mod tests {
 
         app.handle_a11y_actions(&ctx, vec![A11yAction::CloseNavDrawer]);
         assert!(!app.nav_drawer_open);
+    }
+
+    #[test]
+    fn garden_preview_never_spends_dew_without_confirmation() {
+        use yejian_core::pet::{Decor, Kind};
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        let now = (current_unix_secs_f64() * 1000.) as i64;
+        app.garden.visit();
+        app.garden.adopt(Kind::Budi, now, 1.);
+        let decor = Decor::Rainbow;
+        let price = decor.price();
+        app.garden.home.pet.as_mut().unwrap().life.dew = price;
+        let click = |app: &mut WebReaderApp, action| {
+            app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(action)]);
+            app.sync_a11y();
+        };
+        click(&mut app, PetControl::SelectTab(A11yGardenTab::Garden));
+        click(&mut app, PetControl::Decorate(decor));
+        let snap = app.a11y.last_snapshot().unwrap().garden.as_ref().unwrap();
+        assert_eq!(snap.preview.as_ref().unwrap().1, price);
+        assert_eq!(app.garden.home.pet.as_ref().unwrap().life.dew, price);
+        click(&mut app, PetControl::CancelPurchase);
+        assert!(app.garden.purchase_preview().is_none());
+        click(&mut app, PetControl::Decorate(decor));
+        click(&mut app, PetControl::SelectTab(A11yGardenTab::Settings));
+        assert!(app.garden.purchase_preview().is_none());
+        click(&mut app, PetControl::DockBuddy(false, false));
+        click(&mut app, PetControl::MoveBuddy(1, 0));
+        assert_eq!(app.a11y.last_snapshot().unwrap().garden.as_ref().unwrap().buddy_position, (10, 0));
+        click(&mut app, PetControl::SelectTab(A11yGardenTab::Garden));
+        click(&mut app, PetControl::Decorate(decor));
+        click(&mut app, PetControl::ConfirmPurchase);
+        click(&mut app, PetControl::ConfirmPurchase);
+        let life = &app.garden.home.pet.as_ref().unwrap().life;
+        assert_eq!(life.dew, 0);
+        assert!(life.shows(decor));
     }
 
     #[test]

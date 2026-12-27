@@ -381,6 +381,26 @@ pub fn show_pdf_viewport(
     actions
 }
 
+/// Put the first line of a hit below the floating search controls, including
+/// horizontal panning at high zoom. Clamp against the document, not the page.
+fn search_offset(
+    hit: NormRect,
+    rotation: PageRotation,
+    page: Rect,
+    viewport: Vec2,
+    content: Vec2,
+    expanded: bool,
+) -> Vec2 {
+    let center = norm_rect_to_screen(hit, rotation, page).center();
+    let y = if expanded {
+        (viewport.y * 0.6).max(382.).min(viewport.y * 0.78)
+    } else {
+        viewport.y * 0.5
+    };
+    let anchor = vec2(viewport.x * 0.42, y);
+    (center.to_vec2() - anchor).clamp(Vec2::ZERO, (content - viewport).max(Vec2::ZERO))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_continuous_layout(
     ui: &mut Ui,
@@ -415,7 +435,16 @@ fn render_continuous_layout(
         && let Some(target) = layout_cache.page(target_page)
     {
         tab.zoom_anchor = None;
-        scroll = scroll.vertical_scroll_offset((target.y - 20.0).max(0.0) + target.height * ratio);
+        if let Some(hit) = tab.pending_search_rect.take() {
+            let left = ((max_w - target.width) * 0.5).max(24.);
+            scroll = scroll.scroll_offset(search_offset(
+                hit, tab.rotation,
+                Rect::from_min_size(pos2(left, target.y), vec2(target.width, target.height)),
+                viewport_rect.size(), vec2(max_w, total_content_h), tab.search.show_snippets,
+            ));
+        } else {
+            scroll = scroll.vertical_scroll_offset((target.y - 20.0).max(0.0) + target.height * ratio);
+        }
     }
     scroll = apply_zoom_anchor(scroll, tab);
 
@@ -525,7 +554,16 @@ fn render_single_page_layout(
         .auto_shrink([false, false]);
     if let Some((_, ratio)) = tab.pending_scroll_to_page.take() {
         tab.zoom_anchor = None;
-        scroll = scroll.vertical_scroll_offset(exact_h * ratio);
+        if let Some(hit) = tab.pending_search_rect.take() {
+            let left = ((content_w - exact_w) * 0.5).max(24.);
+            scroll = scroll.scroll_offset(search_offset(
+                hit, tab.rotation,
+                Rect::from_min_size(pos2(left, 24.), vec2(exact_w, exact_h)),
+                viewport_rect.size(), vec2(content_w, content_h), tab.search.show_snippets,
+            ));
+        } else {
+            scroll = scroll.vertical_scroll_offset(exact_h * ratio);
+        }
     }
     scroll = apply_zoom_anchor(scroll, tab);
 
@@ -628,7 +666,21 @@ fn render_dual_spread_layout(
         .auto_shrink([false, false]);
     if let Some((_, ratio)) = tab.pending_scroll_to_page.take() {
         tab.zoom_anchor = None;
-        scroll = scroll.vertical_scroll_offset(spread_h * ratio);
+        if let Some(hit) = tab.pending_search_rect.take() {
+            let left = ((content_w - spread_w) * 0.5).max(24.);
+            let (x, w, h) = if right_opt == Some(tab.current_page) {
+                (left + w_l + spine_gap, w_r, h_r)
+            } else {
+                (left, w_l, h_l)
+            };
+            scroll = scroll.scroll_offset(search_offset(
+                hit, tab.rotation,
+                Rect::from_min_size(pos2(x, 24. + (spread_h - h) * 0.5), vec2(w, h)),
+                viewport_rect.size(), vec2(content_w, content_h), tab.search.show_snippets,
+            ));
+        } else {
+            scroll = scroll.vertical_scroll_offset(spread_h * ratio);
+        }
     }
     scroll = apply_zoom_anchor(scroll, tab);
 
@@ -1055,23 +1107,21 @@ fn draw_single_page_with_overlays(
     );
 
     // 2. Search hit highlight rectangles (amber/gold)
-    let active_cursor = tab
-        .search
-        .active_hit()
-        .map(|ac| (ac.page, ac.match_index_on_page));
-    if let Some(search_res) = &tab.search.result {
-        for pm in &search_res.matches {
-            if pm.page != page {
-                continue;
-            }
-            for (idx, hit) in pm.highlights.iter().enumerate() {
-                let screen = norm_rect_to_screen(hit.rect_norm, tab.rotation, page_rect);
-                let is_active = active_cursor == Some((page, idx));
-                let fill = if is_active {
-                    res.palette.search_active_fill
-                } else {
-                    res.palette.search_fill
-                };
+    if tab.search.open {
+        let hits = &tab.search.flat_hits;
+        let first = hits.partition_point(|h| h.page < page);
+        for (idx, hit) in hits.iter().enumerate().skip(first).take_while(|(_, h)| h.page == page) {
+            let is_active = idx == tab.search.active_hit_idx;
+            let fill = if is_active {
+                res.palette.search_active_fill
+            } else {
+                res.palette.search_fill
+            };
+            for line in &hit.highlights {
+                let screen = norm_rect_to_screen(line.rect_norm, tab.rotation, page_rect);
+                if !painter.clip_rect().intersects(screen) {
+                    continue;
+                }
                 painter.rect_filled(screen.expand(1.5), CornerRadius::same(2), fill);
                 if is_active {
                     painter.rect_stroke(
@@ -1613,6 +1663,20 @@ fn render_focus_ruler(ui: &Ui, viewport_rect: Rect, palette: &YejianPalette, rul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_navigation_pans_to_the_hit_even_on_a_zoomed_right_page() {
+        let view = vec2(820., 620.);
+        let page = Rect::from_min_size(pos2(2200., 3000.), vec2(2000., 2600.));
+        let hit = NormRect { x: 0.78, y: 0.85, width: 0.035, height: 0.02 };
+        for rotation in [PageRotation::Deg0, PageRotation::Deg90, PageRotation::Deg180, PageRotation::Deg270] {
+            let offset = search_offset(hit, rotation, page, view, vec2(4300., 5800.), true);
+            let point = norm_rect_to_screen(hit, rotation, page).center() - offset;
+            assert!(point.x > 0. && point.x < view.x);
+            assert!(point.y >= 360. && point.y < view.y - 65.);
+        }
+        assert_eq!(search_offset(hit, PageRotation::Deg0, page, view, view, true), Vec2::ZERO);
+    }
 
     #[test]
     fn dual_spread_handles_cover_and_non_cover_book_layouts() {

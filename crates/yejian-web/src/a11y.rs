@@ -102,6 +102,10 @@ pub enum PetControl {
     Care(Action),
     Wear(Outfit),
     Decorate(Decor),
+    ConfirmPurchase,
+    CancelPurchase,
+    MoveBuddy(i8, i8),
+    DockBuddy(bool, bool),
     Collect(usize),
     StageTurnLeft,
     StageFaceForward,
@@ -126,6 +130,21 @@ pub enum PetControl {
     FlipMemoryCard(usize),
     CatchMoveLeft,
     CatchMoveRight,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn buddy_controls() -> [(&'static str, &'static str, &'static str, PetControl); 8] {
+    use PetControl::{DockBuddy, MoveBuddy};
+    [
+        ("yejian_pet_left", "向左移动伙伴", "Move buddy left", MoveBuddy(-1, 0)),
+        ("yejian_pet_right", "向右移动伙伴", "Move buddy right", MoveBuddy(1, 0)),
+        ("yejian_pet_up", "向上移动伙伴", "Move buddy up", MoveBuddy(0, -1)),
+        ("yejian_pet_down", "向下移动伙伴", "Move buddy down", MoveBuddy(0, 1)),
+        ("yejian_pet_nw", "停靠左上角", "Dock top left", DockBuddy(false, false)),
+        ("yejian_pet_ne", "停靠右上角", "Dock top right", DockBuddy(true, false)),
+        ("yejian_pet_sw", "停靠左下角", "Dock bottom left", DockBuddy(false, true)),
+        ("yejian_pet_se", "停靠右下角", "Dock bottom right", DockBuddy(true, true)),
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +174,8 @@ pub enum GardenGameSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GardenSnapshot {
+    pub preview: Option<(String, u32, u32)>,
+    pub buddy_position: (u8, u8),
     pub pet: Option<PetSnapshot>,
     pub tab: A11yGardenTab,
     pub pick: Kind,
@@ -168,6 +189,24 @@ pub struct GardenSnapshot {
     pub confirm_reset: bool,
     pub message: Option<(u64, String)>,
     pub active_game: Option<GardenGameSnapshot>,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn garden_focus_target(before: &GardenSnapshot, after: &GardenSnapshot) -> Option<&'static str> {
+    use GardenGameSnapshot::{Catch, Memory};
+    match (&before.active_game, &after.active_game) {
+        (None, Some(Catch { .. })) => Some("yejian_pet_catch_left"),
+        (None, Some(Memory { .. })) => Some("yejian_pet_memory_card_0"),
+        (Some(Catch { .. }), None) => Some("yejian_pet_start_catch"),
+        (Some(Memory { .. }), None) => Some("yejian_pet_start_memory"),
+        _ if before.confirm_reset != after.confirm_reset => Some(if after.confirm_reset {
+            "yejian_pet_reset_cancel"
+        } else { "yejian_pet_reset_request" }),
+        _ if before.preview.is_none() && after.preview.is_some() => Some("yejian_pet_cancel"),
+        _ if before.preview.is_some() && after.preview.is_none() => Some(after.tab.tab_id()),
+        _ if before.pet.is_none() && after.pet.is_some() => Some(after.tab.tab_id()),
+        _ => None,
+    }
 }
 
 /// Each entry is the item, its label and whether it is available (or on display).
@@ -1100,12 +1139,13 @@ impl A11yBridge {
         self.inbox.drain()
     }
 
-    pub fn sync(&mut self, snapshot: &A11ySnapshot) {
+    pub fn sync(&mut self, snapshot: &A11ySnapshot) -> bool {
         if self.last.as_ref() == Some(snapshot) {
-            return;
+            return false;
         }
         self.last = Some(snapshot.clone());
         self.sync_count += 1;
+        true
     }
 
     #[cfg(test)]
@@ -1162,13 +1202,13 @@ impl A11yBridge {
         self.inbox.drain()
     }
 
-    pub fn sync(&mut self, snapshot: &A11ySnapshot) {
+    pub fn sync(&mut self, snapshot: &A11ySnapshot) -> bool {
         if !self.initialized {
             self.init_dom();
             self.initialized = true;
         }
         if self.last.as_ref() == Some(snapshot) {
-            return;
+            return false;
         }
         let prev_modal = self.last.as_ref().and_then(A11ySnapshot::active_modal);
         let next_modal = snapshot.active_modal();
@@ -1326,6 +1366,24 @@ impl A11yBridge {
             _ => {}
         }
 
+        if from_overlay && prev_modal == next_modal && let Some(previous) = self.last.as_ref() {
+            let target = match next_modal {
+                Some(A11yModalKind::Flight)
+                    if previous.flight_modal.confirm_abort != snapshot.flight_modal.confirm_abort => {
+                    Some(if snapshot.flight_modal.confirm_abort {
+                        "yejian_a11y_flight_abort_cancel"
+                    } else { "yejian_a11y_flight_end" })
+                }
+                Some(A11yModalKind::Garden) => {
+                    previous.garden.as_ref().zip(snapshot.garden.as_ref())
+                        .and_then(|(a, b)| garden_focus_target(a, b))
+                }
+                _ => None,
+            };
+            if let Some(id) = target {
+                self.focus_el_if_focusable(id);
+            }
+        }
         if snapshot.status_announcement.seq != 0
             && self
                 .last
@@ -1336,6 +1394,7 @@ impl A11yBridge {
         }
 
         self.last = Some(snapshot.clone());
+        true
     }
 
     fn init_dom(&self) {
@@ -1480,7 +1539,7 @@ impl A11yBridge {
                 let on_keydown =
                     wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
                         move |ev: web_sys::KeyboardEvent| {
-                            if ev.key() == "Enter"
+                            if !ev.is_composing() && ev.key() == "Enter"
                                 && !ev.alt_key()
                                 && !ev.ctrl_key()
                                 && !ev.meta_key()
@@ -1796,7 +1855,7 @@ impl A11yBridge {
                     let inbox = self.inbox.clone();
                     let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
                         move |ev: web_sys::KeyboardEvent| {
-                            if ev.key() == "Enter"
+                            if !ev.is_composing() && ev.key() == "Enter"
                                 && let Some(target) = ev.target()
                                 && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
                                     web_sys::HtmlInputElement,
@@ -1962,7 +2021,7 @@ impl A11yBridge {
                         let inbox = self.inbox.clone();
                         let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
                             move |ev: web_sys::KeyboardEvent| {
-                                if ev.key() == "Enter"
+                                if !ev.is_composing() && ev.key() == "Enter"
                                     && let Some(target) = ev.target()
                                     && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
                                         web_sys::HtmlInputElement,
@@ -2106,6 +2165,12 @@ impl A11yBridge {
                             roving.push((id.to_string(), action));
                         }
                         self.attach_roving_keydown(&tablist, roving);
+                    }
+
+                    if let Some(row) = self.ensure_el(&tabs_box, "div", "yejian_pet_preview", None) {
+                        let _ = self.ensure_el(&row, "p", "yejian_pet_price", Some("a11y-sr"));
+                        let _ = self.ensure_button(&row, "yejian_pet_buy", A11yAction::Pet(PetControl::ConfirmPurchase));
+                        let _ = self.ensure_button(&row, "yejian_pet_cancel", A11yAction::Pet(PetControl::CancelPurchase));
                     }
 
                     // Tabpanel 0: Care
@@ -2289,7 +2354,7 @@ impl A11yBridge {
                             let cb =
                                 wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
                                     move |ev: web_sys::KeyboardEvent| {
-                                        if ev.key() == "Enter"
+                                        if !ev.is_composing() && ev.key() == "Enter"
                                             && let Some(target) = ev.target()
                                             && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
                                                 web_sys::HtmlInputElement,
@@ -2357,6 +2422,9 @@ impl A11yBridge {
                             "yejian_pet_buddy_size_group",
                             None,
                         ) {
+                            for (id, _, _, action) in buddy_controls() {
+                                let _ = self.ensure_button(&size_group, id, A11yAction::Pet(action));
+                            }
                             let _ = self.ensure_button(
                                 &size_group,
                                 "yejian_pet_buddy_shrink",
@@ -3620,6 +3688,28 @@ impl A11yBridge {
                 }
             }
 
+            if let Some(row) = self.el("yejian_pet_preview") {
+                set_hidden(&row, garden.preview.is_none());
+            }
+            if let Some((name, price, dew)) = &garden.preview {
+                let label = match lang {
+                    Lang::Zh => format!("预览{name}，需要 {price} 露珠，现有 {dew}"),
+                    Lang::En => format!("Preview {name}, costs {price} dew, balance {dew}"),
+                };
+                if let Some(info) = self.el("yejian_pet_price") {
+                    info.set_text_content(Some(&label));
+                }
+                for (id, text) in [
+                    ("yejian_pet_buy", pick(lang, "确认购买", "Confirm purchase")),
+                    ("yejian_pet_cancel", pick(lang, "取消预览", "Cancel preview")),
+                ] {
+                    if let Some(btn) = self.el(id) {
+                        btn.set_text_content(Some(text));
+                        let _ = btn.set_attribute("aria-describedby", "yejian_pet_price");
+                        set_disabled(&btn, id == "yejian_pet_buy" && dew < price);
+                    }
+                }
+            }
             // Tab 1: Dress up
             for (i, (outfit, label, open_item)) in pet.outfits.iter().enumerate() {
                 if let Some(btn) = self.el(&format!("yejian_pet_wear_{i}")) {
@@ -3773,6 +3863,13 @@ impl A11yBridge {
                 set_hidden(&size_group, !garden.buddy_enabled);
             }
             if garden.buddy_enabled {
+                for (id, zh, en, _) in buddy_controls() {
+                    if let Some(btn) = self.el(id) {
+                        let (x, y) = garden.buddy_position;
+                        let text = format!("{} ({x}%, {y}%)", pick(lang, zh, en));
+                        btn.set_text_content(Some(&text));
+                    }
+                }
                 if let Some(btn) = self.el("yejian_pet_buddy_shrink") {
                     btn.set_text_content(Some(pick(lang, "缩小伙伴", "Shrink buddy")));
                 }
@@ -5649,6 +5746,8 @@ mod tests {
 
     fn sample_garden_snapshot() -> GardenSnapshot {
         GardenSnapshot {
+            preview: None,
+            buddy_position: (100, 100),
             pet: None,
             tab: A11yGardenTab::Care,
             pick: Kind::Budi,
@@ -5663,6 +5762,21 @@ mod tests {
             message: None,
             active_game: None,
         }
+    }
+
+    #[test]
+    fn garden_focus_transfers_only_when_controls_change() {
+        let start = sample_garden_snapshot();
+        let mut current = start.clone();
+        current.active_game = Some(GardenGameSnapshot::Catch {
+            score: 0, remaining_secs: 30, streak: 0, leaf_percent: 50, prize: None,
+        });
+        assert_eq!(garden_focus_target(&start, &current), Some("yejian_pet_catch_left"));
+        assert_eq!(garden_focus_target(&current, &current), None);
+        assert_eq!(garden_focus_target(&current, &start), Some("yejian_pet_start_catch"));
+        current.active_game = None;
+        current.preview = Some(("Scarf".into(), 10, 2));
+        assert_eq!(garden_focus_target(&start, &current), Some("yejian_pet_cancel"));
     }
 
     #[test]
