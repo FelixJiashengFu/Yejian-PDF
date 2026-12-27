@@ -70,6 +70,12 @@ try {
   const aria = (id, attr, value) => page.waitForFunction(
     ([id, attr, value]) => document.getElementById(id)?.getAttribute(attr) === value, [id, attr, value],
   );
+  const resize = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(width => document.getElementById('yejian_canvas').width === width, width);
+    // Wait for the resize observer and the next painted frame.
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  };
   const openSample = async () => {
     await press('yejian_a11y_welcome_sample');
     await ready('yejian_a11y_page_info');
@@ -108,7 +114,11 @@ try {
   await press('yejian_a11y_search_close');
   await press('yejian_a11y_bookmark_btn');
   await aria('yejian_a11y_bookmark_btn', 'aria-pressed', 'true');
-  await page.setViewportSize({ width: 1024, height: 768 });
+  const pageAtMatch = await element('yejian_a11y_page_info').textContent();
+  await press('yejian_a11y_rotate_cw');
+  await aria('yejian_a11y_rotate_cw', 'aria-pressed', 'true');
+  await resize(1024, 768);
+  assert.equal(await element('yejian_a11y_page_info').textContent(), pageAtMatch);
   await press('yejian_a11y_drawer_btn');
   await press('yejian_a11y_tab_clarity');
   await press('yejian_contrast', 'ArrowRight');
@@ -118,7 +128,9 @@ try {
   await press('yejian_a11y_drawer_close');
   console.log('Verified keyboard search, bookmark and clarity controls');
 
-  await page.setViewportSize({ width: 390, height: 844 });
+  await resize(390, 844);
+  assert.equal(await element('yejian_a11y_page_info').textContent(), pageAtMatch);
+  console.log('Kept the same reading page through rotation and two resizes', pageAtMatch);
   await press('yejian_pet_toggle');
   await ready('yejian_pet_adopt_name');
   await element('yejian_pet_adopt_name').fill('小粒');

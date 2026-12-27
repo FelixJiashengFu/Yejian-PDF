@@ -552,6 +552,8 @@ pub struct WebReaderApp {
     zoom_changed_at: f64,
     zoom_anchor: Option<(Vec2, f32)>,
     last_offset: Vec2,
+    /// Last viewport and page-column width. Fit-width changes are zooms too.
+    previous_view: Option<(Vec2, f32)>,
     current_page: u32,
     jump_to: Option<u32>,
     page_jump_editing: bool,
@@ -755,6 +757,7 @@ impl WebReaderApp {
             zoom_changed_at: -10.0,
             zoom_anchor: None,
             last_offset: Vec2::ZERO,
+            previous_view: None,
             current_page: 1,
             jump_to: None,
             page_jump_editing: false,
@@ -974,6 +977,8 @@ impl WebReaderApp {
                 self.search.clear_results();
                 self.current_page = start;
                 self.visible_pages = (start, start);
+                self.previous_view = None;
+                self.pan = Vec2::ZERO;
                 self.jump_to = Some(start);
                 self.page_jump_editing = false;
                 self.page_jump_buf.clear();
@@ -1065,6 +1070,7 @@ impl WebReaderApp {
         self.zoom = 1.0;
         self.zoom_anchor = None;
         self.last_offset = Vec2::ZERO;
+        self.previous_view = None;
         self.pan = Vec2::ZERO;
         self.ink.mode = InkMode::Off;
         self.ink.live = None;
@@ -1184,6 +1190,7 @@ impl WebReaderApp {
                     }
                     if active_rotation_changed {
                         self.pages.clear();
+                        self.jump_to = Some(self.current_page);
                     }
                 }
                 InkStorageEvent::LoadedAllNav(Err(e)) => {
@@ -1757,17 +1764,34 @@ impl WebReaderApp {
         let column = doc.layout.column(rotation.swaps_axes(), col_w, TOP_BAR_H + 6.0);
         let content = vec2((col_w + 48.0).max(view.width()), column.height());
         let pan = std::mem::take(&mut self.pan);
-        if let Some(page) = self.jump_to.take() {
-            self.zoom_anchor = None;
-            scroll = scroll.vertical_scroll_offset(column.jump_offset(page));
-        } else if let Some((point, ratio)) = self.zoom_anchor.take() {
-            let old = self.last_offset + point;
-            let old_width = (col_w / ratio + 48.0).max(view.width());
+        let previous = self.previous_view.replace((view.size(), col_w));
+        let previous_offset = self.last_offset;
+        let map_anchor = |old_point: Vec2, point: Vec2, old_view: Vec2, old_column: f32| {
+            let old = previous_offset + old_point;
+            let old_width = (old_column + 48.0).max(old_view.x);
+            let ratio = col_w / old_column;
             let anchor = vec2(
                 (old.x - old_width * 0.5) * ratio + content.x * 0.5,
                 column.zoomed_y(old.y, ratio),
             );
-            scroll = scroll.scroll_offset((anchor - point - pan).max(Vec2::ZERO));
+            (anchor - point - pan).clamp(Vec2::ZERO, (content - view.size()).max(Vec2::ZERO))
+        };
+        if let Some(page) = self.jump_to.take() {
+            self.zoom_anchor = None;
+            scroll = scroll.vertical_scroll_offset(column.jump_offset(page, view.height()));
+        } else if let Some((point, ratio)) = self.zoom_anchor.take() {
+            let (size, old_width) = previous.unwrap_or((view.size(), col_w / ratio));
+            scroll = scroll.scroll_offset(map_anchor(point, point, size, old_width));
+        } else if let Some((old_size, old_width)) = previous
+            && old_size != view.size()
+        {
+            // Keep the same line at the center when split view, orientation or UI
+            // scale changes. Reusing the old pixel offset can skip entire chapters.
+            let mut next = map_anchor(old_size * 0.5, view.size() * 0.5, old_size, old_width);
+            if self.last_offset.y <= 0.5 {
+                next.y = 0.;
+            }
+            scroll = scroll.scroll_offset(next);
         } else if pan != Vec2::ZERO {
             scroll = scroll.scroll_offset((self.last_offset - pan).max(Vec2::ZERO));
         }
@@ -1809,7 +1833,13 @@ impl WebReaderApp {
             let (resp, painter) = ui.allocate_painter(content, sense);
             let origin = resp.rect.min;
             let mid = (vis.min.y + vis.max.y) * 0.5;
-            center_page = column.nearest(mid).unwrap_or(center_page);
+            center_page = if vis.min.y <= 0.5 {
+                1
+            } else if vis.max.y + 0.5 >= content.y {
+                doc.doc.page_count().max(1)
+            } else {
+                column.nearest(mid).unwrap_or(center_page)
+            };
             for i in column.visible(vis.min.y, vis.max.y) {
                 let (py, w, h) = column.page(i);
                 let size = vec2(w, h);
@@ -3223,22 +3253,25 @@ impl WebReaderApp {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let compact = ui.ctx().content_rect().width() < 460.0;
-                let btn_size = if compact { 26.0 } else { 30.0 };
+                let screen_width = ui.ctx().content_rect().width();
+                let compact = screen_width < 460.0;
+                let btn_size = if screen_width < 340.0 { 24.0 } else if compact { 26.0 } else { 30.0 };
                 ui.spacing_mut().item_spacing.x = if compact { 6.0 } else { 10.0 };
                 if compact {
-                    if glass_ui::icon_button(
-                        ui,
-                        IconKind::Appearance,
-                        tr("阅读外观", "Reading appearance"),
-                        self.drawer_open,
-                        palette,
-                        30.0,
-                    )
-                    .clicked()
-                    {
-                        self.drawer_open = !self.drawer_open;
-                    }
+                    // Preserve contrast over text and photographs, as on the wider bar.
+                    glass_ui::capsule(ui, palette, true, |ui| {
+                        ui.set_height(34.0);
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::Appearance,
+                            tr("阅读外观", "Reading appearance"),
+                            self.drawer_open,
+                            palette,
+                            30.0,
+                        ).clicked() {
+                            self.drawer_open = !self.drawer_open;
+                        }
+                    });
                 } else if glass_ui::chip(
                     ui,
                     Some(IconKind::Appearance),
@@ -6002,6 +6035,7 @@ mod tests {
             zoom_changed_at: -10.0,
             zoom_anchor: None,
             last_offset: Vec2::ZERO,
+            previous_view: None,
             current_page: 1,
             jump_to: None,
             page_jump_editing: false,

@@ -68,9 +68,15 @@ impl Column<'_> {
         self.top(self.len()) as f32 + 96.0
     }
 
-    pub fn jump_offset(self, page: u32) -> f32 {
-        let i = (page.saturating_sub(1) as usize).min(self.len().saturating_sub(1));
-        (self.top(i) - self.pad) as f32
+    /// Center short pages instead of putting the next page at the viewing midpoint.
+    pub fn jump_offset(self, page: u32, viewport_height: f32) -> f32 {
+        if self.len() == 0 {
+            return 0.;
+        }
+        let i = (page.saturating_sub(1) as usize).min(self.len() - 1);
+        let top = self.top(i) - self.pad;
+        top.min(self.middle(i) - f64::from(viewport_height) * 0.5)
+            .max(0.) as f32
     }
 
     /// The page's top, width, and height in logical pixels.
@@ -210,15 +216,35 @@ mod tests {
             assert!((new.zoomed_y(y + h + 8., 1.5) - (ny + nh + 8.)).abs() <= 1.0);
         }
         assert_eq!(new.zoomed_y(27., 1.5), 27.);
-        assert_eq!(new.jump_offset(0), 0.);
-        assert_eq!(new.jump_offset(u32::MAX), new.jump_offset(10_000));
+        assert_eq!(new.jump_offset(0, 800.), 0.);
+        assert_eq!(
+            new.jump_offset(u32::MAX, 800.),
+            new.jump_offset(10_000, 800.)
+        );
+    }
+
+    #[test]
+    fn rotated_book_keeps_the_reading_line_across_tablet_phone_tablet() {
+        let index = PageIndex::new((0..153).map(|_| [595., 842.]));
+        let tablet = index.column(true, 952., 64.);
+        let phone = index.column(true, 362., 64.);
+        for number in [4, 65, 152] {
+            let anchor = tablet.jump_offset(number, 768.) + 384.;
+            let small = phone.zoomed_y(anchor, 362. / 952.);
+            assert_eq!(phone.nearest(small), Some(number));
+            assert_eq!(
+                phone.nearest(phone.jump_offset(number, 844.) + 422.),
+                Some(number)
+            );
+            assert!((tablet.zoomed_y(small, 952. / 362.) - anchor).abs() < 0.05);
+        }
     }
 
     #[test]
     fn zero_pages_and_invalid_sizes_do_not_break_the_column() {
         let empty = PageIndex::new(std::iter::empty());
         let col = empty.column(false, 400., 64.);
-        assert_eq!(col.jump_offset(1), 0.);
+        assert_eq!(col.jump_offset(1, 800.), 0.);
         assert!(col.visible(0., 100.).is_empty());
         assert!(col.nearest(50.).is_none());
         let index = PageIndex::new([[f32::NAN, 0.], [-1., 5.]].into_iter());
