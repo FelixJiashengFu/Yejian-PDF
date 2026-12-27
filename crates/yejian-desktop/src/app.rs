@@ -4689,7 +4689,9 @@ mod tests {
             sync_store.add_ink(&doc_key, s.clone()).unwrap();
         }
         for s in &burst {
-            sync_store.remove_ink(&doc_key, &[s.id.clone()]).unwrap();
+            sync_store
+                .remove_ink(&doc_key, std::slice::from_ref(&s.id))
+                .unwrap();
         }
         let sync_total = t_sync.elapsed();
 

@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn line(s: &Pet, seed: usize) -> &'static str {
     let mood = s.mood();
-    if seed % 2 == 0 || matches!(mood, Mood::Hungry | Mood::Tired | Mood::Sleeping) {
+    if seed.is_multiple_of(2) || matches!(mood, Mood::Hungry | Mood::Tired | Mood::Sleeping) {
         let pair = match mood {
             Mood::Sleeping => [tr("呼……呼……", "Zzz…"), tr("（睡得正香）", "(fast asleep)")],
             Mood::Hungry => [
