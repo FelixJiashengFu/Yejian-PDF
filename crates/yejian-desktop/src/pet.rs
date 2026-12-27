@@ -35,8 +35,7 @@ pub(crate) const GARDEN_TITLE: (&str, &str) = ("宠物花园", "Pet garden");
 pub(crate) const SHOW_BUDDY_LABEL: (&str, &str) = ("显示陪读伙伴", "Show reading buddy");
 pub(crate) const REDUCE_MOTION_LABEL: (&str, &str) = ("减少动态效果", "Reduce motion");
 
-/// Read wheel and pinch zoom for an active pet view, consuming scroll input
-/// only when `active` is true, and update the tap-suppression latch.
+/// Read modified wheel and pinch gestures without consuming ordinary scrolling.
 fn read_zoom_gesture(
     ctx: &egui::Context,
     latch: &mut bool,
@@ -296,6 +295,7 @@ impl Garden {
         let due = std::mem::take(&mut self.dirty);
         if !self.open {
             self.preview_item = None;
+            self.motion.check_garden_closed(time);
             let mut visibility_changed = false;
             if allow_buddy
                 && !self.home.hide_buddy
@@ -314,6 +314,7 @@ impl Garden {
                 || visibility_changed
                 || due;
         }
+        self.motion.mark_garden_open();
         let mut old = self.home.clone();
         let screen = ctx.content_rect();
         let width = (screen.width() - 60.).clamp(120., 736.);
@@ -621,6 +622,7 @@ impl Garden {
         self.home.hide_buddy = false;
         self.home.hidden_on = None;
         self.stage.play(Motion::Hello, time);
+        self.motion.wake(time);
         self.say(
             tr("你好呀！以后一起读书吧。", "Hello! Let's read together.").to_owned(),
             time,

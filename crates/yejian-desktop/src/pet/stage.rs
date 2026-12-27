@@ -1779,7 +1779,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(raw, |ui| {
-                stage.show(ui, &pet, false, air, height);
+                stage.show(ui, &YejianPalette::for_polarity(dark), &pet, false, air, height);
             });
             output.textures_delta.clear();
         };
