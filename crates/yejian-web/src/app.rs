@@ -13,7 +13,7 @@ use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
     BACKGROUNDS, BookmarkEntry, DocumentNavState, FlightLogState, InkBackupBundle, InkHistory,
-    InkStroke, OutlineNode, PAPER_INKS, PageRotation, PageSizePt, PdfEngine, Polarity,
+    InkStroke, OutlineNode, PAPER_INKS, PageRotation, PdfEngine, Polarity,
     RenderPageRequest, SearchOptions, ThemeRenderOptions, YejianDocument, YejianError,
     clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id, now_iso8601,
     remove_strokes_by_ids, render_background, resolve_paper_ink, search_document,
@@ -46,7 +46,6 @@ use crate::style::{
 
 const PET_KEY: &str = "yejian-pet";
 const TOP_BAR_H: f32 = 58.0;
-const PAGE_GAP: f32 = 18.0;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
 const MIN_UI_SCALE: f32 = 1.0;
@@ -245,8 +244,7 @@ impl DevArgs {
 
 struct OpenDoc {
     doc: YejianDocument,
-    /// Unrotated page sizes in PDF points.
-    sizes: Vec<Vec2>,
+    layout: crate::layout::PageIndex,
     /// Extracted PDF outline (table of contents).
     outline: Vec<OutlineNode>,
 }
@@ -826,13 +824,11 @@ impl WebReaderApp {
                 self.flush_dirty_ink_with_ctx(ctx);
                 self.password_modal = None;
                 let count = doc.page_count();
-                let sizes = (1..=count)
-                    .map(|p| {
-                        doc.page_size_pt(p)
-                            .map(|s| vec2(s.width, s.height))
-                            .unwrap_or(vec2(595.0, 842.0))
-                    })
-                    .collect();
+                let layout = crate::layout::PageIndex::new((0..count).map(|i| {
+                    doc.page_size_pt(i + 1)
+                        .map(|s| [s.width, s.height])
+                        .unwrap_or([595.0, 842.0])
+                }));
                 let outline = doc.outline().unwrap_or_default();
                 let resume = self
                     .settings
@@ -854,7 +850,7 @@ impl WebReaderApp {
                 let missing = doc.missing_glyphs();
                 self.doc = Some(OpenDoc {
                     doc,
-                    sizes,
+                    layout,
                     outline,
                 });
                 self.invalidate_ink_index();
@@ -1359,6 +1355,7 @@ impl WebReaderApp {
             next
         };
         self.pages.clear();
+        self.jump_to = Some(self.current_page);
         let msg = crate::trf!(
             "已顺时针旋转至 {}°",
             "Rotated clockwise to {}°",
@@ -1533,39 +1530,9 @@ impl WebReaderApp {
 
     fn show_pages(&mut self, ui: &mut egui::Ui, palette: &YejianPalette) {
         let rotation = self.current_rotation();
-        let Some(sizes) = self.doc.as_ref().map(|d| {
-            d.sizes
-                .iter()
-                .map(|s| {
-                    let rot = PageSizePt {
-                        width: s.x,
-                        height: s.y,
-                    }
-                    .rotated(rotation);
-                    vec2(rot.width, rot.height)
-                })
-                .collect::<Vec<_>>()
-        }) else {
-            return;
-        };
         let view = ui.available_rect_before_wrap();
         let ppp = ui.ctx().pixels_per_point();
         let fit = Self::fit_width(view.width());
-        let col_w = fit * self.zoom;
-        let max_w = sizes.iter().map(|s| s.x).fold(1.0f32, f32::max);
-
-        // Page rectangles in content coordinates; pages share one scale so mixed sizes line up.
-        let scale = col_w / max_w;
-        let top_pad = TOP_BAR_H + 6.0;
-        let mut y = top_pad;
-        let mut rects = Vec::with_capacity(sizes.len());
-        for s in &sizes {
-            let size = vec2(s.x * scale, s.y * scale);
-            rects.push((y, size));
-            y += size.y + PAGE_GAP;
-        }
-        let content = vec2((col_w + 48.0).max(view.width()), y + 96.0);
-
         // Zoom gestures: Ctrl/Cmd + wheel, trackpad pinch, two-finger touch pinch.
         let (zoom_factor, anchor) = ui.input(|i| {
             let anchor = i
@@ -1610,17 +1577,25 @@ impl WebReaderApp {
                 ..Default::default()
             });
         }
-        if self.pan != Vec2::ZERO && self.jump_to.is_none() && self.zoom_anchor.is_none() {
-            scroll = scroll.scroll_offset((self.last_offset - self.pan).max(Vec2::ZERO));
-            self.pan = Vec2::ZERO;
-        }
+        // Apply pinch and keyboard zoom to the very same frame as the scroll anchor.
+        let Some(doc) = &self.doc else { return };
+        let col_w = fit * self.zoom;
+        let column = doc.layout.column(rotation.swaps_axes(), col_w, TOP_BAR_H + 6.0);
+        let content = vec2((col_w + 48.0).max(view.width()), column.height());
+        let pan = std::mem::take(&mut self.pan);
         if let Some(page) = self.jump_to.take() {
             self.zoom_anchor = None;
-            let (py, _) = rects[(page.max(1) - 1) as usize];
-            scroll = scroll.vertical_scroll_offset((py - top_pad).max(0.0));
+            scroll = scroll.vertical_scroll_offset(column.jump_offset(page));
         } else if let Some((point, ratio)) = self.zoom_anchor.take() {
-            let next = ((self.last_offset + point) * ratio - point).max(Vec2::ZERO);
-            scroll = scroll.scroll_offset(next);
+            let old = self.last_offset + point;
+            let old_width = (col_w / ratio + 48.0).max(view.width());
+            let anchor = vec2(
+                (old.x - old_width * 0.5) * ratio + content.x * 0.5,
+                column.zoomed_y(old.y, ratio),
+            );
+            scroll = scroll.scroll_offset((anchor - point - pan).max(Vec2::ZERO));
+        } else if pan != Vec2::ZERO {
+            scroll = scroll.scroll_offset((self.last_offset - pan).max(Vec2::ZERO));
         }
 
         let settled = ui.input(|i| i.time) - self.zoom_changed_at > 0.3;
@@ -1653,21 +1628,16 @@ impl WebReaderApp {
             let (resp, painter) = ui.allocate_painter(content, sense);
             let origin = resp.rect.min;
             let mid = (vis.min.y + vis.max.y) * 0.5;
-            let mut best = f32::MAX;
-            for (i, (py, size)) in rects.iter().enumerate() {
+            center_page = column.nearest(mid).unwrap_or(center_page);
+            for i in column.visible(vis.min.y, vis.max.y) {
+                let (py, w, h) = column.page(i);
+                let size = vec2(w, h);
                 let page = i as u32 + 1;
                 let dist = (py + size.y * 0.5 - mid).abs();
-                if dist < best {
-                    best = dist;
-                    center_page = page;
-                }
-                if py + size.y < vis.min.y - 200.0 || *py > vis.max.y + 200.0 {
-                    continue;
-                }
                 visible = (visible.0.min(page), visible.1.max(page));
                 let left = origin.x + ((content.x - size.x) * 0.5).max(24.0);
                 let rect =
-                    Rect::from_min_size(pos2(left, origin.y + py), *size).round_to_pixels(ppp);
+                    Rect::from_min_size(pos2(left, origin.y + py), size).round_to_pixels(ppp);
 
                 // Soft page shadow.
                 painter.add(
