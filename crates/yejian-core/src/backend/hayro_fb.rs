@@ -195,8 +195,8 @@ pub(crate) struct HayroDocument {
 }
 
 impl HayroDocument {
-    pub(crate) fn open(bytes: Vec<u8>, password: Option<&str>) -> Result<Self> {
-        let arc_bytes = Arc::new(bytes);
+    pub(crate) fn open(bytes: impl Into<Arc<Vec<u8>>>, password: Option<&str>) -> Result<Self> {
+        let arc_bytes = bytes.into();
         let pdf = HayroPdf::new_with_password(Arc::clone(&arc_bytes), password.unwrap_or(""))
             .map_err(|e| match e {
                 LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {

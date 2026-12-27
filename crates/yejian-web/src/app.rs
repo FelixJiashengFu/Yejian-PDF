@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -63,6 +64,8 @@ const UI_SCALE_OPTIONS: [(f32, &str); 4] = [
 const MAX_TEXTURE_PX: f32 = 4096.0;
 /// Pages kept as textures on each side of what is on screen.
 const KEEP_AROUND: u32 = 4;
+/// Target for retained RGBA textures. Never evict visible or overscan pages to meet it.
+const TEXTURE_BUDGET: usize = 128 << 20;
 /// Maximum automatic render attempts per page before showing an inline recovery card.
 const MAX_PAGE_RENDER_ATTEMPTS: u8 = 2;
 /// Minimum vertical gap between a toast and the floating chrome beneath it (>= 12 px).
@@ -308,6 +311,7 @@ impl ThemeRenderKey {
 struct PageTexture {
     tex: TextureHandle,
     width_px: u32,
+    bytes: usize,
     theme_key: ThemeRenderKey,
     rotation: PageRotation,
 }
@@ -338,7 +342,7 @@ impl PageRenderState {
 /// Transient in-memory state for unlocking an encrypted PDF (never persisted to storage).
 struct WebPasswordModal {
     name: String,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     password_input: String,
     error_message: Option<String>,
     focus_requested: bool,
@@ -942,10 +946,11 @@ impl WebReaderApp {
         &mut self,
         ctx: &egui::Context,
         name: String,
-        bytes: Vec<u8>,
+        bytes: impl Into<Arc<Vec<u8>>>,
         password: Option<&str>,
     ) {
-        match self.engine.open_bytes(bytes.clone(), name.clone(), password) {
+        let bytes = bytes.into();
+        match self.engine.open_shared_bytes(Arc::clone(&bytes), name.clone(), password) {
             Ok(doc) => {
                 self.flush_dirty_ink_with_ctx(ctx);
                 self.password_modal = None;
@@ -1289,6 +1294,7 @@ impl WebReaderApp {
                     PageRenderState::Ready(PageTexture {
                         tex,
                         width_px,
+                        bytes: bmp.image.as_raw().len(),
                         theme_key,
                         rotation,
                     }),
@@ -1928,11 +1934,32 @@ impl WebReaderApp {
             let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
             let hi = (visible.1 + KEEP_AROUND).min(total);
             self.pages.retain(|p, _| *p >= lo && *p <= hi);
+            self.trim_page_textures(visible, center_page);
             self.page_texts.retain(|p, _| *p >= lo && *p <= hi);
             self.extract_next_page_text(ui.ctx(), visible, lo..=hi, center_page);
         }
         if !settled {
             ui.ctx().request_repaint();
+        }
+    }
+
+    fn trim_page_textures(&mut self, visible: (u32, u32), center: u32) {
+        let mut used: usize = self.pages.values().map(|state| match state {
+            PageRenderState::Ready(t) => t.bytes,
+            _ => 0,
+        }).sum();
+        while used > TEXTURE_BUDGET {
+            // Only the four neighbours on either side can be removed. Keep any
+            // failed states, so scrolling does not trigger endless automatic retries.
+            let farthest = self.pages.iter().filter_map(|(&page, state)| match state {
+                PageRenderState::Ready(t) if page < visible.0 || page > visible.1 => {
+                    Some((page.abs_diff(center), page, t.bytes))
+                }
+                _ => None,
+            }).max();
+            let Some((_, page, bytes)) = farthest else { break };
+            self.pages.remove(&page);
+            used -= bytes;
         }
     }
 
@@ -5823,6 +5850,38 @@ mod tests {
     }
 
     #[test]
+    fn large_textures_evict_distant_neighbours_but_never_the_visible_span() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        let tex = ctx.load_texture("fixture", egui::ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+        for page in 1..=9 {
+            let theme_key = app.theme_render_key();
+            app.pages.insert(page, PageRenderState::Ready(PageTexture {
+                tex: tex.clone(), width_px: 4096, bytes: 64 << 20, theme_key, rotation: PageRotation::Deg0,
+            }));
+        }
+        app.trim_page_textures((4, 6), 5);
+        assert_eq!(app.pages.len(), 3);
+        assert!((4..=6).all(|page| app.pages.contains_key(&page)));
+        app.trim_page_textures((5, 5), 5);
+        assert_eq!(app.pages.len(), 2);
+        assert!(app.pages.contains_key(&5));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn browser_and_hayro_share_the_same_pdf_source() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        let bytes = Arc::new(TEST_PDF.to_vec());
+        app.open_bytes(&ctx, "book.pdf".into(), Arc::clone(&bytes), None);
+        assert!(Arc::strong_count(&bytes) >= 2);
+        app.close_document();
+        assert_eq!(Arc::strong_count(&bytes), 1);
+    }
+
+    #[test]
     fn page_render_state_caps_retries_at_two_attempts() {
         let (s1, entered1) = PageRenderState::record_failure(None, "decode error".into());
         assert!(!entered1);
@@ -6725,7 +6784,7 @@ mod tests {
         // Supply the pending document directly to test routing without encryption fixtures.
         let dialog = || WebPasswordModal {
             name: "sample.pdf".into(),
-            bytes: TEST_PDF.to_vec(),
+            bytes: Arc::new(TEST_PDF.to_vec()),
             password_input: String::new(),
             error_message: None,
             focus_requested: true,
