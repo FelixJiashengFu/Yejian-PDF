@@ -642,11 +642,19 @@ impl Default for ToolkitModalState {
     }
 }
 
-/// Non-blocking transient toast notification.
+/// Visual and lifecycle kind for a toast notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Error,
+    Loading,
+}
+
+/// Non-blocking toast notification.
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
     pub message: String,
-    pub is_error: bool,
+    pub kind: ToastKind,
     pub created_at: Instant,
 }
 
