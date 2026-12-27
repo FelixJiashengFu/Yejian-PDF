@@ -147,7 +147,7 @@ impl SourceFormat {
             } else if named == Some(Self::Comic) {
                 Some(Self::Comic)
             } else {
-                named.filter(|f| *f == Self::Pdf)
+                named.filter(|f| matches!(f, Self::Pdf | Self::Epub | Self::Docx))
             };
         }
         named
