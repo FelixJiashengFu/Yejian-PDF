@@ -547,7 +547,8 @@ impl PdfBackendImpl for PdfiumDocument {
             let raw_img = bmp
                 .as_image()
                 .map_err(|e| YejianError::Backend(format!("PDFium bitmap decode failed: {e}")))?
-                .to_rgba8();
+                .into_rgba8();
+            drop(bmp);
 
             let actual_unrot_w = raw_img.width();
             let actual_unrot_h = raw_img.height();
@@ -613,7 +614,8 @@ impl PdfBackendImpl for PdfiumDocument {
             let raw_tile = tile_bmp
                 .as_image()
                 .map_err(|e| YejianError::Backend(format!("PDFium tile decode failed: {e}")))?
-                .to_rgba8();
+                .into_rgba8();
+            drop(tile_bmp);
 
             let image = rotate_rgba_image(raw_tile, req.rotation);
 

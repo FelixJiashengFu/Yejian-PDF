@@ -14,7 +14,7 @@ use crate::error::{Result, YejianError};
 use crate::import::SourceFormat;
 use crate::security::validate_pdf_magic_header;
 use crate::storage::make_doc_key;
-use crate::theme::{PixelRect, ThemeRenderOptions, apply_theme_to_image};
+use crate::theme::{PixelRect, ThemeRenderOptions};
 
 /// Default maximum rendered image dimension in pixels (16384px — no 2000px cap).
 pub const DEFAULT_MAX_RENDER_DIMENSION: u32 = 16_384;
@@ -725,7 +725,7 @@ impl YejianDocument {
         theme: &ThemeRenderOptions,
     ) -> Result<RenderedBitmap> {
         let mut rendered = self.render_page(req)?;
-        rendered.image = apply_theme_to_image(&rendered.image, theme, &rendered.image_rects);
+        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects);
         Ok(rendered)
     }
 
@@ -736,7 +736,7 @@ impl YejianDocument {
         theme: &ThemeRenderOptions,
     ) -> Result<RenderedBitmap> {
         let mut rendered = self.render_tile(req)?;
-        rendered.image = apply_theme_to_image(&rendered.image, theme, &rendered.image_rects);
+        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects);
         Ok(rendered)
     }
 

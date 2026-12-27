@@ -77,6 +77,22 @@ const fn default_one() -> f32 {
 }
 
 impl ThemeRenderOptions {
+    fn needs_tone(&self) -> bool {
+        (self.contrast - 1.0).abs() > 1e-4 || (self.gamma - 1.0).abs() > 1e-4
+    }
+
+    /// Renderers already own an RGBA buffer. Reuse it when no pixels need changing.
+    pub(crate) fn apply_owned(&self, image: RgbaImage, rects: &[PixelRect]) -> RgbaImage {
+        if self.paper_ink.mode == PaperInkMode::Original && !self.needs_tone() {
+            // Original + sharpen only needs the source once, too.
+            if self.sharpen > 1e-3 {
+                return apply_unsharp_mask(&image, self.sharpen);
+            }
+            return image;
+        }
+        apply_theme_to_image(&image, self, rects)
+    }
+
     pub fn new(paper_ink: ResolvedPaperInk) -> Self {
         Self {
             paper_ink,
@@ -768,7 +784,7 @@ pub fn apply_theme_to_image(
         return src.clone();
     }
 
-    let needs_tone = (opts.contrast - 1.0).abs() > 1e-4 || (opts.gamma - 1.0).abs() > 1e-4;
+    let needs_tone = opts.needs_tone();
     let tone_lut = needs_tone.then(|| build_tone_lut(opts.contrast, opts.gamma));
 
     let mut out = if opts.paper_ink.mode == PaperInkMode::Original && !needs_tone {
@@ -2148,6 +2164,45 @@ pub fn encode_image(img: &RgbaImage, format: ImageOutputFormat) -> Result<Encode
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_render_reuses_original_pixels_and_matches_all_filters() {
+        let image = RgbaImage::from_fn(64, 40, |x, y| {
+            image::Rgba([(3 * x) as u8, (5 * y) as u8, (x + y) as u8, (4 * x) as u8])
+        });
+        let rects = [PixelRect::new(7, 9, 42, 36)];
+        let original = ThemeRenderOptions::new(
+            crate::resolve_paper_ink(Some("original"), None, None).unwrap(),
+        );
+        let source = image.clone();
+        let ptr = source.as_ptr();
+        let returned = original.apply_owned(source, &rects);
+        assert_eq!(returned.as_ptr(), ptr);
+        assert_eq!(returned, image);
+        for preset in crate::PAPER_INKS {
+            let ink = crate::resolve_paper_ink(Some(preset.id), None, None).unwrap();
+            for (contrast, gamma, sharpen) in [
+                (1.0, 1.0, 0.0),
+                (1.0, 1.0, 0.7),
+                (1.0, 1.0, 0.001),
+                (1.2, 0.8, 0.0),
+                (0.9, 1.3, 0.3),
+            ] {
+                let opts = ThemeRenderOptions {
+                    contrast,
+                    gamma,
+                    sharpen,
+                    ..ThemeRenderOptions::new(ink.clone())
+                };
+                assert_eq!(
+                    opts.apply_owned(image.clone(), &rects),
+                    apply_theme_to_image(&image, &opts, &rects),
+                    "theme {}: {contrast}, {gamma}, {sharpen}",
+                    preset.id,
+                );
+            }
+        }
+    }
 
     #[test]
     fn build_duotone_lut_matches_reference_dark_and_light_tables() {
