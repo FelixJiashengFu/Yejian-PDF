@@ -738,29 +738,6 @@ fn derive_remote_file_name(
     base
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-async fn fetch_validated_remote_pdf<F>(
-    initial: ValidatedRemoteUrl,
-    allow_private_urls: bool,
-    max_pdf_bytes: usize,
-    mut validate_next_hop: F,
-) -> std::result::Result<(Vec<u8>, String), YejianError>
-where
-    F: FnMut(&url::Url, &str, usize) -> std::result::Result<ValidatedRemoteUrl, YejianError>,
-{
-    let fetched = fetch_validated_remote_pdf_inner(
-        initial,
-        allow_private_urls,
-        max_pdf_bytes,
-        None,
-        |current_url, location, hop| {
-            std::future::ready(validate_next_hop(&current_url, &location, hop))
-        },
-    )
-    .await?;
-    Ok((fetched.bytes, fetched.final_url))
-}
-
 async fn fetch_validated_remote_pdf_inner<F, Fut>(
     initial: ValidatedRemoteUrl,
     allow_private_urls: bool,
@@ -941,19 +918,24 @@ mod tests {
             resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
         };
 
-        let (bytes, final_url) =
-            fetch_validated_remote_pdf(initial, false, 1024 * 1024, |current, location, hop| {
+        let FetchedRemoteDocument { bytes, final_url, .. } = fetch_validated_remote_pdf_inner(
+            initial,
+            false,
+            1024 * 1024,
+            None,
+            |current, location, hop| {
                 assert_eq!(hop, 0);
-                let next_url = current.join(location).unwrap();
+                let next_url = current.join(&location).unwrap();
                 assert_eq!(next_url.host_str(), Some("hop2.invalid"));
-                Ok(ValidatedRemoteUrl {
+                std::future::ready(Ok(ValidatedRemoteUrl {
                     url: next_url,
                     hostname: "hop2.invalid".to_string(),
                     resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-                })
-            })
-            .await
-            .expect("pinned DNS across redirect hops should succeed");
+                }))
+            },
+        )
+        .await
+        .expect("pinned DNS across redirect hops should succeed");
 
         assert_eq!(bytes, b"%PDF-1.7\n%%EOF\n");
         assert_eq!(
