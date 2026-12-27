@@ -51,7 +51,8 @@
       pointer-events: none;
     }
     #yejian_a11y_dialogs dialog :is(button, input, [tabindex]):focus-visible {
-      top: 16px; left: 50%; transform: translateX(-50%);
+      top: calc(16px + env(safe-area-inset-top, 0px)); bottom: auto;
+      left: 50%; transform: translateX(-50%);
       z-index: 15;
     }
     #yejian_a11y_pages {
