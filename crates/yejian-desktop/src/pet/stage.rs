@@ -958,6 +958,7 @@ impl Stage {
     pub fn show(
         &mut self,
         ui: &mut Ui,
+        palette: &YejianPalette,
         s: &Pet,
         still: bool,
         air: scene::Air,
@@ -1007,6 +1008,7 @@ impl Stage {
         }
         pose.yaw += self.yaw;
         paint_pet(&p, ground, scale, s, pose, motion, t);
+        glass_ui::focus_ring(ui, &resp, area, 16., palette);
         !zooming && resp.on_hover_cursor(egui::CursorIcon::Grab).clicked()
     }
 }
@@ -1130,6 +1132,7 @@ mod tests {
         let mut stage = Stage::default();
         let pet = Pet::new(Kind::Budi, "", false, 0);
         let air = scene::Air::at(0, false);
+        let palette = YejianPalette::for_polarity(false);
         let mut frame = |time, events| {
             let raw = RawInput {
                 time: Some(time),
@@ -1138,7 +1141,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(raw, |ui| {
-                stage.show(ui, &pet, false, air, 268.);
+                stage.show(ui, &palette, &pet, false, air, 268.);
             });
             output.textures_delta.clear();
             stage.yaw
