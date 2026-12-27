@@ -24,7 +24,7 @@ pub use backend::{
     RenderPageRequest, RenderTileRequest, RenderedBitmap, TextRect, YejianDocument,
     flatten_outline,
 };
-pub use error::{Result, YejianError};
+pub use error::{ImportErrorKind, Result, YejianError};
 pub use focus_flight::{
     AIRPORTS, Airport, CABIN_SEATS, CabinClass, CabinSeat, FlightLogState, FlightLogStore,
     FlightLogSummary, FlightRecord, FlightStage, FlightTelemetry, FlyerTier, FocusTag,

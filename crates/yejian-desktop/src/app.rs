@@ -755,6 +755,12 @@ impl YejianDesktopApp {
                     OpenDocumentError::InvalidPassword,
                 );
             }
+            Err(YejianError::Import { kind, .. }) => {
+                self.handle_open_document_error(
+                    path.to_path_buf(),
+                    OpenDocumentError::Import(kind),
+                );
+            }
             Err(e) => {
                 self.handle_open_document_error(
                     path.to_path_buf(),
@@ -879,6 +885,17 @@ impl YejianDesktopApp {
                     ),
                     focus_requested: true,
                 });
+            }
+            OpenDocumentError::Import(kind) => {
+                self.push_toast(
+                    crate::trf!(
+                        "无法打开“{}”：{}",
+                        "Could not open “{}”: {}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        crate::i18n::import_error(kind)
+                    ),
+                    true,
+                );
             }
             OpenDocumentError::Other(e) => {
                 self.push_toast(

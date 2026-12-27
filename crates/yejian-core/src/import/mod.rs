@@ -19,7 +19,7 @@ use std::path::Path;
 use fonts::FontBook;
 pub use fonts::KAI as KAI_FONT;
 
-use crate::error::{Result, YejianError};
+use crate::error::{ImportErrorKind, Result, YejianError};
 
 /// What a file is, by content first and by name second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -216,11 +216,11 @@ fn decode_text(bytes: &[u8]) -> String {
 fn text_of(bytes: &[u8]) -> Result<String> {
     let wide = bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]);
     if !wide && bytes[..bytes.len().min(8192)].contains(&0) {
-        return Err(YejianError::Import("binary data in a text file".into()));
+        return Err(YejianError::import(ImportErrorKind::BinaryTextFile));
     }
     let text = decode_text(bytes);
     if text.trim().is_empty() {
-        return Err(YejianError::Import("the file is empty".into()));
+        return Err(YejianError::import(ImportErrorKind::EmptyFile));
     }
     Ok(text)
 }
@@ -230,6 +230,8 @@ pub struct Imported {
     pub pdf: Vec<u8>,
     /// Characters that no available font could draw.
     pub missing_glyphs: usize,
+    /// Unresolved local image references skipped during Markdown or HTML import.
+    pub skipped_local_images: usize,
 }
 
 /// Set a non-PDF file as a PDF.
@@ -248,6 +250,7 @@ pub fn to_pdf(
     let done = |pdf| Imported {
         pdf,
         missing_glyphs: 0,
+        skipped_local_images: 0,
     };
     let beside = |src: &str| -> Option<Vec<u8>> {
         #[cfg(target_arch = "wasm32")]
@@ -313,5 +316,6 @@ pub fn to_pdf(
     Ok(Imported {
         pdf,
         missing_glyphs: fonts.missing.len(),
+        skipped_local_images: book.skipped_local_images,
     })
 }

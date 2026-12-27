@@ -532,3 +532,146 @@ fn svg_opens_behind_a_long_comment() {
         "inside a book"
     );
 }
+
+#[test]
+fn import_error_kinds_have_unique_codes_and_readable_display() {
+    use std::collections::HashSet;
+
+    let mut codes = HashSet::new();
+    let mut summaries = HashSet::new();
+    for kind in ImportErrorKind::ALL {
+        assert!(!kind.code().is_empty());
+        assert!(!kind.summary_en().is_empty());
+        assert!(codes.insert(kind.code()), "duplicate code: {}", kind.code());
+        assert!(
+            summaries.insert(kind.summary_en()),
+            "duplicate summary: {}",
+            kind.summary_en()
+        );
+
+        let bare = YejianError::import(kind);
+        assert_eq!(bare.to_string(), kind.summary_en());
+
+        let detailed = YejianError::import_with_detail(kind, "extra context");
+        assert_eq!(
+            detailed.to_string(),
+            format!("{}: extra context", kind.summary_en())
+        );
+    }
+}
+
+#[test]
+fn structured_import_error_kinds_match_failure_causes() {
+    let engine = PdfEngine::hayro_only();
+    let book = epub(&[]);
+
+    let cases: Vec<(&str, Vec<u8>, ImportErrorKind)> = vec![
+        ("what.xyz", b"hello".to_vec(), ImportErrorKind::UnsupportedFormat),
+        ("old.doc", b"\xd0\xcf\x11\xe0".to_vec(), ImportErrorKind::UnsupportedFormat),
+        ("empty.txt", b"  \n ".to_vec(), ImportErrorKind::EmptyFile),
+        ("binary.md", vec![0; 64], ImportErrorKind::BinaryTextFile),
+        (
+            "cut.epub",
+            book[..book.len() / 2].to_vec(),
+            ImportErrorKind::InvalidArchive,
+        ),
+        (
+            "missing-rootfile.epub",
+            archive(&[("META-INF/container.xml", b"<container/>")]),
+            ImportErrorKind::MissingArchiveStructure,
+        ),
+        (
+            "bad-xml.epub",
+            archive(&[("META-INF/container.xml", b"<container><broken")]),
+            ImportErrorKind::MalformedXml,
+        ),
+        (
+            "empty.epub",
+            archive(&[
+                (
+                    "META-INF/container.xml",
+                    br#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+                ),
+                ("book.opf", br#"<package><manifest/><spine/></package>"#),
+            ]),
+            ImportErrorKind::EmptyBook,
+        ),
+        (
+            "missing-body.docx",
+            archive(&[("word/document.xml", b"<w:document xmlns:w=\"w\"/>")]),
+            ImportErrorKind::MissingArchiveStructure,
+        ),
+        (
+            "none.cbz",
+            archive(&[("a.txt", b"x")]),
+            ImportErrorKind::EmptyComic,
+        ),
+        (
+            "bad.png",
+            b"\x89PNG\r\n\x1a\nnope".to_vec(),
+            ImportErrorKind::InvalidImage,
+        ),
+        (
+            "bad.svg",
+            b"<svg".to_vec(),
+            ImportErrorKind::InvalidImage,
+        ),
+    ];
+
+    for (name, bytes, expected) in cases {
+        let err = engine
+            .open_bytes(bytes, name, None)
+            .expect_err(&format!("{name} should fail"));
+        match err {
+            YejianError::Import { kind, .. } => {
+                assert_eq!(kind, expected, "unexpected ImportErrorKind for {name}");
+            }
+            other => panic!("expected YejianError::Import for {name}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn skipped_local_images_counts_unresolved_local_refs_only() {
+    use base64::Engine as _;
+
+    let engine = PdfEngine::hayro_only();
+    let png = picture(16, 16, image::ImageFormat::Png);
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+
+    // Markdown with 2 local image paths + 1 remote URL + 1 valid data URI -> 2 skipped.
+    let md = format!(
+        "# Report\n\n![one](images/one.png)\n\n![two](./two.jpg)\n\n![remote](https://example.com/pic.png)\n\n![embedded]({data_url})\n"
+    );
+    let doc = engine
+        .open_bytes(md.into_bytes(), "report.md", None)
+        .expect("open markdown");
+    assert_eq!(doc.skipped_local_images(), 2);
+
+    // HTML with 2 local image paths + 1 protocol-relative URL + 1 data URI -> 2 skipped.
+    let html = format!(
+        "<html><body><img src=\"a.png\" alt=\"a\"><img src=\"sub/b.webp\" alt=\"b\"><img src=\"//cdn.example.com/c.png\"><img src=\"{data_url}\"></body></html>"
+    );
+    let doc = engine
+        .open_bytes(html.into_bytes(), "page.html", None)
+        .expect("open html");
+    assert_eq!(doc.skipped_local_images(), 2);
+
+    // Markdown and HTML with only data: URIs and remote URLs -> 0 skipped.
+    let md_embedded = format!("# Only Embedded\n\n![ok]({data_url})\n\n![remote](http://example.com/x.png)\n");
+    let doc = engine
+        .open_bytes(md_embedded.into_bytes(), "embedded.md", None)
+        .expect("open embedded markdown");
+    assert_eq!(doc.skipped_local_images(), 0);
+
+    let html_embedded = format!(
+        "<html><body><img src=\"{data_url}\" alt=\"ok\"><img src=\"https://example.com/y.png\"></body></html>"
+    );
+    let doc = engine
+        .open_bytes(html_embedded.into_bytes(), "embedded.html", None)
+        .expect("open embedded html");
+    assert_eq!(doc.skipped_local_images(), 0);
+}
