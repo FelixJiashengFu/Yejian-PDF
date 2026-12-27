@@ -970,8 +970,8 @@ impl Stage {
                 egui::Role::Button,
                 true,
                 tr(
-                    "拖动转身，滚轮或双指缩放，点击摸摸",
-                    "Drag to turn, scroll or pinch to zoom, tap to pat",
+                    "拖动转身，Ctrl/Cmd+滚轮或双指缩放，点击摸摸",
+                    "Drag to turn, Ctrl/Cmd+scroll or pinch to zoom, tap to pat",
                 ),
             )
         });

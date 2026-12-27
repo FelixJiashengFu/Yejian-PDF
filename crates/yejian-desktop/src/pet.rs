@@ -2,6 +2,7 @@
 #[path = "pet/buddy.rs"]
 mod buddy;
 pub(crate) use buddy::owns_zoom as buddy_owns_zoom;
+pub(crate) use buddy::scroll_passthrough as buddy_scroll_passthrough;
 #[path = "pet/games.rs"]
 mod games;
 #[path = "pet/life.rs"]
@@ -42,22 +43,10 @@ fn read_zoom_gesture(
     active: bool,
     suppress_on_zoom: bool,
 ) -> (f32, bool) {
-    let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
-    let (factor, multi, down) = ctx.input_mut(|i| {
+    let (factor, multi, down) = ctx.input(|i| {
+        // An ordinary wheel scroll belongs to the surrounding book or drawer.
         let multi = i.multi_touch().is_some();
-        let factor = if active {
-            // Consume wheel input before outer scroll areas, even at a zoom limit.
-            // Ctrl-wheel is already reflected in zoom_delta.
-            let wheel = std::mem::take(&mut i.smooth_scroll_delta);
-            let zoom = i.zoom_delta();
-            if zoom == 1. && !multi {
-                (speed * wheel.y).exp()
-            } else {
-                zoom
-            }
-        } else {
-            1.
-        };
+        let factor = if active { i.zoom_delta() } else { 1.0 };
         (factor, multi, i.pointer.primary_down() || i.any_touches())
     });
     // A pinch can end with one finger still down and a synthetic click.
@@ -898,8 +887,8 @@ impl Garden {
             self.size_controls(ui, p);
             ui.label(
                 RichText::new(tr(
-                    "拖动伙伴移动，滚轮或双指缩放。",
-                    "Drag to move. Scroll or pinch to resize.",
+                    "拖动伙伴移动，Ctrl/Cmd+滚轮或双指缩放。",
+                    "Drag to move. Ctrl/Cmd+scroll or pinch to resize.",
                 ))
                 .size(12.)
                 .color(p.text_secondary),
