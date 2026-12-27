@@ -814,6 +814,142 @@ impl Default for AnnotationsFileState {
     }
 }
 
+impl AnnotationsFileState {
+    fn document_mut(&mut self, doc_key: &str) -> &mut DocumentAnnotations {
+        self.documents
+            .entry(doc_key.to_string())
+            .or_insert_with(|| DocumentAnnotations {
+                doc_key: doc_key.to_string(),
+                ..Default::default()
+            })
+    }
+
+    fn save_bookmark(&mut self, doc_key: &str, entry: BookmarkEntry) -> bool {
+        let doc_ann = self.document_mut(doc_key);
+        if doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
+            return false;
+        }
+        doc_ann.bookmarks.push(entry);
+        doc_ann.bookmarks.sort_by_key(|b| b.page);
+        true
+    }
+
+    fn remove_bookmark(&mut self, doc_key: &str, bookmark_id: &str) -> bool {
+        let Some(doc_ann) = self.documents.get_mut(doc_key) else {
+            return false;
+        };
+        let before = doc_ann.bookmarks.len();
+        doc_ann.bookmarks.retain(|b| b.id != bookmark_id);
+        doc_ann.bookmarks.len() < before
+    }
+
+    fn save_highlight(&mut self, doc_key: &str, entry: HighlightEntry) -> bool {
+        let doc_ann = self.document_mut(doc_key);
+        if doc_ann.highlights.iter().any(|h| h.id == entry.id) {
+            return false;
+        }
+        doc_ann.highlights.push(entry);
+        true
+    }
+
+    fn update_highlight_note(
+        &mut self,
+        doc_key: &str,
+        highlight_id: &str,
+        note: Option<String>,
+    ) -> Option<HighlightEntry> {
+        let doc_ann = self.documents.get_mut(doc_key)?;
+        let item = doc_ann
+            .highlights
+            .iter_mut()
+            .find(|h| h.id == highlight_id)?;
+        item.note = note;
+        item.updated_at = now_iso8601();
+        Some(item.clone())
+    }
+
+    fn remove_highlight(&mut self, doc_key: &str, highlight_id: &str) -> bool {
+        let Some(doc_ann) = self.documents.get_mut(doc_key) else {
+            return false;
+        };
+        let before = doc_ann.highlights.len();
+        doc_ann.highlights.retain(|h| h.id != highlight_id);
+        doc_ann.highlights.len() < before
+    }
+
+    fn save_note(&mut self, doc_key: &str, entry: PageNoteEntry) -> bool {
+        let doc_ann = self.document_mut(doc_key);
+        if doc_ann.notes.iter().any(|n| n.id == entry.id) {
+            return false;
+        }
+        doc_ann.notes.push(entry);
+        true
+    }
+
+    fn update_note(
+        &mut self,
+        doc_key: &str,
+        note_id: &str,
+        content: String,
+    ) -> Option<PageNoteEntry> {
+        let doc_ann = self.documents.get_mut(doc_key)?;
+        let item = doc_ann.notes.iter_mut().find(|n| n.id == note_id)?;
+        item.content = content;
+        item.updated_at = now_iso8601();
+        Some(item.clone())
+    }
+
+    fn remove_note(&mut self, doc_key: &str, note_id: &str) -> bool {
+        let Some(doc_ann) = self.documents.get_mut(doc_key) else {
+            return false;
+        };
+        let before = doc_ann.notes.len();
+        doc_ann.notes.retain(|n| n.id != note_id);
+        doc_ann.notes.len() < before
+    }
+
+    fn add_ink(&mut self, doc_key: &str, stroke: InkStroke) -> bool {
+        let doc_ann = self.document_mut(doc_key);
+        if doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+            return false;
+        }
+        doc_ann.ink.push(stroke);
+        true
+    }
+
+    fn add_ink_batch(&mut self, doc_key: &str, strokes: &[InkStroke]) -> usize {
+        if strokes.is_empty() {
+            return 0;
+        }
+        let doc_ann = self.document_mut(doc_key);
+        let mut added = 0usize;
+        for stroke in strokes {
+            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
+                doc_ann.ink.push(stroke.clone());
+                added += 1;
+            }
+        }
+        added
+    }
+
+    fn remove_ink(&mut self, doc_key: &str, ids: &[String]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let Some(doc_ann) = self.documents.get_mut(doc_key) else {
+            return 0;
+        };
+        let before = doc_ann.ink.len();
+        if ids.len() > 8 {
+            let id_set: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+            doc_ann.ink.retain(|s| !id_set.contains(s.id.as_str()));
+        } else {
+            doc_ann.ink.retain(|s| !ids.contains(&s.id));
+        }
+        before - doc_ann.ink.len()
+    }
+}
+
 /// A single annotation mutation that can be queued and applied in an atomic batch
 /// via [`AnnotationStore::apply_batch`].
 #[derive(Debug, Clone, PartialEq)]
@@ -914,27 +1050,14 @@ impl AnnotationStore {
                 title: title.into(),
                 created_at: now_iso8601(),
             };
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            doc_ann.bookmarks.push(entry.clone());
-            doc_ann.bookmarks.sort_by_key(|b| b.page);
+            state.save_bookmark(doc_key, entry.clone());
             entry
         })
     }
 
     pub fn remove_bookmark(&self, doc_key: &str, bookmark_id: &str) -> Result<bool> {
         self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, false);
-            };
-            let before = doc_ann.bookmarks.len();
-            doc_ann.bookmarks.retain(|b| b.id != bookmark_id);
-            let removed = doc_ann.bookmarks.len() < before;
+            let removed = state.remove_bookmark(doc_key, bookmark_id);
             (removed, removed)
         })
     }
@@ -961,14 +1084,7 @@ impl AnnotationStore {
                 created_at: now.clone(),
                 updated_at: now,
             };
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            doc_ann.highlights.push(entry.clone());
+            state.save_highlight(doc_key, entry.clone());
             entry
         })
     }
@@ -976,16 +1092,7 @@ impl AnnotationStore {
     /// Save a finished handwriting stroke.
     pub fn add_ink(&self, doc_key: &str, stroke: InkStroke) -> Result<InkStroke> {
         self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
-                doc_ann.ink.push(stroke.clone());
-            }
+            state.add_ink(doc_key, stroke.clone());
             stroke
         })
     }
@@ -996,20 +1103,7 @@ impl AnnotationStore {
             return Ok(0);
         }
         self.store.update_if(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            let mut added = 0usize;
-            for stroke in strokes {
-                if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
-                    doc_ann.ink.push(stroke.clone());
-                    added += 1;
-                }
-            }
+            let added = state.add_ink_batch(doc_key, strokes);
             (added > 0, added)
         })
     }
@@ -1017,61 +1111,31 @@ impl AnnotationStore {
     /// Persist or restore an existing bookmark entry (preserving its ID and timestamp).
     pub fn restore_bookmark(&self, doc_key: &str, entry: BookmarkEntry) -> Result<()> {
         self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
-                doc_ann.bookmarks.push(entry);
-                doc_ann.bookmarks.sort_by_key(|b| b.page);
-            }
+            state.save_bookmark(doc_key, entry);
         })
     }
 
     /// Persist or restore an existing highlight entry (preserving its ID, quote, color, and note).
     pub fn restore_highlight(&self, doc_key: &str, entry: HighlightEntry) -> Result<()> {
         self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.highlights.iter().any(|h| h.id == entry.id) {
-                doc_ann.highlights.push(entry);
-            }
+            state.save_highlight(doc_key, entry);
         })
     }
 
     /// Persist or restore an existing page note entry (preserving its ID, content, and anchor).
     pub fn restore_note(&self, doc_key: &str, entry: PageNoteEntry) -> Result<()> {
         self.store.update(|state| {
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            if !doc_ann.notes.iter().any(|n| n.id == entry.id) {
-                doc_ann.notes.push(entry);
-            }
+            state.save_note(doc_key, entry);
         })
     }
 
     /// Delete handwriting strokes by id; returns how many were removed.
     pub fn remove_ink(&self, doc_key: &str, ids: &[String]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, 0);
-            };
-            let before = doc_ann.ink.len();
-            doc_ann.ink.retain(|s| !ids.contains(&s.id));
-            let removed = before - doc_ann.ink.len();
+            let removed = state.remove_ink(doc_key, ids);
             (removed > 0, removed)
         })
     }
@@ -1083,26 +1147,14 @@ impl AnnotationStore {
         note: Option<String>,
     ) -> Result<Option<HighlightEntry>> {
         self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, None);
-            };
-            let Some(item) = doc_ann.highlights.iter_mut().find(|h| h.id == highlight_id) else {
-                return (false, None);
-            };
-            item.note = note;
-            item.updated_at = now_iso8601();
-            (true, Some(item.clone()))
+            let updated = state.update_highlight_note(doc_key, highlight_id, note);
+            (updated.is_some(), updated)
         })
     }
 
     pub fn remove_highlight(&self, doc_key: &str, highlight_id: &str) -> Result<bool> {
         self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, false);
-            };
-            let before = doc_ann.highlights.len();
-            doc_ann.highlights.retain(|h| h.id != highlight_id);
-            let removed = doc_ann.highlights.len() < before;
+            let removed = state.remove_highlight(doc_key, highlight_id);
             (removed, removed)
         })
     }
@@ -1125,14 +1177,7 @@ impl AnnotationStore {
                 created_at: now.clone(),
                 updated_at: now,
             };
-            let doc_ann = state
-                .documents
-                .entry(doc_key.to_string())
-                .or_insert_with(|| DocumentAnnotations {
-                    doc_key: doc_key.to_string(),
-                    ..Default::default()
-                });
-            doc_ann.notes.push(entry.clone());
+            state.save_note(doc_key, entry.clone());
             entry
         })
     }
@@ -1144,26 +1189,14 @@ impl AnnotationStore {
         content: impl Into<String>,
     ) -> Result<Option<PageNoteEntry>> {
         self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, None);
-            };
-            let Some(item) = doc_ann.notes.iter_mut().find(|n| n.id == note_id) else {
-                return (false, None);
-            };
-            item.content = content.into();
-            item.updated_at = now_iso8601();
-            (true, Some(item.clone()))
+            let updated = state.update_note(doc_key, note_id, content.into());
+            (updated.is_some(), updated)
         })
     }
 
     pub fn remove_note(&self, doc_key: &str, note_id: &str) -> Result<bool> {
         self.store.update_if(|state| {
-            let Some(doc_ann) = state.documents.get_mut(doc_key) else {
-                return (false, false);
-            };
-            let before = doc_ann.notes.len();
-            doc_ann.notes.retain(|n| n.id != note_id);
-            let removed = doc_ann.notes.len() < before;
+            let removed = state.remove_note(doc_key, note_id);
             (removed, removed)
         })
     }
@@ -1182,154 +1215,55 @@ impl AnnotationStore {
             for op in ops {
                 match op {
                     AnnotationMutation::AddInk { doc_key, stroke } => {
-                        let doc_ann = state
-                            .documents
-                            .entry(doc_key.clone())
-                            .or_insert_with(|| DocumentAnnotations {
-                                doc_key: doc_key.clone(),
-                                ..Default::default()
-                            });
-                        if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
-                            doc_ann.ink.push(stroke.clone());
-                            changed = true;
-                        }
+                        changed |= state.add_ink(doc_key, stroke.clone());
                     }
                     AnnotationMutation::AddInkBatch { doc_key, strokes } => {
-                        if strokes.is_empty() {
-                            continue;
-                        }
-                        let doc_ann = state
-                            .documents
-                            .entry(doc_key.clone())
-                            .or_insert_with(|| DocumentAnnotations {
-                                doc_key: doc_key.clone(),
-                                ..Default::default()
-                            });
-                        for stroke in strokes {
-                            if !doc_ann.ink.iter().any(|s| s.id == stroke.id) {
-                                doc_ann.ink.push(stroke.clone());
-                                changed = true;
-                            }
-                        }
+                        changed |= state.add_ink_batch(doc_key, strokes) > 0;
                     }
                     AnnotationMutation::RemoveInk { doc_key, ids } => {
-                        if ids.is_empty() {
-                            continue;
-                        }
-                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
-                            let before = doc_ann.ink.len();
-                            if ids.len() > 8 {
-                                let id_set: BTreeSet<&str> =
-                                    ids.iter().map(String::as_str).collect();
-                                doc_ann.ink.retain(|s| !id_set.contains(s.id.as_str()));
-                            } else {
-                                doc_ann.ink.retain(|s| !ids.contains(&s.id));
-                            }
-                            if doc_ann.ink.len() < before {
-                                changed = true;
-                            }
-                        }
+                        changed |= state.remove_ink(doc_key, ids) > 0;
                     }
                     AnnotationMutation::SaveBookmark { doc_key, entry } => {
-                        let doc_ann = state
-                            .documents
-                            .entry(doc_key.clone())
-                            .or_insert_with(|| DocumentAnnotations {
-                                doc_key: doc_key.clone(),
-                                ..Default::default()
-                            });
-                        if !doc_ann.bookmarks.iter().any(|b| b.id == entry.id) {
-                            doc_ann.bookmarks.push(entry.clone());
-                            doc_ann.bookmarks.sort_by_key(|b| b.page);
-                            changed = true;
-                        }
+                        changed |= state.save_bookmark(doc_key, entry.clone());
                     }
                     AnnotationMutation::RemoveBookmark {
                         doc_key,
                         bookmark_id,
                     } => {
-                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
-                            let before = doc_ann.bookmarks.len();
-                            doc_ann.bookmarks.retain(|b| b.id != *bookmark_id);
-                            if doc_ann.bookmarks.len() < before {
-                                changed = true;
-                            }
-                        }
+                        changed |= state.remove_bookmark(doc_key, bookmark_id);
                     }
                     AnnotationMutation::SaveHighlight { doc_key, entry } => {
-                        let doc_ann = state
-                            .documents
-                            .entry(doc_key.clone())
-                            .or_insert_with(|| DocumentAnnotations {
-                                doc_key: doc_key.clone(),
-                                ..Default::default()
-                            });
-                        if !doc_ann.highlights.iter().any(|h| h.id == entry.id) {
-                            doc_ann.highlights.push(entry.clone());
-                            changed = true;
-                        }
+                        changed |= state.save_highlight(doc_key, entry.clone());
                     }
                     AnnotationMutation::UpdateHighlightNote {
                         doc_key,
                         highlight_id,
                         note,
                     } => {
-                        if let Some(doc_ann) = state.documents.get_mut(doc_key)
-                            && let Some(item) =
-                                doc_ann.highlights.iter_mut().find(|h| h.id == *highlight_id)
-                        {
-                            item.note = note.clone();
-                            item.updated_at = now_iso8601();
-                            changed = true;
-                        }
+                        changed |= state
+                            .update_highlight_note(doc_key, highlight_id, note.clone())
+                            .is_some();
                     }
                     AnnotationMutation::RemoveHighlight {
                         doc_key,
                         highlight_id,
                     } => {
-                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
-                            let before = doc_ann.highlights.len();
-                            doc_ann.highlights.retain(|h| h.id != *highlight_id);
-                            if doc_ann.highlights.len() < before {
-                                changed = true;
-                            }
-                        }
+                        changed |= state.remove_highlight(doc_key, highlight_id);
                     }
                     AnnotationMutation::SaveNote { doc_key, entry } => {
-                        let doc_ann = state
-                            .documents
-                            .entry(doc_key.clone())
-                            .or_insert_with(|| DocumentAnnotations {
-                                doc_key: doc_key.clone(),
-                                ..Default::default()
-                            });
-                        if !doc_ann.notes.iter().any(|n| n.id == entry.id) {
-                            doc_ann.notes.push(entry.clone());
-                            changed = true;
-                        }
+                        changed |= state.save_note(doc_key, entry.clone());
                     }
                     AnnotationMutation::UpdateNote {
                         doc_key,
                         note_id,
                         content,
                     } => {
-                        if let Some(doc_ann) = state.documents.get_mut(doc_key)
-                            && let Some(item) =
-                                doc_ann.notes.iter_mut().find(|n| n.id == *note_id)
-                        {
-                            item.content = content.clone();
-                            item.updated_at = now_iso8601();
-                            changed = true;
-                        }
+                        changed |= state
+                            .update_note(doc_key, note_id, content.clone())
+                            .is_some();
                     }
                     AnnotationMutation::RemoveNote { doc_key, note_id } => {
-                        if let Some(doc_ann) = state.documents.get_mut(doc_key) {
-                            let before = doc_ann.notes.len();
-                            doc_ann.notes.retain(|n| n.id != *note_id);
-                            if doc_ann.notes.len() < before {
-                                changed = true;
-                            }
-                        }
+                        changed |= state.remove_note(doc_key, note_id);
                     }
                 }
             }
@@ -1971,5 +1905,267 @@ mod tests {
         assert!(after.highlights.is_empty());
         assert!(after.notes.is_empty());
         assert_eq!(after.ink.len(), 2);
+    }
+
+    #[test]
+    fn single_op_and_apply_batch_share_bookmark_sorting_and_dedup_behavior() {
+        let single_dir = tempfile::tempdir().unwrap();
+        let batch_dir = tempfile::tempdir().unwrap();
+        let single_store = AnnotationStore::new(single_dir.path());
+        let batch_store = AnnotationStore::new(batch_dir.path());
+        let doc = "parity.pdf::4096";
+        let now = now_iso8601();
+
+        let bm_p10 = BookmarkEntry {
+            id: "bm-10".to_string(),
+            doc_key: doc.to_string(),
+            page: 10,
+            title: "Page 10".to_string(),
+            created_at: now.clone(),
+        };
+        let bm_p2 = BookmarkEntry {
+            id: "bm-2".to_string(),
+            doc_key: doc.to_string(),
+            page: 2,
+            title: "Page 2".to_string(),
+            created_at: now.clone(),
+        };
+        let bm_p5 = BookmarkEntry {
+            id: "bm-5".to_string(),
+            doc_key: doc.to_string(),
+            page: 5,
+            title: "Page 5".to_string(),
+            created_at: now.clone(),
+        };
+        let hl = HighlightEntry {
+            id: "hl-1".to_string(),
+            doc_key: doc.to_string(),
+            page: 3,
+            color: HighlightColor::Green,
+            quote: "eigenvalue".to_string(),
+            note: None,
+            rects: vec![],
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let note = PageNoteEntry {
+            id: "note-1".to_string(),
+            doc_key: doc.to_string(),
+            page: 3,
+            anchor: None,
+            content: "Check boundary".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let stroke = InkStroke::new(3, InkTool::Pen, "#1F2328", 0.0026, vec![[0.1, 0.2, 0.5]]);
+
+        // Apply via single-op methods (including duplicate IDs).
+        single_store.restore_bookmark(doc, bm_p10.clone()).unwrap();
+        single_store.restore_bookmark(doc, bm_p2.clone()).unwrap();
+        single_store.restore_bookmark(doc, bm_p5.clone()).unwrap();
+        single_store.restore_bookmark(doc, bm_p2.clone()).unwrap();
+        single_store.restore_highlight(doc, hl.clone()).unwrap();
+        single_store.restore_highlight(doc, hl.clone()).unwrap();
+        single_store.restore_note(doc, note.clone()).unwrap();
+        single_store.restore_note(doc, note.clone()).unwrap();
+        single_store.add_ink(doc, stroke.clone()).unwrap();
+        single_store.add_ink(doc, stroke.clone()).unwrap();
+
+        // Apply identical sequence via apply_batch.
+        let ops = vec![
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.to_string(),
+                entry: bm_p10.clone(),
+            },
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.to_string(),
+                entry: bm_p2.clone(),
+            },
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.to_string(),
+                entry: bm_p5.clone(),
+            },
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.to_string(),
+                entry: bm_p2.clone(),
+            },
+            AnnotationMutation::SaveHighlight {
+                doc_key: doc.to_string(),
+                entry: hl.clone(),
+            },
+            AnnotationMutation::SaveHighlight {
+                doc_key: doc.to_string(),
+                entry: hl.clone(),
+            },
+            AnnotationMutation::SaveNote {
+                doc_key: doc.to_string(),
+                entry: note.clone(),
+            },
+            AnnotationMutation::SaveNote {
+                doc_key: doc.to_string(),
+                entry: note.clone(),
+            },
+            AnnotationMutation::AddInk {
+                doc_key: doc.to_string(),
+                stroke: stroke.clone(),
+            },
+            AnnotationMutation::AddInk {
+                doc_key: doc.to_string(),
+                stroke: stroke.clone(),
+            },
+        ];
+        assert!(batch_store.apply_batch(&ops).unwrap());
+
+        // Re-applying only duplicate entries via apply_batch is a no-op.
+        let dup_ops = vec![
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.to_string(),
+                entry: bm_p5,
+            },
+            AnnotationMutation::SaveHighlight {
+                doc_key: doc.to_string(),
+                entry: hl,
+            },
+            AnnotationMutation::SaveNote {
+                doc_key: doc.to_string(),
+                entry: note,
+            },
+            AnnotationMutation::AddInk {
+                doc_key: doc.to_string(),
+                stroke,
+            },
+        ];
+        assert!(!batch_store.apply_batch(&dup_ops).unwrap());
+
+        let single_loaded = single_store.get_document_annotations(doc);
+        let batch_loaded = batch_store.get_document_annotations(doc);
+        assert_eq!(single_loaded, batch_loaded);
+        let pages: Vec<u32> = single_loaded.bookmarks.iter().map(|b| b.page).collect();
+        assert_eq!(pages, vec![2, 5, 10]);
+        assert_eq!(single_loaded.highlights.len(), 1);
+        assert_eq!(single_loaded.notes.len(), 1);
+        assert_eq!(single_loaded.ink.len(), 1);
+    }
+
+    #[test]
+    fn missing_document_and_empty_slice_operations_are_noops_without_creating_entries() {
+        let single_dir = tempfile::tempdir().unwrap();
+        let batch_dir = tempfile::tempdir().unwrap();
+        let single_store = AnnotationStore::new(single_dir.path());
+        let batch_store = AnnotationStore::new(batch_dir.path());
+        let missing_doc = "missing.pdf::128";
+
+        // Single-op no-ops must not write annotations.json or create empty document entries.
+        assert!(!single_store.remove_bookmark(missing_doc, "bm-x").unwrap());
+        assert!(
+            single_store
+                .update_highlight_note(missing_doc, "hl-x", Some("n".into()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!single_store.remove_highlight(missing_doc, "hl-x").unwrap());
+        assert!(
+            single_store
+                .update_note(missing_doc, "note-x", "updated")
+                .unwrap()
+                .is_none()
+        );
+        assert!(!single_store.remove_note(missing_doc, "note-x").unwrap());
+        assert_eq!(single_store.add_ink_batch(missing_doc, &[]).unwrap(), 0);
+        assert_eq!(single_store.remove_ink(missing_doc, &[]).unwrap(), 0);
+        assert_eq!(
+            single_store
+                .remove_ink(missing_doc, &["stroke-x".to_string()])
+                .unwrap(),
+            0
+        );
+        assert!(!single_store.storage_path().exists());
+
+        // Equivalent apply_batch no-ops must also return false and skip writing disk.
+        let noop_ops = vec![
+            AnnotationMutation::RemoveBookmark {
+                doc_key: missing_doc.to_string(),
+                bookmark_id: "bm-x".to_string(),
+            },
+            AnnotationMutation::UpdateHighlightNote {
+                doc_key: missing_doc.to_string(),
+                highlight_id: "hl-x".to_string(),
+                note: Some("n".to_string()),
+            },
+            AnnotationMutation::RemoveHighlight {
+                doc_key: missing_doc.to_string(),
+                highlight_id: "hl-x".to_string(),
+            },
+            AnnotationMutation::UpdateNote {
+                doc_key: missing_doc.to_string(),
+                note_id: "note-x".to_string(),
+                content: "updated".to_string(),
+            },
+            AnnotationMutation::RemoveNote {
+                doc_key: missing_doc.to_string(),
+                note_id: "note-x".to_string(),
+            },
+            AnnotationMutation::AddInkBatch {
+                doc_key: missing_doc.to_string(),
+                strokes: vec![],
+            },
+            AnnotationMutation::RemoveInk {
+                doc_key: missing_doc.to_string(),
+                ids: vec![],
+            },
+            AnnotationMutation::RemoveInk {
+                doc_key: missing_doc.to_string(),
+                ids: vec!["stroke-x".to_string()],
+            },
+        ];
+        assert!(!batch_store.apply_batch(&noop_ops).unwrap());
+        assert!(!batch_store.storage_path().exists());
+    }
+
+    #[test]
+    fn remove_ink_large_batch_over_threshold_matches_between_single_op_and_apply_batch() {
+        let single_dir = tempfile::tempdir().unwrap();
+        let batch_dir = tempfile::tempdir().unwrap();
+        let single_store = AnnotationStore::new(single_dir.path());
+        let batch_store = AnnotationStore::new(batch_dir.path());
+        let doc = "ink-large.pdf::8192";
+
+        let strokes: Vec<InkStroke> = (0..12)
+            .map(|i| {
+                let offset = i as f32 * 0.05;
+                InkStroke::new(
+                    1,
+                    InkTool::Pen,
+                    "#1F2328",
+                    0.0026,
+                    vec![[offset, offset, 0.5]],
+                )
+            })
+            .collect();
+        // Select 10 IDs (> 8 threshold) to exercise the BTreeSet lookup path, plus a missing ID.
+        let mut remove_ids: Vec<String> = strokes[..10].iter().map(|s| s.id.clone()).collect();
+        remove_ids.push("nonexistent-stroke-id".to_string());
+
+        assert_eq!(single_store.add_ink_batch(doc, &strokes).unwrap(), 12);
+        assert_eq!(single_store.remove_ink(doc, &remove_ids).unwrap(), 10);
+
+        let batch_ops = vec![
+            AnnotationMutation::AddInkBatch {
+                doc_key: doc.to_string(),
+                strokes: strokes.clone(),
+            },
+            AnnotationMutation::RemoveInk {
+                doc_key: doc.to_string(),
+                ids: remove_ids,
+            },
+        ];
+        assert!(batch_store.apply_batch(&batch_ops).unwrap());
+
+        let single_remaining = single_store.get_document_annotations(doc).ink;
+        let batch_remaining = batch_store.get_document_annotations(doc).ink;
+        assert_eq!(single_remaining.len(), 2);
+        assert_eq!(single_remaining, batch_remaining);
+        assert_eq!(single_remaining[0].id, strokes[10].id);
+        assert_eq!(single_remaining[1].id, strokes[11].id);
     }
 }
