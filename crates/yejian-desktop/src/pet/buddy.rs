@@ -541,11 +541,20 @@ impl Garden {
             .constrain_to(screen)
             .movable(false)
             .show(ctx, |ui| {
-                dialog_frame(p).show(ui, |ui| {
-                    ui.set_width(234_f32.min((screen.width() - 40.).max(64.)));
+                let frame = dialog_frame(p);
+                let insets = frame.total_margin().sum();
+                frame.show(ui, |ui| {
+                    ui.set_width(234_f32.min((screen.width() - insets.x).max(64.)));
+                    // Area starts with the previous frame's measured height. Let a
+                    // longer greeting grow the popup before deciding it must scroll.
+                    ui.set_max_height(max_bubble_h - insets.y);
+                    // Keep both actions reachable even on a short screen. Only
+                    // the greeting and the size/position controls need to scroll.
+                    let footer = 30. + ui.spacing().item_spacing.y;
                     egui::ScrollArea::vertical()
                         .id_salt("buddy-settings")
-                        .max_height((max_bubble_h - 40.).max(48.))
+                        .max_height((ui.available_height() - footer).max(1.))
+                        .min_scrolled_height(1.)
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(format!("{} · {}", s.name, mood_name(mood))).strong(),
@@ -553,16 +562,15 @@ impl Garden {
                             ui.label(lines::line(&s, self.seed));
                             ui.add_space(3.);
                             self.size_controls(ui, p);
-                            ui.horizontal_wrapped(|ui| {
-                                if glass_ui::button(ui, tr("去小窝", "Visit"), true, p).clicked() {
-                                    self.visit();
-                                }
-                                if ui.link(tr("今天先收起", "Hide for today")).clicked() {
-                                    self.home.hidden_on = Some(local_day(now));
-                                    self.bubble = false;
-                                }
-                            });
                         });
+                    ui.horizontal_wrapped(|ui| {
+                        if glass_ui::button(ui, tr("去小窝", "Visit"), true, p).clicked() {
+                            self.visit();
+                        }
+                        if ui.link(tr("今天先收起", "Hide for today")).clicked() {
+                            self.hide_buddy_today(now);
+                        }
+                    });
                 });
             });
         if self.home.buddy != layout_before_bubble {
@@ -577,12 +585,7 @@ impl Garden {
             self.motion.wake(time);
         }
         self.motion.was_bubble = self.bubble;
-        let hidden_today = self
-            .home
-            .hidden_on
-            .as_ref()
-            .is_some_and(|day| *day == local_day(now));
-        if !hidden_today
+        if !self.home.is_hidden_today(now)
             && !still
             && focused
             && !dragging_now
