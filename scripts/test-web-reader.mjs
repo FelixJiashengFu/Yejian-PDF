@@ -142,13 +142,21 @@ try {
   await press('yejian_a11y_flight_takeoff');
   await ready('yejian_a11y_flight_pause');
   await press('yejian_a11y_flight_tab_log');
+  // The semantic tree already contains a hidden Log panel. Wait for the wasm
+  // frame that activates it before attempting to focus a button inside it.
+  await aria('yejian_a11y_flight_tab_log', 'aria-selected', 'true');
   const record = page.locator('#yejian_a11y_flight_log_list button').first();
+  await record.waitFor({ state: 'visible' });
   await record.focus();
+  const original = await record.elementHandle();
+  assert.ok(await original.evaluate(el => document.activeElement === el),
+    'The visible flight record did not receive keyboard focus');
   const timer = await element('yejian_a11y_flight_summary').textContent();
   await page.waitForFunction(previous =>
     document.getElementById('yejian_a11y_flight_summary').textContent !== previous, timer);
-  assert.ok(await record.evaluate(el => document.activeElement === el),
+  assert.ok(await original.evaluate(el => el.isConnected && document.activeElement === el),
     'Countdown refresh lost the focused flight record');
+  await original.dispose();
   await press('yejian_a11y_flight_tab_flight');
   await press('yejian_a11y_flight_end');
   await press('yejian_a11y_flight_abort_discard');
