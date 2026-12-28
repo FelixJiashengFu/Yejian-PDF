@@ -24,7 +24,7 @@ use crate::a11y::{
     A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11yGardenTab, A11yNavTab, A11ySnapshot,
     BadgeSnapshot, BookmarkItemSnapshot, ClearPageConfirmSnapshot, FailedPageSnapshot,
     FlightLandedSnapshot, FlightModalSnapshot, FlightPassportSnapshot, FlightRecordSnapshot,
-    FlightSoundSnapshot, GardenGameSnapshot, GardenSnapshot, InkToolbarSnapshot, NavSnapshot,
+    FlightSoundSnapshot, GardenSnapshot, InkToolbarSnapshot, NavSnapshot,
     OutlineItemSnapshot, PageTextSection, PasswordModalSnapshot, PetControl, PetSnapshot,
     SearchHitSnapshot, SearchSnapshot, StatusAnnouncement, StorageErrorSnapshot,
     format_search_completed_announcement, format_search_hit_announcement, normalize_page_text,
@@ -2952,32 +2952,7 @@ impl WebReaderApp {
                 let home = &self.garden.home;
                 let today = yejian_core::pet::local_day(now);
                 let hidden_today = home.is_hidden_today(now);
-                let active_game = self.garden.active_game_state(en).map(|g| match g {
-                    crate::pet::ActiveGameState::Catch {
-                        score,
-                        remaining_secs,
-                        streak,
-                        leaf_percent,
-                        prize,
-                    } => GardenGameSnapshot::Catch {
-                        score,
-                        remaining_secs,
-                        streak,
-                        leaf_percent,
-                        prize,
-                    },
-                    crate::pet::ActiveGameState::Memory {
-                        turns,
-                        matched_pairs,
-                        cards,
-                        prize,
-                    } => GardenGameSnapshot::Memory {
-                        turns,
-                        matched_pairs,
-                        cards,
-                        prize,
-                    },
-                });
+                let active_game = self.garden.active_game_state();
                 GardenSnapshot {
                     preview: self.garden.purchase_preview().map(|(name, price, dew)| (name.to_owned(), price, dew)),
                     buddy_position: ((home.buddy.x * 100.).round() as u8, (home.buddy.y * 100.).round() as u8),
@@ -5735,6 +5710,7 @@ fn should_allow_buddy(
 
 #[cfg(test)]
 mod tests {
+    use crate::a11y::GardenGameSnapshot;
     use eframe::Storage as _;
     use super::*;
 
@@ -7781,7 +7757,7 @@ mod tests {
 
         app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::Escape)]);
         assert!(app.garden.open);
-        assert!(app.garden.active_game_state(true).is_none());
+        assert!(app.garden.active_game_state().is_none());
 
         // Start Dew catch, move leaf left/right, then Escape exits game.
         app.handle_a11y_actions(

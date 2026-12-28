@@ -165,22 +165,7 @@ pub struct BadgeSnapshot {
     pub progress: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GardenGameSnapshot {
-    Catch {
-        score: u32,
-        remaining_secs: u32,
-        streak: u32,
-        leaf_percent: u32,
-        prize: Option<(u32, u32, bool)>,
-    },
-    Memory {
-        turns: u32,
-        matched_pairs: u8,
-        cards: [(String, bool, bool); 16],
-        prize: Option<(u32, u32, bool)>,
-    },
-}
+pub(crate) use crate::pet::ActiveGameState as GardenGameSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GardenSnapshot {
@@ -265,6 +250,7 @@ pub enum A11yFlightTab {
 }
 
 /// Which modal dialog (if any) currently holds focus in the semantic DOM overlay.
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum A11yModalKind {
     Password,
@@ -274,6 +260,7 @@ pub enum A11yModalKind {
 }
 
 /// Focus transition derived from consecutive `A11ySnapshot::active_modal()` values.
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalFocusTransition {
     None,
@@ -282,6 +269,7 @@ pub enum ModalFocusTransition {
 }
 
 /// Compute whether focus should move into a newly opened dialog or return to the trigger control.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn modal_focus_transition(
     prev: Option<A11yModalKind>,
     next: Option<A11yModalKind>,
@@ -294,6 +282,7 @@ pub fn modal_focus_transition(
 }
 
 /// Fallback DOM element ID to focus when a modal closes and the original trigger is unavailable.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn fallback_focus_target(closed: A11yModalKind, ink_active: bool) -> &'static str {
     match closed {
         A11yModalKind::Password => "yejian_a11y_open_btn",
@@ -310,7 +299,7 @@ pub fn fallback_focus_target(closed: A11yModalKind, ink_active: bool) -> &'stati
 }
 
 /// Initial DOM element ID to focus when a modal dialog opens.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn dialog_initial_focus_target(kind: A11yModalKind) -> &'static str {
     match kind {
         A11yModalKind::Password => "yejian_a11y_password_input",
@@ -322,6 +311,7 @@ pub fn dialog_initial_focus_target(kind: A11yModalKind) -> &'static str {
 
 /// Focus transition derived from consecutive open states of a non-modal panel
 /// (`#yejian_a11y_drawer`, `#yejian_a11y_nav`, `#yejian_a11y_search`).
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelFocusTransition {
     None,
@@ -330,6 +320,7 @@ pub enum PanelFocusTransition {
 }
 
 /// Compute whether focus should move into a newly opened non-modal panel or return to its trigger.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn panel_focus_transition(prev_open: Option<bool>, next_open: bool) -> PanelFocusTransition {
     match (prev_open, next_open) {
         (Some(false), true) => PanelFocusTransition::FocusOpen,
@@ -454,6 +445,7 @@ impl A11yInbox {
         }
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn push(&self, action: A11yAction) {
         if let Ok(mut q) = self.queue.lock() {
             q.push(action);
@@ -752,6 +744,7 @@ impl LiveRegionTracker {
 ///
 /// While `erasing` is true, no brush is checked (`aria-checked="false"`), but the last selected
 /// brush retains `tabindex="0"` so keyboard users can always re-enter `#yejian_a11y_ink_brushes`.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn ink_brush_roving_state(
     brush: usize,
     erasing: bool,
@@ -768,6 +761,7 @@ pub fn ink_brush_roving_state(
 }
 
 /// Keyboard navigation intent inside an ARIA `tablist` or `radiogroup`.
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RovingKey {
     Prev,
@@ -777,6 +771,7 @@ pub enum RovingKey {
 }
 
 /// Map a DOM `KeyboardEvent.key` value to a roving-focus navigation intent.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn parse_roving_key(key: &str) -> Option<RovingKey> {
     match key {
         "ArrowLeft" | "ArrowUp" => Some(RovingKey::Prev),
@@ -788,6 +783,7 @@ pub fn parse_roving_key(key: &str) -> Option<RovingKey> {
 }
 
 /// Compute the next focused/selected index for a roving-tabindex widget, wrapping on arrows.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn next_roving_index(current: usize, len: usize, key: RovingKey) -> Option<usize> {
     if len == 0 || current >= len {
         return None;
@@ -801,6 +797,7 @@ pub fn next_roving_index(current: usize, len: usize, key: RovingKey) -> Option<u
 }
 
 /// Roving `tabindex` attribute value for item `index` when `active` is selected.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub const fn roving_tabindex(index: usize, active: usize) -> &'static str {
     if index == active { "0" } else { "-1" }
 }
@@ -873,6 +870,7 @@ pub struct A11ySnapshot {
     pub visible_pages: Vec<PageTextSection>,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 impl A11ySnapshot {
     /// Returns the highest-priority open modal dialog, matching visual stacking in `WebReaderApp`.
     pub fn active_modal(&self) -> Option<A11yModalKind> {
@@ -913,6 +911,7 @@ pub fn normalize_page_text(raw: &str) -> String {
 }
 
 /// Localized fallback description when a PDF page yields no extractable text (e.g. scanned page).
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn empty_page_fallback(page: u32, lang: Lang) -> String {
     match lang {
         Lang::Zh => format!("第 {page} 页（未提取到可选文字，可能是扫描图片页面）"),
@@ -921,6 +920,7 @@ pub fn empty_page_fallback(page: u32, lang: Lang) -> String {
 }
 
 /// Localized accessible label for a PDF page `<section>` landmark.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn page_section_label(page: u32, lang: Lang) -> String {
     match lang {
         Lang::Zh => format!("第 {page} 页"),
@@ -929,6 +929,7 @@ pub fn page_section_label(page: u32, lang: Lang) -> String {
 }
 
 /// Resolve the text rendered inside a page `<section>`, substituting the fallback if empty.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn resolved_page_text(section: &PageTextSection, lang: Lang) -> String {
     if section.text.trim().is_empty() {
         empty_page_fallback(section.page, lang)
@@ -938,6 +939,7 @@ pub fn resolved_page_text(section: &PageTextSection, lang: Lang) -> String {
 }
 
 /// Localized summary text for the search overlay (`#yejian_a11y_search_summary`).
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn format_search_summary(search: &SearchSnapshot, lang: Lang) -> String {
     if search.searching {
         return match lang {
@@ -994,6 +996,7 @@ pub fn format_search_summary(search: &SearchSnapshot, lang: Lang) -> String {
 }
 
 /// Localized accessible label for a search snippet result button.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn format_search_hit_label(hit: &SearchHitSnapshot, index: usize, total: usize, lang: Lang) -> String {
     match lang {
         Lang::Zh => {
@@ -1034,6 +1037,7 @@ pub fn format_search_hit_label(hit: &SearchHitSnapshot, index: usize, total: usi
 }
 
 /// Localized accessible label for an outline chapter jump button, including heading depth context.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn format_outline_jump_label(item: &OutlineItemSnapshot, lang: Lang) -> String {
     let level = item.depth + 1;
     match (lang, item.page) {
@@ -1045,6 +1049,7 @@ pub fn format_outline_jump_label(item: &OutlineItemSnapshot, lang: Lang) -> Stri
 }
 
 /// Localized accessible label for an outline node expand/collapse button.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn format_outline_toggle_label(item: &OutlineItemSnapshot, lang: Lang) -> String {
     match (lang, item.expanded) {
         (Lang::Zh, true) => format!("收起 {}", item.title),
@@ -1054,6 +1059,7 @@ pub fn format_outline_toggle_label(item: &OutlineItemSnapshot, lang: Lang) -> St
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 fn bookmark_has_custom_title(bm: &BookmarkItemSnapshot) -> bool {
     let trimmed = bm.title.trim();
     !trimmed.is_empty()
@@ -1062,6 +1068,7 @@ fn bookmark_has_custom_title(bm: &BookmarkItemSnapshot) -> bool {
 }
 
 /// Localized accessible label for a bookmark page-jump button.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn format_bookmark_jump_label(bm: &BookmarkItemSnapshot, lang: Lang) -> String {
     if bookmark_has_custom_title(bm) {
         match lang {
@@ -1077,6 +1084,7 @@ pub fn format_bookmark_jump_label(bm: &BookmarkItemSnapshot, lang: Lang) -> Stri
 }
 
 /// Localized accessible label for a bookmark delete button naming both page and title.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn format_bookmark_delete_label(bm: &BookmarkItemSnapshot, lang: Lang) -> String {
     if bookmark_has_custom_title(bm) {
         match lang {
@@ -3283,16 +3291,16 @@ impl A11yBridge {
             };
             let _ = sec_el.set_attribute("aria-label", &label);
             let h_id = format!("{id}_h");
-            if let Some(h) = self.ensure_el(&sec_el, "h2", &h_id, None) {
-                if h.text_content().as_deref() != Some(label.as_str()) {
-                    h.set_text_content(Some(&label));
-                }
+            if let Some(h) = self.ensure_el(&sec_el, "h2", &h_id, None)
+                && h.text_content().as_deref() != Some(label.as_str())
+            {
+                h.set_text_content(Some(&label));
             }
             let p_id = format!("{id}_p");
-            if let Some(p) = self.ensure_el(&sec_el, "p", &p_id, None) {
-                if p.text_content().as_deref() != Some(body.as_str()) {
-                    p.set_text_content(Some(&body));
-                }
+            if let Some(p) = self.ensure_el(&sec_el, "p", &p_id, None)
+                && p.text_content().as_deref() != Some(body.as_str())
+            {
+                p.set_text_content(Some(&body));
             }
 
             let err_id = format!("{id}_err");
@@ -4110,11 +4118,32 @@ impl A11yBridge {
                 if let Some(catch) = self.el("yejian_pet_catch_controls") {
                     set_hidden(&catch, true);
                 }
-                for (i, (label, up, matched)) in cards.iter().enumerate() {
+                let previous = self.last.as_ref().and_then(|last| {
+                    if last.lang == lang
+                        && let Some(GardenGameSnapshot::Memory { cards, .. }) =
+                            last.garden.as_ref()?.active_game.as_ref()
+                    {
+                        return Some(cards);
+                    }
+                    None
+                });
+                for (i, card) in cards.iter().enumerate() {
+                    if previous.is_some_and(|old| old[i] == *card) {
+                        continue;
+                    }
                     if let Some(btn) = self.el(&format!("yejian_pet_memory_card_{i}")) {
-                        btn.set_text_content(Some(label));
-                        let _ = btn.set_attribute("aria-pressed", bool_str(*up));
-                        set_disabled(&btn, *matched);
+                        if let Some(face) = card {
+                            btn.set_text_content(Some(face.label(lang == Lang::En)));
+                        } else {
+                            let n = i + 1;
+                            let label = match lang {
+                                Lang::Zh => format!("第 {n} 张牌"),
+                                Lang::En => format!("Card {n}"),
+                            };
+                            btn.set_text_content(Some(&label));
+                        }
+                        let _ = btn.set_attribute("aria-pressed", bool_str(card.is_some()));
+                        set_disabled(&btn, card.is_some_and(|face| face.matched));
                     }
                 }
                 let state_key = (*turns, *matched_pairs, prize.is_some());
@@ -4391,10 +4420,10 @@ impl A11yBridge {
         let Some(el) = self.el(id) else { return };
         let _ = el.set_attribute("aria-label", label);
         let _ = el.set_attribute("aria-checked", bool_str(checked));
-        if let Ok(input) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el) {
-            if input.checked() != checked {
-                input.set_checked(checked);
-            }
+        if let Ok(input) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(el)
+            && input.checked() != checked
+        {
+            input.set_checked(checked);
         }
     }
 

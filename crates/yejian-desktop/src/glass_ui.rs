@@ -304,9 +304,11 @@ pub fn lens_chip(
     resp
 }
 
+pub(crate) const BUTTON_HEIGHT: f32 = 30.0;
+
 /// Text button on glass. `primary` is tinted accent glass, otherwise clear glass.
 pub fn button(ui: &mut Ui, label: &str, primary: bool, palette: &YejianPalette) -> Response {
-    chip(ui, None, label, primary, palette, 30.0)
+    chip(ui, None, label, primary, palette, BUTTON_HEIGHT)
 }
 
 /// Coral-tinted icon button for destructive actions, with accessible name, role, and focus ring.

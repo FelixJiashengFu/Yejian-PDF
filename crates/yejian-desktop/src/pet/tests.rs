@@ -235,6 +235,60 @@ fn buddy_can_visit_hide_and_resume_without_losing_progress() {
 }
 
 #[test]
+fn reopened_buddy_keeps_actions_visible_when_the_greeting_wraps() {
+    for lang in [crate::i18n::Lang::Zh, crate::i18n::Lang::En] {
+        crate::i18n::set_lang(lang);
+        for (width, height, scale) in [(1024., 760., 1.), (320., 390., 4.), (260., 270., 4.)] {
+            let mut t = TestGarden::with_buddy();
+            t.screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+            t.garden.home.buddy.scale = scale;
+            let layout = t.garden.home.buddy;
+
+            // Start with a short greeting, then reopen with a multiline fact.
+            t.garden.seed = 0;
+            t.garden.bubble = true;
+            t.click("去小窝", "Visit");
+            assert!(t.garden.open);
+            t.garden.open = false;
+            let icon = t.buddy_rect();
+            t.click_at(icon.center());
+            assert!(t.garden.bubble);
+            t.garden.seed = 11;
+            for _ in 0..4 {
+                t.frame(vec![]);
+            }
+
+            let output = t.frame(vec![]);
+            let popup = t
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique("yejian-pet-bubble")))
+                .unwrap();
+            assert!(t.screen.contains_rect(popup), "{lang:?}: {popup:?}");
+            assert!(!t.buddy_rect().intersects(popup));
+            let hit = output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(text)
+                    if ["今天先收起", "Hide for today"].contains(&text.galley.text()) =>
+                {
+                    Some((text.visual_bounding_rect(), shape.clip_rect))
+                }
+                _ => None,
+            });
+            let (label, clip) = hit.expect("hide action should be painted");
+            assert!(
+                clip.intersect(popup).contains_rect(label),
+                "{lang:?} {width}×{height} label={label:?}, clip={clip:?}, popup={popup:?}"
+            );
+            let saves = t.saves;
+            t.click_at(label.center());
+            assert!(t.garden.home.is_hidden_today(now_ms()));
+            assert!(!t.garden.bubble);
+            assert_eq!(t.garden.home.buddy, layout);
+            assert_eq!(t.saves, saves + 1);
+        }
+    }
+}
+
+#[test]
 fn choosing_an_outfit_obeys_bond_thresholds() {
     let mut test = TestGarden::new(1024., 760.);
     test.click("领养", "Adopt");

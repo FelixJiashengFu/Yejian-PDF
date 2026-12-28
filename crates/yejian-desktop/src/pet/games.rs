@@ -739,7 +739,7 @@ impl Garden {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn active_game_state(&self, en: bool) -> Option<ActiveGameState> {
+    pub(crate) fn active_game_state(&self) -> Option<ActiveGameState> {
         let prize = self.prize.map(|p| (p.score, p.dew, p.record));
         match self.play.as_ref()? {
             Play::Catch(c) => Some(ActiveGameState::Catch {
@@ -750,26 +750,17 @@ impl Garden {
                 prize,
             }),
             Play::Memory(m) => {
+                // Store just the visible cards. A closed card exposes no element
+                // and the DOM can localize its position only when it changes.
                 let cards = std::array::from_fn(|i| {
-                    let up = m.found[i] || m.open.contains(&i);
-                    let matched = m.found[i];
-                    let (_, symbol, zh, en_name) = ELEMENTS[m.cards[i].0];
-                    let face = if m.cards[i].1 {
-                        if en { en_name } else { zh }
-                    } else {
-                        symbol
-                    };
-                    let label = if up {
-                        face.to_owned()
-                    } else {
-                        let n = i + 1;
-                        if en {
-                            format!("Card {n}")
-                        } else {
-                            format!("第 {n} 张牌")
+                    (m.found[i] || m.open.contains(&i)).then(|| {
+                        let (element, show_name) = m.cards[i];
+                        VisibleCard {
+                            element: u8::try_from(element).expect("element index fits in a byte"),
+                            show_name,
+                            matched: m.found[i],
                         }
-                    };
-                    (label, up, matched)
+                    })
                 });
                 let matched_pairs = (m.found.iter().filter(|f| **f).count() / 2) as u8;
                 Some(ActiveGameState::Memory {
@@ -779,6 +770,25 @@ impl Garden {
                     prize,
                 })
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VisibleCard {
+    element: u8,
+    show_name: bool,
+    pub(crate) matched: bool,
+}
+
+impl VisibleCard {
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn label(self, en: bool) -> &'static str {
+        let (_, symbol, zh, english) = ELEMENTS[usize::from(self.element)];
+        match (self.show_name, en) {
+            (false, _) => symbol,
+            (true, true) => english,
+            (true, false) => zh,
         }
     }
 }
@@ -796,7 +806,7 @@ pub(crate) enum ActiveGameState {
     Memory {
         turns: u32,
         matched_pairs: u8,
-        cards: [(String, bool, bool); 16],
+        cards: [Option<VisibleCard>; 16],
         prize: Option<(u32, u32, bool)>,
     },
 }
@@ -906,6 +916,38 @@ mod tests {
             (30..140).contains(&busy),
             "the badge is within reach: {busy}"
         );
+    }
+
+    #[test]
+    fn memory_snapshot_only_exposes_open_and_matched_faces() {
+        let mut memory = Memory::new(73);
+        memory.cards[0] = (0, false);
+        memory.cards[1] = (0, true);
+        memory.cards[2] = (1, true);
+        let mut garden = Garden {
+            play: Some(Play::Memory(Box::new(memory))),
+            ..Garden::default()
+        };
+        let snapshot = |garden: &Garden| {
+            let Some(ActiveGameState::Memory { cards, .. }) = garden.active_game_state() else {
+                panic!("expected a memory game");
+            };
+            cards
+        };
+        assert_eq!(snapshot(&garden), [None; 16]);
+        garden.flip_memory_card(0, 0, 0.);
+        let open = snapshot(&garden);
+        assert_eq!(open[0].unwrap().label(true), "H");
+        assert!(!open[0].unwrap().matched);
+        assert_eq!(open[1], None);
+        garden.flip_memory_card(1, 0, 0.1);
+        garden.flip_memory_card(2, 0, 0.2);
+        let paired = snapshot(&garden);
+        assert!(paired[0].unwrap().matched && paired[1].unwrap().matched);
+        assert_eq!(paired[1].unwrap().label(false), "氢");
+        assert_eq!(paired[1].unwrap().label(true), "Hydrogen");
+        assert!(!paired[2].unwrap().matched);
+        assert!(paired[3..].iter().all(Option::is_none));
     }
 
     #[test]
