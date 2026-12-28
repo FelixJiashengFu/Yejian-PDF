@@ -1122,55 +1122,68 @@ fn gaussian_box_radii(sigma: f32) -> [usize; 3] {
     out
 }
 
+// For sigma <= 16 the widest of the three boxes has diameter 33.
+const MAX_BLUR_PX: usize = 16;
+
+// With odd diameter d the nearest integer is floor((sum + d/2) / d).
+// Rounding the reciprocal up introduces less than (255*33 + 16) / 2^20
+// error, below the smallest gap to the next integer (1/33). Thus the shift
+// gives the exact quotient, and the product fits in u32 (less than 256*2^20).
+#[derive(Clone, Copy)]
+struct BoxAverage {
+    half: u32,
+    reciprocal: u32,
+}
+
+impl BoxAverage {
+    const SHIFT: u32 = 20;
+
+    fn new(radius: usize) -> Self {
+        debug_assert!(radius <= MAX_BLUR_PX);
+        let diameter = 2 * radius as u32 + 1;
+        Self {
+            half: radius as u32,
+            reciprocal: (1_u32 << Self::SHIFT).div_ceil(diameter),
+        }
+    }
+
+    #[inline]
+    fn rounded(self, sum: u32) -> u8 {
+        (((sum + self.half) * self.reciprocal) >> Self::SHIFT) as u8
+    }
+}
+
 fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, radius: usize) {
     if radius == 0 {
         dst.copy_from_slice(src);
         return;
     }
     let row_bytes = w * 4;
-    let diam = (2 * radius + 1) as f32;
-    let inv = 1.0 / diam;
-
+    let average = BoxAverage::new(radius);
     dst.par_chunks_mut(row_bytes)
-        .enumerate()
-        .for_each(|(y, dst_row)| {
-            let src_row = &src[y * row_bytes..(y + 1) * row_bytes];
-            let first = &src_row[0..4];
-
-            let mut acc = [
-                f32::from(first[0]) * (radius + 1) as f32,
-                f32::from(first[1]) * (radius + 1) as f32,
-                f32::from(first[2]) * (radius + 1) as f32,
-                f32::from(first[3]) * (radius + 1) as f32,
-            ];
-            for j in 0..radius {
-                let p = &src_row[j.min(w - 1) * 4..j.min(w - 1) * 4 + 4];
+        .zip(src.par_chunks(row_bytes))
+        .for_each(|(out_row, in_row)| {
+            // Start one pixel before x=0 so the same sliding update also
+            // handles the left edge and rows narrower than the window.
+            let mut acc = [0_u32; 4];
+            let first = &in_row[..4];
+            for c in 0..4 {
+                acc[c] = u32::from(first[c]) * (radius as u32 + 1);
+            }
+            for x in 0..radius {
+                let pos = x.min(w - 1) * 4;
                 for c in 0..4 {
-                    acc[c] += f32::from(p[c]);
+                    acc[c] += u32::from(in_row[pos + c]);
                 }
             }
-
-            for x in 0..w {
-                let ri = (x + radius).min(w - 1);
-                let rp = &src_row[ri * 4..ri * 4 + 4];
-                let lp = if x > radius {
-                    &src_row[(x - radius - 1) * 4..(x - radius - 1) * 4 + 4]
-                } else {
-                    first
-                };
-                if x > 0 {
-                    for c in 0..4 {
-                        acc[c] += f32::from(rp[c]) - f32::from(lp[c]);
-                    }
-                } else {
-                    let r0 = &src_row[radius.min(w - 1) * 4..radius.min(w - 1) * 4 + 4];
-                    for c in 0..4 {
-                        acc[c] += f32::from(r0[c]) - f32::from(first[c]);
-                    }
-                }
-                let o = x * 4;
+            for (x, out) in out_row.chunks_exact_mut(4).enumerate() {
+                let right = (x + radius).min(w - 1) * 4;
+                let left = x.saturating_sub(radius + 1) * 4;
+                let new = &in_row[right..right + 4];
+                let old = &in_row[left..left + 4];
                 for c in 0..4 {
-                    dst_row[o + c] = (acc[c] * inv).round().clamp(0.0, 255.0) as u8;
+                    acc[c] = acc[c] + u32::from(new[c]) - u32::from(old[c]);
+                    out[c] = average.rounded(acc[c]);
                 }
             }
         });
@@ -1188,8 +1201,7 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
     let row_bytes = w * 4;
     let band_rows = h.div_ceil(rayon::current_num_threads().max(1)).max(1);
     let band_bytes = band_rows * row_bytes;
-    let diam = (2 * radius + 1) as u32;
-    let half = radius as u32;
+    let average = BoxAverage::new(radius);
     let r_isize = radius as isize;
     let max_y = (h - 1) as isize;
 
@@ -1212,7 +1224,7 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
                 let y = y_start + local_y;
                 let dst_row = &mut dst_band[local_y * row_bytes..(local_y + 1) * row_bytes];
                 for (d, &a) in dst_row.iter_mut().zip(acc.iter()) {
-                    *d = ((a + half) / diam) as u8;
+                    *d = average.rounded(a);
                 }
 
                 if local_y + 1 < rows_in_band {
@@ -1232,7 +1244,7 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
 
 /// Apply real separable 3-pass Gaussian blur (`blur_px` clamped to `0.0..=16.0`).
 pub fn apply_gaussian_blur(src: &RgbaImage, blur_px: f32) -> RgbaImage {
-    let sigma = blur_px.clamp(0.0, 16.0);
+    let sigma = blur_px.clamp(0.0, MAX_BLUR_PX as f32);
     let w = src.width() as usize;
     let h = src.height() as usize;
     if sigma < 0.25 || w < 2 || h < 2 {
@@ -2186,6 +2198,22 @@ pub fn make_frost_backdrop(src: &RgbaImage) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_average_matches_both_original_passes_for_every_channel_sum() {
+        for radius in 0..=MAX_BLUR_PX {
+            let average = BoxAverage::new(radius);
+            let diameter = 2 * radius as u32 + 1;
+            let inv = 1.0 / diameter as f32;
+            for sum in 0..=255 * diameter {
+                let horizontal = (sum as f32 * inv).round().clamp(0.0, 255.0) as u8;
+                let vertical = ((sum + radius as u32) / diameter) as u8;
+                let actual = average.rounded(sum);
+                assert_eq!(actual, horizontal, "horizontal radius={radius} sum={sum}");
+                assert_eq!(actual, vertical, "vertical radius={radius} sum={sum}");
+            }
+        }
+    }
 
     #[test]
     fn owned_render_reuses_original_pixels_and_matches_all_filters() {
