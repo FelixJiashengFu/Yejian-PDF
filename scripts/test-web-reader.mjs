@@ -128,6 +128,33 @@ try {
   await press('yejian_a11y_drawer_close');
   console.log('Verified keyboard search, bookmark and clarity controls');
 
+  // Generate one record in this throwaway profile. During a second flight,
+  // leave keyboard focus on the record while the clock ticks.
+  await press('yejian_a11y_flight_btn');
+  await press('yejian_a11y_flight_tab_flight');
+  const hide = element('yejian_a11y_flight_auto_hide');
+  if (await hide.isChecked()) await hide.press('Space');
+  await aria('yejian_a11y_flight_auto_hide', 'aria-checked', 'false');
+  await press('yejian_a11y_flight_takeoff');
+  await press('yejian_a11y_flight_end');
+  await focused('yejian_a11y_flight_abort_cancel');
+  await press('yejian_a11y_flight_abort_divert');
+  await press('yejian_a11y_flight_takeoff');
+  await ready('yejian_a11y_flight_pause');
+  await press('yejian_a11y_flight_tab_log');
+  const record = page.locator('#yejian_a11y_flight_log_list button').first();
+  await record.focus();
+  const timer = await element('yejian_a11y_flight_summary').textContent();
+  await page.waitForFunction(previous =>
+    document.getElementById('yejian_a11y_flight_summary').textContent !== previous, timer);
+  assert.ok(await record.evaluate(el => document.activeElement === el),
+    'Countdown refresh lost the focused flight record');
+  await press('yejian_a11y_flight_tab_flight');
+  await press('yejian_a11y_flight_end');
+  await press('yejian_a11y_flight_abort_discard');
+  await press('yejian_a11y_flight_close');
+  console.log('Verified keyboard focus across an actual countdown update');
+
   await resize(390, 844);
   assert.equal(await element('yejian_a11y_page_info').textContent(), pageAtMatch);
   console.log('Kept the same reading page through rotation and two resizes', pageAtMatch);

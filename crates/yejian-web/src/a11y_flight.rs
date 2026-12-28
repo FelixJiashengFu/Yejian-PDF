@@ -408,9 +408,21 @@ impl A11yBridge {
         self.sync_flight_boarding(l, s.flight_flying, fm);
         self.sync_flight_inflight(l, s.flight_flying, fm);
         self.sync_flight_landed(l, s.flight_flying, fm);
-        self.sync_flight_passport(l, fm);
-        self.sync_flight_log(l, fm);
-        self.sync_flight_sound(l, fm);
+        // Removing the focused Delete button on each tick drops keyboard focus.
+        // Opening or changing language refreshes all panels, but telemetry alone
+        // must leave the history rows, stamps and sound controls intact.
+        let previous = self.last.as_ref()
+            .filter(|old| old.flight_open && old.lang == l)
+            .map(|old| &old.flight_modal);
+        if previous.is_none_or(|old| old.passport != fm.passport) {
+            self.sync_flight_passport(l, fm);
+        }
+        if previous.is_none_or(|old| old.records != fm.records) {
+            self.sync_flight_log(l, fm);
+        }
+        if previous.is_none_or(|old| old.sound != fm.sound) {
+            self.sync_flight_sound(l, fm);
+        }
 
         set_dialog_open(&dlg, true);
     }

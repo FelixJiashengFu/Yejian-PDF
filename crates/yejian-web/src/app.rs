@@ -2792,7 +2792,9 @@ impl WebReaderApp {
             detail: detail.clone(),
         });
         let backup_stroke_count: usize = self.strokes.values().map(Vec::len).sum();
-        let flight_modal = {
+        // A closed panel only exposes flight_flying in the toolbar. Keep reading
+        // frames independent of the size of the user's passport and travel log.
+        let flight_modal = if self.focus_flight.open {
             let ff = &self.focus_flight;
             let from = ff.from_airport();
             let to = ff.to_airport();
@@ -2938,6 +2940,8 @@ impl WebReaderApp {
                 records,
                 sound,
             }
+        } else {
+            FlightModalSnapshot::default()
         };
 
         let garden = (self.garden.open && self.password_modal.is_none() && !self.focus_flight.open)
