@@ -1744,6 +1744,8 @@ fn gaussian_blur_and_dim_overlay_match_reference_and_edge_cases() {
 
     let blur_cases = [
         (37u32, 53u32, 12.0f32),
+        (2, 2, 16.0),   // both dimensions smaller than the window
+        (2, 65, 12.0),  // repeated left and right edge pixels across bands
         (29, 5, 12.0),  // h <= radius
         (17, 2, 6.0),   // h < thread_count
         (65, 33, 2.5),  // odd dimensions
@@ -1760,11 +1762,7 @@ fn gaussian_blur_and_dim_overlay_match_reference_and_edge_cases() {
             .zip(expected.as_raw().iter())
             .enumerate()
         {
-            let diff = (i16::from(a) - i16::from(e)).abs();
-            assert!(
-                diff <= 1,
-                "blur drift > 1 LSB for {w}x{h} blur={blur_px} at byte {i}: actual={a}, expected={e}"
-            );
+            assert_eq!(a, e, "blur drift for {w}x{h} blur={blur_px} at byte {i}");
         }
     }
 
