@@ -1,36 +1,56 @@
 <div align="center">
 
-<img src="crates/yejian-desktop/assets/icon.png" width="88" alt="Yejian PDF icon">
+<img src="crates/yejian-desktop/assets/icon.png" width="80" alt="Yejian PDF icon">
 
 # Yejian PDF
 
 [简体中文](README.md) · **English**
 
-**I built Yejian PDF so I could have a reading experience that is pure, quiet and focused.**
+**Time for the written word.**
 
-Native Rust desktop reader · Liquid-glass interface · Windows / macOS / iPad on the web · Files never leave your device · Bundled MCP server
+Read books, search papers and mark up pages on a computer or iPad. Open PDFs, EPUBs, Word documents and Markdown locally.
 
-[**Download for Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-win-x64.zip) &nbsp;·&nbsp; [**Download for macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-mac-arm64.zip)
+[**Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.0/Yejian-PDF-2.8.0-win-x64.zip) &nbsp; · &nbsp; [**macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.0/Yejian-PDF-2.8.0-mac-arm64.zip) &nbsp; · &nbsp; [**Open in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
-[**Open on iPad / in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
-
-[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) <sub>(docs in Chinese)</sub>
+[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) · [Release notes & checksums](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.0)
 
 </div>
 
-<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/v2.8/night.webp">
+  <img src="media/v2.8/search.webp" width="100%" alt="Yejian PDF finding a passage in Call to Arms, with each occurrence highlighted separately">
+</picture>
+
+## 2.8.0 · Find a passage in a long book
+
+| Task | How it works |
+| --- | --- |
+| Return to a passage | Press `⌘F` or `Ctrl+F`, type a phrase and press Enter. Each occurrence gets its own excerpt. A match spanning several lines is one stop. The desktop reader pans to the matching line. |
+| Read small type or inspect a chart | Adjust interface size, contrast, gamma and sharpness independently. Choose Original and reset clarity to check the original colors. |
+| Read a long document | Desktop caches now account for image sizes. The browser indexes page geometry once and keeps the text under your fingers during pinch zoom. |
+| Dress up a companion | Preview an outfit or decoration in 3D before spending dew. Scroll to read, or hold `⌘` or `Ctrl` while scrolling over your buddy to resize it. |
+
+<p>
+  <img src="media/v2.8/appearance.webp" width="49%" alt="Reading interface scale and appearance controls">
+  <img src="media/v2.8/preview.webp" width="49%" alt="Try on a scarf and check the remaining dew before confirming">
+</p>
+
+<details>
+<summary>Earlier releases and Finder integration</summary>
 
 **[2.7.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.1)** · Fixes flickering books and jittery leaves in the adoption preview. Your pet now holds still while you drag to turn it, and the leaf catches dew correctly at both edges of the garden.
 
 **[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · Open EPUB, Word, Markdown, pictures, comics and source code as well as PDF, with text set as vectors. A redrawn seal and brand capsule. The pet garden gains seasons, day and night, decorations, two games, daily wishes and 16 badges. The web reader gains a table of contents, full-text search, bookmarks and rotation.
 
-**2.6.0** · Adopt one of five offline 3D companions. Drag your buddy anywhere in the reading area, scroll or pinch to resize it, and pick up where you left off when you reopen the reader.
+**2.6.0** · Adopt one of five offline 3D companions. Drag your buddy anywhere in the reading area, use Ctrl/⌘ + wheel or pinch to resize it, and pick up where you left off when you reopen the reader.
 
 **2.5.0** · Three-capsule Liquid Glass top bar with an Interface tab, per-tab appearance isolation and debounced persistence; page-scoped ink undo/redo, clear confirmation guards, render retry cards, Web password modal, and IndexedDB handwriting storage with JSON backup; HTTP `/reader` route, instant CSS preview, bilingual zh-CN/en UI, structured MCP error codes, and stronger security/accessibility/performance across the stack.
 
 **macOS 2.4.1+** · In Finder, select one or more PDFs and choose **Open With → 页间 PDF**. Reopening a document selects its existing tab. To make it the default, select a PDF and choose **Get Info → Open with → 页间 PDF → Change All**.
 
-## 2.7 · More than PDF
+</details>
+
+## Supported formats
 
 Drop a file on the window or press `⌘O` / `Ctrl+O`. Yejian sets it as pages on your device and shows them with the same engine, so contents, search, two-page view, inks, handwriting and bookmarks all work. The original file is never changed.
 
@@ -49,11 +69,11 @@ Text, formulas, tables and SVG are vectors and stay sharp at 500%. JPEG files ar
 
 Not supported: PowerPoint, Excel, old `.doc`, CBR, HEIC, right-to-left text and books with DRM. In the browser, Markdown and HTML files can't load pictures that sit beside them.
 
-## 2.7 · Pet garden
+## Pet garden
 
 Open **Pet garden** from the bookshelf or the desktop **…** menu. While reading on the web, use **Look → Interface**. Choose one of four Budi designs or Astra.
 
-- **A lively buddy.** It breathes, looks around, naps, reads its own book and turns towards your pointer. Drag it anywhere in the reading area; scroll or pinch to resize it.
+- **A lively buddy.** It breathes, looks around, naps, reads its own book and turns towards your pointer. Drag it anywhere in the reading area. Pinch or use Ctrl/⌘ + wheel to resize it.
 - **Dew for reading.** Pages, finished documents, Pomodoros and Focus Flights bring dew. Spend it on a scarf, headphones and other outfits, or on a stone lantern, a pond, a windmill or a rainbow for the garden.
 - **Seasons, day and night.** The garden follows the date and time. In winter it snows and the pond freezes. After dark the lantern and campfire glow.
 - **Two games.** *Dew catch* lasts thirty seconds. *Element pairs* asks you to match eight element symbols with their names.
@@ -70,7 +90,7 @@ The desktop app and browser keep separate local saves. The garden runs offline. 
   <img src="media/v2.7/memory.webp" width="49%" alt="The Element pairs game">
 </p>
 
-## 2.4 · Focus Flight
+## Focus Flight
 
 Open a book and press **G**. Choose a route and a reading time, then tap the boarding pass to pick a seat. Choose **Mystery** to reveal your destination on arrival.
 
@@ -163,6 +183,8 @@ Every image was produced by the desktop app's built-in screenshot mode at 2× pi
 </details>
 
 ## iPad and the web
+
+Allow the browser to cache the app before going offline. The sample book and downloadable 3D models are fetched on first use. If your browser clears its cache, reconnect to download them again. Your own books stay out of the offline asset cache.
 
 Open [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/) in Safari on iPad and choose Share → Add to Home Screen: Yejian then starts from the Home Screen like an app and works offline. The web reader is the same Rust code as the desktop app — the same liquid-glass interface, Kaishu brand capsule, 24 backdrops and 15 inks — compiled to WebAssembly and running on your device.
 

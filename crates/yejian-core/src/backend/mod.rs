@@ -14,7 +14,7 @@ use crate::error::{Result, YejianError};
 use crate::import::SourceFormat;
 use crate::security::validate_pdf_magic_header;
 use crate::storage::make_doc_key;
-use crate::theme::{PixelRect, ThemeRenderOptions, apply_theme_to_image};
+use crate::theme::{PixelRect, ThemeRenderOptions};
 
 /// Default maximum rendered image dimension in pixels (16384px — no 2000px cap).
 pub const DEFAULT_MAX_RENDER_DIMENSION: u32 = 16_384;
@@ -521,7 +521,7 @@ impl PdfEngine {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".to_string());
-        self.open_in(bytes, file_name, password, path.parent())
+        self.open_in(Arc::new(bytes), file_name, password, path.parent())
     }
 
     /// Open a document from in-memory bytes. Pictures beside a Markdown file are not read.
@@ -531,7 +531,7 @@ impl PdfEngine {
         file_name: impl Into<String>,
         password: Option<&str>,
     ) -> Result<YejianDocument> {
-        self.open_in(bytes, file_name.into(), password, None)
+        self.open_in(Arc::new(bytes), file_name.into(), password, None)
     }
 
     /// Open bytes that were read from `folder`. A Markdown or HTML file may show pictures from
@@ -543,12 +543,23 @@ impl PdfEngine {
         password: Option<&str>,
         folder: &Path,
     ) -> Result<YejianDocument> {
-        self.open_in(bytes, file_name.into(), password, Some(folder))
+        self.open_in(Arc::new(bytes), file_name.into(), password, Some(folder))
+    }
+
+    /// Open a shared in-memory file. The browser can retain the original bytes for
+    /// password retries without a second copy of the entire document.
+    pub fn open_shared_bytes(
+        &self,
+        bytes: Arc<Vec<u8>>,
+        file_name: impl Into<String>,
+        password: Option<&str>,
+    ) -> Result<YejianDocument> {
+        self.open_in(bytes, file_name.into(), password, None)
     }
 
     fn open_in(
         &self,
-        bytes: Vec<u8>,
+        bytes: Arc<Vec<u8>>,
         file_name: String,
         password: Option<&str>,
         folder: Option<&Path>,
@@ -557,23 +568,34 @@ impl PdfEngine {
         let format = match SourceFormat::detect(&file_name, &bytes) {
             Some(format) => format,
             None if Path::new(&file_name).extension().is_some() => {
-                return Err(YejianError::Import("this format is not supported".into()));
+                let ext = Path::new(&file_name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| format!(".{e}"));
+                return Err(match ext {
+                    Some(ext) => {
+                        YejianError::import_with_detail(crate::ImportErrorKind::UnsupportedFormat, ext)
+                    }
+                    None => YejianError::import(crate::ImportErrorKind::UnsupportedFormat),
+                });
             }
             None => SourceFormat::Pdf,
         };
         let mut missing_glyphs = 0;
+        let mut skipped_local_images = 0;
         let bytes = if format == SourceFormat::Pdf {
             validate_pdf_magic_header(&bytes)?;
             bytes
         } else {
             let made = crate::import::to_pdf(&bytes, &file_name, format, folder)?;
             missing_glyphs = made.missing_glyphs;
-            made.pdf
+            skipped_local_images = made.skipped_local_images;
+            Arc::new(made.pdf)
         };
         let doc_key = make_doc_key(&file_name, file_size_bytes);
 
         let inner: Arc<dyn PdfBackendImpl> = match self.kind {
-            BackendKind::Pdfium => Arc::new(pdfium::PdfiumDocument::open(bytes, password)?),
+            BackendKind::Pdfium => Arc::new(pdfium::PdfiumDocument::open(Arc::unwrap_or_clone(bytes), password)?),
             BackendKind::HayroFallback => Arc::new(hayro_fb::HayroDocument::open(bytes, password)?),
         };
 
@@ -583,6 +605,7 @@ impl PdfEngine {
             doc_key,
             format,
             missing_glyphs,
+            skipped_local_images,
             instance: next_instance(),
             inner,
         })
@@ -598,6 +621,7 @@ pub struct YejianDocument {
     doc_key: String,
     format: SourceFormat,
     missing_glyphs: usize,
+    skipped_local_images: usize,
     /// Tells apart two opens in this process, even when name and size are equal.
     instance: u64,
     inner: Arc<dyn PdfBackendImpl>,
@@ -664,6 +688,11 @@ impl YejianDocument {
         self.missing_glyphs
     }
 
+    /// Local image references that could not be resolved while importing Markdown or HTML.
+    pub fn skipped_local_images(&self) -> usize {
+        self.skipped_local_images
+    }
+
     pub fn page_count(&self) -> u32 {
         self.inner.page_count()
     }
@@ -725,7 +754,7 @@ impl YejianDocument {
         theme: &ThemeRenderOptions,
     ) -> Result<RenderedBitmap> {
         let mut rendered = self.render_page(req)?;
-        rendered.image = apply_theme_to_image(&rendered.image, theme, &rendered.image_rects);
+        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects);
         Ok(rendered)
     }
 
@@ -736,7 +765,7 @@ impl YejianDocument {
         theme: &ThemeRenderOptions,
     ) -> Result<RenderedBitmap> {
         let mut rendered = self.render_tile(req)?;
-        rendered.image = apply_theme_to_image(&rendered.image, theme, &rendered.image_rects);
+        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects);
         Ok(rendered)
     }
 
@@ -765,6 +794,7 @@ impl YejianDocument {
             doc_key,
             format: SourceFormat::Pdf,
             missing_glyphs: 0,
+            skipped_local_images: 0,
             instance: next_instance(),
             inner,
         }

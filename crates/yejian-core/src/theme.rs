@@ -77,6 +77,22 @@ const fn default_one() -> f32 {
 }
 
 impl ThemeRenderOptions {
+    fn needs_tone(&self) -> bool {
+        (self.contrast - 1.0).abs() > 1e-4 || (self.gamma - 1.0).abs() > 1e-4
+    }
+
+    /// Renderers already own an RGBA buffer. Reuse it when no pixels need changing.
+    pub(crate) fn apply_owned(&self, image: RgbaImage, rects: &[PixelRect]) -> RgbaImage {
+        if self.paper_ink.mode == PaperInkMode::Original && !self.needs_tone() {
+            // Original + sharpen only needs the source once, too.
+            if self.sharpen > 1e-3 {
+                return apply_unsharp_mask(&image, self.sharpen);
+            }
+            return image;
+        }
+        apply_theme_to_image(&image, self, rects)
+    }
+
     pub fn new(paper_ink: ResolvedPaperInk) -> Self {
         Self {
             paper_ink,
@@ -768,7 +784,7 @@ pub fn apply_theme_to_image(
         return src.clone();
     }
 
-    let needs_tone = (opts.contrast - 1.0).abs() > 1e-4 || (opts.gamma - 1.0).abs() > 1e-4;
+    let needs_tone = opts.needs_tone();
     let tone_lut = needs_tone.then(|| build_tone_lut(opts.contrast, opts.gamma));
 
     let mut out = if opts.paper_ink.mode == PaperInkMode::Original && !needs_tone {
@@ -2145,9 +2161,70 @@ pub fn encode_image(img: &RgbaImage, format: ImageOutputFormat) -> Result<Encode
     })
 }
 
+/// Width of the frosted backdrop copy that glass samples (upscaled bilinearly on the GPU).
+pub const FROST_BACKDROP_WIDTH: u32 = 240;
+
+/// Build the frosted copy of the scene backdrop that Liquid Glass samples: shrunk to
+/// [`FROST_BACKDROP_WIDTH`], blurred (σ ≈ 3.2 px there, ~20 pt on screen) and saturated
+/// ×1.35 like a CSS `backdrop-filter: blur() saturate()`.
+pub fn make_frost_backdrop(src: &RgbaImage) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let tw = FROST_BACKDROP_WIDTH.min(w.max(1));
+    let th = ((h as f32 / w.max(1) as f32) * tw as f32).round().max(1.0) as u32;
+    let small = image::imageops::thumbnail(src, tw, th);
+    let mut out = image::imageops::blur(&small, 3.2);
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let (rf, gf, bf) = (r as f32, g as f32, b as f32);
+        let grey = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        let sat = |c: f32| (grey + (c - grey) * 1.35).clamp(0.0, 255.0) as u8;
+        px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_render_reuses_original_pixels_and_matches_all_filters() {
+        let image = RgbaImage::from_fn(64, 40, |x, y| {
+            image::Rgba([(3 * x) as u8, (5 * y) as u8, (x + y) as u8, (4 * x) as u8])
+        });
+        let rects = [PixelRect::new(7, 9, 42, 36)];
+        let original = ThemeRenderOptions::new(
+            crate::resolve_paper_ink(Some("original"), None, None).unwrap(),
+        );
+        let source = image.clone();
+        let ptr = source.as_ptr();
+        let returned = original.apply_owned(source, &rects);
+        assert_eq!(returned.as_ptr(), ptr);
+        assert_eq!(returned, image);
+        for preset in crate::PAPER_INKS {
+            let ink = crate::resolve_paper_ink(Some(preset.id), None, None).unwrap();
+            for (contrast, gamma, sharpen) in [
+                (1.0, 1.0, 0.0),
+                (1.0, 1.0, 0.7),
+                (1.0, 1.0, 0.001),
+                (1.2, 0.8, 0.0),
+                (0.9, 1.3, 0.3),
+            ] {
+                let opts = ThemeRenderOptions {
+                    contrast,
+                    gamma,
+                    sharpen,
+                    ..ThemeRenderOptions::new(ink.clone())
+                };
+                assert_eq!(
+                    opts.apply_owned(image.clone(), &rects),
+                    apply_theme_to_image(&image, &opts, &rects),
+                    "theme {}: {contrast}, {gamma}, {sharpen}",
+                    preset.id,
+                );
+            }
+        }
+    }
 
     #[test]
     fn build_duotone_lut_matches_reference_dark_and_light_tables() {
@@ -2206,26 +2283,4 @@ mod tests {
             assert_eq!(actual_light, expected_light);
         }
     }
-}
-
-/// Width of the frosted backdrop copy that glass samples (upscaled bilinearly on the GPU).
-pub const FROST_BACKDROP_WIDTH: u32 = 240;
-
-/// Build the frosted copy of the scene backdrop that Liquid Glass samples: shrunk to
-/// [`FROST_BACKDROP_WIDTH`], blurred (σ ≈ 3.2 px there, ~20 pt on screen) and saturated
-/// ×1.35 like a CSS `backdrop-filter: blur() saturate()`.
-pub fn make_frost_backdrop(src: &RgbaImage) -> RgbaImage {
-    let (w, h) = src.dimensions();
-    let tw = FROST_BACKDROP_WIDTH.min(w.max(1));
-    let th = ((h as f32 / w.max(1) as f32) * tw as f32).round().max(1.0) as u32;
-    let small = image::imageops::thumbnail(src, tw, th);
-    let mut out = image::imageops::blur(&small, 3.2);
-    for px in out.pixels_mut() {
-        let [r, g, b, a] = px.0;
-        let (rf, gf, bf) = (r as f32, g as f32, b as f32);
-        let grey = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
-        let sat = |c: f32| (grey + (c - grey) * 1.35).clamp(0.0, 255.0) as u8;
-        px.0 = [sat(rf), sat(gf), sat(bf), a.max(1)];
-    }
-    out
 }

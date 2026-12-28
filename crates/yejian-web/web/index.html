@@ -24,12 +24,13 @@
       pointer-events: none; z-index: 2;
     }
     #yejian_a11y_root .a11y-sr,
-    #yejian_a11y_status {
+    #yejian_a11y_status,
+    #yejian_a11y_alert {
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%);
       white-space: nowrap; border: 0;
     }
-    #yejian_a11y_root :is(button, input, [tabindex]):focus-visible {
+    #yejian_a11y_root :is(button, input, select, [tabindex]):focus-visible {
       position: fixed; top: auto; right: auto;
       bottom: calc(76px + env(safe-area-inset-bottom, 0px));
       left: 50%; transform: translateX(-50%);
@@ -50,8 +51,9 @@
       background: transparent;
       pointer-events: none;
     }
-    #yejian_a11y_dialogs dialog :is(button, input, [tabindex]):focus-visible {
-      top: 16px; left: 50%; transform: translateX(-50%);
+    #yejian_a11y_dialogs dialog :is(button, input, select, [tabindex]):focus-visible {
+      top: calc(16px + env(safe-area-inset-top, 0px)); bottom: auto;
+      left: 50%; transform: translateX(-50%);
       z-index: 15;
     }
     #yejian_a11y_pages {
@@ -70,7 +72,7 @@
     @media (prefers-color-scheme: dark) {
       html, body, #yejian_loading { background: #15252c; color: #e2f1ed; }
       #yejian_canvas:focus-visible { outline-color: #6edac7 !important; }
-      #yejian_a11y_root :is(button, input, [tabindex]):focus-visible {
+      #yejian_a11y_root :is(button, input, select, [tabindex]):focus-visible {
         background: rgba(21, 37, 44, 0.96); color: #e2f1ed; border-color: #6edac7;
       }
       .bar { background: #34464c; }
@@ -86,12 +88,14 @@
   <div id="yejian_a11y_root">
     <header id="yejian_a11y_header" aria-label="页间 PDF 工具栏"></header>
     <aside id="yejian_a11y_nav" aria-label="阅读导航" hidden></aside>
+    <search id="yejian_a11y_search" role="search" aria-label="全文搜索" hidden></search>
     <main id="yejian_a11y_main" aria-label="阅读区域"></main>
     <aside id="yejian_a11y_drawer" aria-label="阅读外观" hidden></aside>
     <div id="yejian_a11y_ink_toolbar" role="toolbar" aria-label="手写工具栏" hidden></div>
     <div id="yejian_a11y_alerts"></div>
     <div id="yejian_a11y_dialogs"></div>
     <div id="yejian_a11y_status" class="a11y-sr" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="yejian_a11y_alert" class="a11y-sr" role="alert" aria-live="assertive" aria-atomic="true"></div>
   </div>
   <div id="yejian_loading" role="status" aria-live="polite">
     <img src="icons/icon-192.png" alt="">
@@ -102,10 +106,22 @@
   <script type="module">
     // Apple Pencil: remember whether the current contact is a pen, so the reader can let the
     // pencil write while fingers keep scrolling.
+    const pens = new Set();
+    const options = { capture: true, passive: true };
+    const updatePen = (event) => {
+      if (event.pointerType !== "pen") return;
+      if (event.type === "pointerdown" || (event.type === "pointermove" && event.buttons)) {
+        pens.add(event.pointerId);
+      } else {
+        pens.delete(event.pointerId);
+      }
+      window.__yejianPen = pens.size !== 0;
+    };
     window.__yejianPen = false;
-    const markPointer = (e) => { window.__yejianPen = e.pointerType === "pen"; };
-    addEventListener("pointerdown", markPointer, { capture: true, passive: true });
-    addEventListener("pointermove", (e) => { if (e.buttons) markPointer(e); }, { capture: true, passive: true });
+    for (const name of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"]) {
+      addEventListener(name, updatePen, options);
+    }
+    addEventListener("blur", () => { pens.clear(); window.__yejianPen = false; });
     // Keep Ctrl/Cmd+O and Ctrl/Cmd +/-/0 inside the canvas instead of triggering the browser's
     // native open-file dialog or page zoom.
     const canvasEl = document.getElementById("yejian_canvas");

@@ -53,7 +53,7 @@ use crate::state::{
     DeletedAnnotation, DocumentTab, FocusModeChoice, FocusTimerState, InterfacePreferences,
     OutlineExpandedSet, PasswordModalState, PendingAnnotationOp, PendingAnnotationUndo,
     PersistenceDebouncer, PointerTool, SidebarTab, StorageErrorNotice, SwatchTextureMap,
-    ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
+    ToastKind, ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -142,6 +142,7 @@ pub struct YejianDesktopApp {
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
     toast: Option<ToastNotice>,
+    opening_started_at: Option<Instant>,
     pending_annotation_undos: Vec<PendingAnnotationUndo>,
     storage_error: Option<StorageErrorNotice>,
 
@@ -245,6 +246,9 @@ impl YejianDesktopApp {
             if let Some(v) = prefs.single_key_shortcuts {
                 interface.single_key_shortcuts = v;
             }
+            if let Some(scale) = prefs.ui_scale {
+                interface.ui_scale = crate::state::clamp_ui_scale(scale);
+            }
             saved_timer_rect = prefs.timer_rect;
             if let Some(pi) = prefs.preserve_images {
                 default_appearance.preserve_images = pi;
@@ -345,6 +349,8 @@ impl YejianDesktopApp {
                 backend_name,
             });
 
+        cc.egui_ctx.set_zoom_factor(interface.ui_scale);
+
         let mut app = Self {
             #[cfg(target_os = "macos")]
             finder: Some(finder.attach(&cc.egui_ctx)),
@@ -398,13 +404,14 @@ impl YejianDesktopApp {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            opening_started_at: None,
             pending_annotation_undos: Vec::new(),
             storage_error: None,
             recent_books,
             recent_memories,
-            page_cache: LruCache::new(36),
-            tile_cache: LruCache::new(96),
-            thumb_cache: LruCache::new(120),
+            page_cache: LruCache::with_budget(36, crate::cache::PAGE_BYTES, PageRenderState::byte_size),
+            tile_cache: LruCache::with_budget(96, crate::cache::TILE_BYTES, PageRenderState::byte_size),
+            thumb_cache: LruCache::with_budget(120, crate::cache::THUMB_BYTES, CachedTexture::byte_size),
             bg_cache_key: None,
             bg_texture: None,
             bg_frost_texture: None,
@@ -512,7 +519,7 @@ impl YejianDesktopApp {
             if let Some(tab) = app.tabs.get_mut(app.active_tab) {
                 tab.search.open = true;
                 tab.search.query = q;
-                tab.search.show_snippets = false;
+                tab.search.show_snippets = true;
             }
             app.trigger_search_for_active_tab();
         }
@@ -607,9 +614,27 @@ impl YejianDesktopApp {
     fn push_toast(&mut self, msg: impl Into<String>, is_error: bool) {
         self.toast = Some(ToastNotice {
             message: msg.into(),
-            is_error,
+            kind: if is_error {
+                ToastKind::Error
+            } else {
+                ToastKind::Info
+            },
             created_at: Instant::now(),
         });
+    }
+
+    fn active_toast_notice(&mut self) -> Option<ToastNotice> {
+        if self.worker.has_pending_opens() {
+            let started_at = *self.opening_started_at.get_or_insert_with(Instant::now);
+            Some(ToastNotice {
+                message: crate::i18n::tr("正在打开…", "Opening…").to_string(),
+                kind: ToastKind::Loading,
+                created_at: started_at,
+            })
+        } else {
+            self.opening_started_at = None;
+            self.toast.clone()
+        }
     }
 
     fn refresh_welcome_shelf(&mut self) {
@@ -755,6 +780,12 @@ impl YejianDesktopApp {
                     OpenDocumentError::InvalidPassword,
                 );
             }
+            Err(YejianError::Import { kind, .. }) => {
+                self.handle_open_document_error(
+                    path.to_path_buf(),
+                    OpenDocumentError::Import(kind),
+                );
+            }
             Err(e) => {
                 self.handle_open_document_error(
                     path.to_path_buf(),
@@ -880,6 +911,17 @@ impl YejianDesktopApp {
                     focus_requested: true,
                 });
             }
+            OpenDocumentError::Import(kind) => {
+                self.push_toast(
+                    crate::trf!(
+                        "无法打开“{}”：{}",
+                        "Could not open “{}”: {}",
+                        path.file_name().unwrap_or_default().to_string_lossy(),
+                        crate::i18n::import_error(kind)
+                    ),
+                    true,
+                );
+            }
             OpenDocumentError::Other(e) => {
                 self.push_toast(
                     crate::trf!(
@@ -901,6 +943,7 @@ impl YejianDesktopApp {
         self.flush_pending_persistence_sync(Some(idx));
         if let Some(tab) = self.tabs.get(idx) {
             self.worker.cancel_doc_persistence(tab.doc.doc_key());
+            self.worker.cancel_search(tab.id);
         }
         self.record_tab_session_and_memory(idx);
         let removed = self.tabs.remove(idx);
@@ -1015,6 +1058,7 @@ impl YejianDesktopApp {
             brand_collapsed: Some(self.interface.brand_collapsed),
             single_key_shortcuts: Some(self.interface.single_key_shortcuts),
             timer_rect: self.focus_timer.saved_rect,
+            ui_scale: Some(self.interface.ui_scale),
         }
     }
 
@@ -1199,16 +1243,17 @@ impl YejianDesktopApp {
             return;
         };
         let query = tab.search.query.trim().to_string();
+        tab.search.clear_results();
         if query.is_empty() {
-            tab.search.result = None;
-            tab.search.flat_hits.clear();
-            tab.search.error = None;
+            self.worker.cancel_search(tab.id);
             tab.search.last_executed_query.clear();
             return;
         }
         let req_id = self.next_search_req_id;
         self.next_search_req_id += 1;
         tab.search.request_id = req_id;
+        tab.search.searching = true;
+        tab.search.total_pages = tab.page_count();
         tab.search.last_executed_query = query.clone();
         tab.search.error = None;
 
@@ -1218,7 +1263,7 @@ impl YejianDesktopApp {
             SearchOptions::literal(query)
         };
         opts.case_sensitive = tab.search.case_sensitive;
-        opts.max_matches = 100;
+        opts.max_matches = crate::state::SEARCH_LIMIT;
         opts.include_rects = true;
 
         self.worker
@@ -1423,6 +1468,17 @@ impl YejianDesktopApp {
             .is_some_and(|t| t.tiled_mode_active);
 
         for ev in self.worker.drain_events() {
+            // A closed tab can still have a raster job running. Never upload its
+            // pixels or reintroduce its cache entries when a late reply arrives.
+            let doc = match &ev {
+                WorkerEvent::FullPageReady { key, .. } | WorkerEvent::FullPageFailed { key, .. } => Some(key.doc_id),
+                WorkerEvent::TileReady { key, .. } | WorkerEvent::TileFailed { key, .. } => Some(key.doc_id),
+                WorkerEvent::ThumbnailReady { key, .. } => Some(key.doc_id),
+                _ => None,
+            };
+            if doc.is_some_and(|id| !self.tabs.iter().any(|t| t.id == id)) {
+                continue;
+            }
             match ev {
                 WorkerEvent::FullPageReady {
                     key,
@@ -1559,28 +1615,27 @@ impl YejianDesktopApp {
                     );
                     self.bg_swatches.insert(preset_id, tex);
                 }
-                WorkerEvent::SearchDone {
-                    doc_id,
-                    request_id,
-                    result,
-                } => {
+                WorkerEvent::SearchProgress { doc_id, request_id, searched, hits } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id)
                         && tab.search.request_id == request_id
                     {
+                        tab.search.searched = searched;
+                        tab.append_search_hits(hits);
+                    }
+                }
+                WorkerEvent::SearchDone { doc_id, request_id, result } => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id)
+                        && tab.search.request_id == request_id
+                    {
+                        tab.search.searching = false;
                         match result {
-                            Ok(res) => {
-                                tab.search.result = Some(res);
-                                tab.search.error = None;
-                                tab.search.active_hit_idx = 0;
-                                tab.search.rebuild_flat_hits();
-                                if let Some(first) = tab.search.active_hit().cloned() {
-                                    tab.jump_to_page(first.page);
-                                }
+                            Ok(hits) => {
+                                tab.search.complete = true;
+                                tab.append_search_hits(hits);
                             }
                             Err(err) => {
+                                tab.search.clear_results();
                                 tab.search.error = Some(err);
-                                tab.search.result = None;
-                                tab.search.flat_hits.clear();
                             }
                         }
                     }
@@ -1592,10 +1647,7 @@ impl YejianDesktopApp {
                     links,
                 } => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == doc_id) {
-                        if let Some(t) = text {
-                            tab.page_text_cache.insert(page, t);
-                        }
-                        tab.page_links_cache.insert(page, links);
+                        tab.page_details.insert(page, crate::state::PageDetails { text, links });
                     }
                 }
                 WorkerEvent::ToolkitDone {
@@ -1708,7 +1760,11 @@ impl YejianDesktopApp {
             (
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 redo,
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::P), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::P),
+                    allow_single_key,
+                ),
             )
         });
         let inking = self
@@ -1768,9 +1824,7 @@ impl YejianDesktopApp {
                 .get(self.active_tab)
                 .is_some_and(|t| t.search.open)
             {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    tab.search.open = false;
-                }
+                self.close_search();
             } else if inking {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.ink.mode = crate::ink::InkMode::Off;
@@ -1808,33 +1862,45 @@ impl YejianDesktopApp {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             let no_alt = !i.modifiers.alt;
             let no_cmd = !cmd && no_alt;
-            let zoom_in = (cmd
-                && no_alt
-                && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Equals), allow_single_key)
-                || shortcut_pressed_allow_shift(
-                    i.modifiers,
-                    i.key_pressed(egui::Key::Plus),
-                    allow_single_key,
-                );
-            let zoom_out = (cmd && no_alt && i.key_pressed(egui::Key::Minus))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Minus), allow_single_key);
-            let zoom_reset = (cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::Num0))
-                || shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::Num0), allow_single_key);
+            let zoom = crate::shared_ui::match_zoom_shortcuts(i, allow_single_key);
             (
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::B), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::T), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::D), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::F), allow_single_key),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::R), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::B),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::T),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::D),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::F),
+                    allow_single_key,
+                ),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::R),
+                    allow_single_key,
+                ),
                 allow_single_key && no_cmd && i.modifiers.shift && i.key_pressed(egui::Key::R),
-                shortcut_pressed(i.modifiers, i.key_pressed(egui::Key::G), allow_single_key),
+                crate::shared_ui::shortcut_pressed(
+                    i.modifiers,
+                    i.key_pressed(egui::Key::G),
+                    allow_single_key,
+                ),
                 no_cmd && (i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp)),
                 no_cmd
                     && (i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)),
-                zoom_in,
-                zoom_out,
-                zoom_reset,
+                zoom.zoom_in,
+                zoom.zoom_out,
+                zoom.zoom_reset,
                 no_cmd && i.key_pressed(egui::Key::ArrowUp),
                 no_cmd && i.key_pressed(egui::Key::ArrowDown),
             )
@@ -1988,11 +2054,11 @@ impl YejianDesktopApp {
                 ChromeAction::CloseTab(i) => self.close_tab(i),
                 ChromeAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
                 ChromeAction::ToggleSearch => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.search.open = !tab.search.open;
-                        if tab.search.open {
-                            tab.search.focus_requested = true;
-                        }
+                    if self.tabs.get(self.active_tab).is_some_and(|tab| tab.search.open) {
+                        self.close_search();
+                    } else if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.search.open = true;
+                        tab.search.focus_requested = true;
                     }
                 }
                 ChromeAction::ToggleDualSpread => {
@@ -2586,47 +2652,31 @@ impl YejianDesktopApp {
         }
     }
 
+    fn close_search(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.search.open = false;
+            tab.search.focus_requested = false;
+            tab.pending_search_rect = None;
+            if tab.search.searching {
+                self.worker.cancel_search(tab.id);
+                tab.search.clear_results();
+            }
+        }
+    }
+
     fn apply_search_actions(&mut self, actions: Vec<SearchAction>) {
         for act in actions {
+            let Some(tab) = self.tabs.get_mut(self.active_tab) else { return };
+            let len = tab.search.flat_hits.len();
+            let idx = tab.search.active_hit_idx;
             match act {
                 SearchAction::RunSearch => self.trigger_search_for_active_tab(),
-                SearchAction::NextHit => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
-                        && !tab.search.flat_hits.is_empty()
-                    {
-                        tab.search.active_hit_idx =
-                            (tab.search.active_hit_idx + 1) % tab.search.flat_hits.len();
-                        if let Some(h) = tab.search.active_hit().cloned() {
-                            tab.jump_to_page(h.page);
-                        }
-                    }
-                }
-                SearchAction::PrevHit => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
-                        && !tab.search.flat_hits.is_empty()
-                    {
-                        let len = tab.search.flat_hits.len();
-                        tab.search.active_hit_idx = (tab.search.active_hit_idx + len - 1) % len;
-                        if let Some(h) = tab.search.active_hit().cloned() {
-                            tab.jump_to_page(h.page);
-                        }
-                    }
-                }
-                SearchAction::JumpToHit(idx) => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab)
-                        && idx < tab.search.flat_hits.len()
-                    {
-                        tab.search.active_hit_idx = idx;
-                        if let Some(h) = tab.search.active_hit().cloned() {
-                            tab.jump_to_page(h.page);
-                        }
-                    }
-                }
-                SearchAction::Close => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.search.open = false;
-                    }
-                }
+                SearchAction::Cancel => self.worker.cancel_search(tab.id),
+                SearchAction::NextHit if len > 0 => tab.jump_to_hit((idx + 1) % len),
+                SearchAction::PrevHit if len > 0 => tab.jump_to_hit((idx + len - 1) % len),
+                SearchAction::JumpToHit(i) => tab.jump_to_hit(i),
+                SearchAction::Close => self.close_search(),
+                _ => {}
             }
         }
     }
@@ -2738,6 +2788,9 @@ impl YejianDesktopApp {
                         }
                     }
                     saved_flag.store(true, Ordering::SeqCst);
+                    // The GPU callback can finish after this window was covered.
+                    // Do not rely on another visible UI pass to close QA mode.
+                    ctx_clone.send_viewport_cmd(egui::ViewportCommand::Close);
                     ctx_clone.request_repaint();
                 }),
             ));
@@ -2751,6 +2804,10 @@ impl eframe::App for YejianDesktopApp {
     // eframe also calls logic when a minimized window or background tab isn't painted.
     // Drive clocks from elapsed time and stop the cabin bed even if no UI pass follows.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.qa_state.as_ref().is_some_and(|qa| qa.saved.load(Ordering::SeqCst)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         // Pause a multi-file request until the current password dialog is resolved.
         #[cfg(target_os = "macos")]
         if self.password_modal.is_none()
@@ -2820,6 +2877,10 @@ impl eframe::App for YejianDesktopApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let target_scale = crate::state::clamp_ui_scale(self.interface.ui_scale);
+        if (ctx.zoom_factor() - target_scale).abs() > 1e-4 {
+            ctx.set_zoom_factor(target_scale);
+        }
         let previous = self
             .tabs
             .get(self.active_tab)
@@ -2830,6 +2891,7 @@ impl eframe::App for YejianDesktopApp {
         self.drain_worker_events(&ctx);
 
         if let Some(t) = &self.toast
+            && t.kind != ToastKind::Loading
             && t.created_at.elapsed() >= Duration::from_secs(4)
         {
             self.toast = None;
@@ -2945,13 +3007,17 @@ impl eframe::App for YejianDesktopApp {
                 .get(self.active_tab)
                 .map(|t| (t.tiled_mode_active, t.last_page_phys_px))
                 .unwrap_or((false, [0, 0]));
+            let screen_w = ctx.content_rect().width();
+            let max_w = (screen_w - 24.0).clamp(240.0, 392.0);
+            let default_w = 348.0_f32.min(max_w);
+            let min_w = 320.0_f32.min(max_w);
             let mut app_actions = Vec::new();
             let resp = egui::Panel::right("yejian_appearance_drawer")
                 .frame(right_frame)
                 .show_separator_line(false)
-                .default_size(348.0)
-                .min_size(320.0)
-                .max_size(392.0)
+                .default_size(default_w)
+                .min_size(min_w)
+                .max_size(max_w)
                 .show(ui, |ui| {
                     paint_panel_glass(ui, &palette);
                     let active_appearance = self
@@ -3195,12 +3261,10 @@ impl eframe::App for YejianDesktopApp {
             }
         }
         self.focus_flight.sync_sound(&mut self.sound);
-        let search_busy = self.worker.is_search_busy();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let search_actions = show_floating_search_bar(
                 &ctx,
                 &mut tab.search,
-                search_busy,
                 right_panel_width,
                 top_bar_h,
                 &palette,
@@ -3337,15 +3401,8 @@ impl eframe::App for YejianDesktopApp {
             }
         }
 
-        if self.worker.has_pending_opens() {
-            let notice = ToastNotice {
-                message: crate::i18n::tr("正在打开…", "Opening…").to_string(),
-                is_error: false,
-                created_at: Instant::now(),
-            };
+        if let Some(notice) = self.active_toast_notice() {
             show_toast_overlay(&ctx, &notice, right_panel_width, &palette);
-        } else if let Some(toast) = &self.toast {
-            show_toast_overlay(&ctx, toast, right_panel_width, &palette);
         }
 
         self.flush_due_persistence(&ctx);
@@ -3392,37 +3449,6 @@ fn paint_panel_glass(ui: &egui::Ui, palette: &YejianPalette) {
     let pad = 12.0;
     let card = ui.max_rect().expand(pad);
     glass_ui::paint_resting_glass(ui, palette.glass(glass::Surface::Panel), card);
-}
-
-/// Match a character shortcut: bare key when `single_key_shortcuts` is enabled, or `Alt+Shift+<key>`
-/// regardless of the bare-key toggle (WCAG 2.2 SC 2.1.4 G217).
-fn shortcut_pressed(
-    modifiers: egui::Modifiers,
-    key_pressed: bool,
-    single_key_shortcuts: bool,
-) -> bool {
-    if !key_pressed || modifiers.command || modifiers.ctrl {
-        return false;
-    }
-    let bare = single_key_shortcuts && !modifiers.alt && !modifiers.shift;
-    let alt_shift = modifiers.alt && modifiers.shift;
-    bare || alt_shift
-}
-
-/// Variant of [`shortcut_pressed`] for keys that may require `Shift` on standard keyboard layouts
-/// (such as `+` via `Shift+=`): bare or `Shift+<key>` when `single_key_shortcuts` is enabled,
-/// or `Alt+Shift+<key>` regardless of the bare-key toggle.
-fn shortcut_pressed_allow_shift(
-    modifiers: egui::Modifiers,
-    key_pressed: bool,
-    single_key_shortcuts: bool,
-) -> bool {
-    if !key_pressed || modifiers.command || modifiers.ctrl {
-        return false;
-    }
-    let bare = single_key_shortcuts && !modifiers.alt;
-    let alt_shift = modifiers.alt && modifiers.shift;
-    bare || alt_shift
 }
 
 /// Pages dissolve into the backdrop where the viewport clips them (a scroll edge effect),
@@ -3563,6 +3589,7 @@ mod tests {
     fn appearance_reset_preserves_interface_preferences() {
         let interface = InterfacePreferences {
             language: crate::i18n::Lang::En,
+            ui_scale: 1.5,
             script_subtitle: false,
             brand_collapsed: true,
             ui_tone: UiTone::Dark,
@@ -3621,6 +3648,9 @@ mod tests {
         if let Some(v) = prefs.single_key_shortcuts {
             interface.single_key_shortcuts = v;
         }
+        if let Some(scale) = prefs.ui_scale {
+            interface.ui_scale = crate::state::clamp_ui_scale(scale);
+        }
         if let Some(pi) = prefs.preserve_images {
             default_appearance.preserve_images = pi;
         }
@@ -3667,6 +3697,7 @@ mod tests {
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
             toast: None,
+            opening_started_at: None,
             storage_error: None,
             pending_annotation_undos: Vec::new(),
             recent_books: Vec::new(),
@@ -4089,38 +4120,6 @@ mod tests {
     }
 
     #[test]
-    fn desktop_shortcut_pressed_respects_single_key_and_alt_shift_fallback() {
-        let none = egui::Modifiers::NONE;
-        let shift = egui::Modifiers {
-            shift: true,
-            ..Default::default()
-        };
-        let alt_shift = egui::Modifiers {
-            alt: true,
-            shift: true,
-            ..Default::default()
-        };
-        let ctrl = egui::Modifiers {
-            ctrl: true,
-            ..Default::default()
-        };
-
-        assert!(shortcut_pressed(none, true, true));
-        assert!(!shortcut_pressed(shift, true, true));
-        assert!(shortcut_pressed(alt_shift, true, true));
-        assert!(!shortcut_pressed(ctrl, true, true));
-
-        assert!(!shortcut_pressed(none, true, false));
-        assert!(shortcut_pressed(alt_shift, true, false));
-
-        assert!(shortcut_pressed_allow_shift(none, true, true));
-        assert!(shortcut_pressed_allow_shift(shift, true, true));
-        assert!(!shortcut_pressed_allow_shift(none, true, false));
-        assert!(!shortcut_pressed_allow_shift(shift, true, false));
-        assert!(shortcut_pressed_allow_shift(alt_shift, true, false));
-    }
-
-    #[test]
     fn desktop_zoom_shortcuts_accept_cmd_and_single_key_or_alt_shift() {
         let dir = std::env::temp_dir().join(format!(
             "yejian-desktop-zoom-keys-{}",
@@ -4436,6 +4435,35 @@ mod tests {
     }
 
     #[test]
+    fn ui_scale_defaults_to_100_clamps_and_persists_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-uiscale-persist-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        {
+            let mut app = make_test_app(&dir);
+            assert_eq!(app.interface.ui_scale, 1.0);
+
+            app.interface.ui_scale = crate::state::clamp_ui_scale(1.5);
+            app.apply_appearance_actions(vec![AppearanceAction::InterfaceChanged]);
+            app.flush_pending_persistence_sync(None);
+        }
+
+        let restarted = make_test_app(&dir);
+        assert_eq!(restarted.interface.ui_scale, 1.5);
+        assert_eq!(crate::state::clamp_ui_scale(0.5), 1.0);
+        assert_eq!(crate::state::clamp_ui_scale(3.0), 2.0);
+        assert_eq!(crate::state::clamp_ui_scale(f32::NAN), 1.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn batched_annotation_writes_coalesce_on_background_worker_and_flush_on_exit_and_close() {
         use crate::ink::InkEvent;
         use eframe::App;
@@ -4645,7 +4673,7 @@ mod tests {
     #[ignore = "local microbenchmark; run with --release -- --ignored --nocapture"]
     fn bench_annotation_dispatch_sync_vs_batched() {
         use crate::ink::InkEvent;
-        use yejian_core::{InkStroke, InkTool};
+        use yejian_core::{AnnotationMutation, InkStroke, InkTool};
 
         let dir = std::env::temp_dir().join(format!(
             "yejian-desktop-ann-bench-{}",
@@ -4673,7 +4701,12 @@ mod tests {
         std::fs::create_dir_all(&sync_dir).unwrap();
         let sync_store = AnnotationStore::new(&sync_dir);
         let doc_key = yejian_core::make_doc_key("bench.pdf", SAMPLE_PDF_BYTES.len() as u64);
-        sync_store.add_ink_batch(&doc_key, &seed_strokes).unwrap();
+        sync_store
+            .apply_batch(&[AnnotationMutation::AddInkBatch {
+                doc_key: doc_key.clone(),
+                strokes: seed_strokes.clone(),
+            }])
+            .unwrap();
 
         let burst: Vec<InkStroke> = (0..20usize)
             .map(|i| {
@@ -4686,10 +4719,20 @@ mod tests {
 
         let t_sync = Instant::now();
         for s in &burst {
-            sync_store.add_ink(&doc_key, s.clone()).unwrap();
+            sync_store
+                .apply_batch(&[AnnotationMutation::AddInk {
+                    doc_key: doc_key.clone(),
+                    stroke: s.clone(),
+                }])
+                .unwrap();
         }
         for s in &burst {
-            sync_store.remove_ink(&doc_key, &[s.id.clone()]).unwrap();
+            sync_store
+                .apply_batch(&[AnnotationMutation::RemoveInk {
+                    doc_key: doc_key.clone(),
+                    ids: vec![s.id.clone()],
+                }])
+                .unwrap();
         }
         let sync_total = t_sync.elapsed();
 
@@ -4698,7 +4741,10 @@ mod tests {
         std::fs::create_dir_all(&async_dir).unwrap();
         let mut app = make_test_app(&async_dir);
         app.annotation_store
-            .add_ink_batch(&doc_key, &seed_strokes)
+            .apply_batch(&[AnnotationMutation::AddInkBatch {
+                doc_key: doc_key.clone(),
+                strokes: seed_strokes.clone(),
+            }])
             .unwrap();
         app.open_pdf_path_sync(&pdf_path, None, false);
 
@@ -4725,6 +4771,83 @@ mod tests {
         );
 
         assert!(ui_total < Duration::from_millis(5));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opening_toast_persists_timestamp_stays_visible_past_4s_and_clears_after_finish() {
+        use crate::panels::modals::toast_opacity;
+
+        // Loading toast fades in over 0.14s and stays at full opacity past 4 seconds.
+        assert!((toast_opacity(ToastKind::Loading, 0.0) - 0.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Loading, 0.07) - 0.5).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Loading, 0.14) - 1.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Loading, 5.0) - 1.0).abs() < 1e-4);
+
+        // Info and Error toasts still fade out at 4 seconds.
+        assert!((toast_opacity(ToastKind::Info, 0.14) - 1.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Info, 4.0) - 0.0).abs() < 1e-4);
+        assert!((toast_opacity(ToastKind::Error, 4.0) - 0.0).abs() < 1e-4);
+
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-desktop-opening-toast-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+
+        let missing_path = dir.join("does-not-exist.pdf");
+        app.open_pdf_path(&missing_path, None, false);
+        assert!(app.worker.has_pending_opens());
+
+        let first = app
+            .active_toast_notice()
+            .expect("loading toast must be active while open is pending");
+        assert_eq!(first.kind, ToastKind::Loading);
+        assert_eq!(app.opening_started_at, Some(first.created_at));
+
+        std::thread::sleep(Duration::from_millis(15));
+        let second = app
+            .active_toast_notice()
+            .expect("loading toast must stay active on subsequent frames");
+        assert_eq!(second.kind, ToastKind::Loading);
+        assert_eq!(
+            second.created_at, first.created_at,
+            "opening_started_at must persist across frames"
+        );
+
+        // Simulate an open lasting more than 4 seconds and verify opacity remains 1.0.
+        app.opening_started_at = Some(Instant::now() - Duration::from_secs(5));
+        let past_4s = app.active_toast_notice().unwrap();
+        assert_eq!(past_4s.kind, ToastKind::Loading);
+        assert_eq!(
+            toast_opacity(past_4s.kind, past_4s.created_at.elapsed().as_secs_f32()),
+            1.0
+        );
+
+        let wait_start = Instant::now();
+        while app.worker.has_pending_opens() {
+            app.drain_worker_events(&ctx);
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for pending open to finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let after_finish = app
+            .active_toast_notice()
+            .expect("failed open must surface its error toast immediately after pending opens finish");
+        assert!(
+            app.opening_started_at.is_none(),
+            "opening_started_at must clear when pending opens finish"
+        );
+        assert_eq!(after_finish.kind, ToastKind::Error);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

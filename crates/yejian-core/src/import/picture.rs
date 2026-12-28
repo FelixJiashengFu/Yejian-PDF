@@ -11,7 +11,7 @@ use krilla::surface::Surface;
 use krilla_svg::{SurfaceExt, SvgSettings};
 
 use super::typeset::{MAX_PAGE_PT, draw_image};
-use crate::error::{Result, YejianError};
+use crate::error::{ImportErrorKind, Result, YejianError};
 
 const MAX_SIDE: u32 = 60_000;
 const MAX_PIXELS: u64 = 400_000_000;
@@ -30,8 +30,16 @@ pub(super) struct Picture {
     pub height: f32,
 }
 
-fn bad(reason: impl std::fmt::Display) -> YejianError {
-    YejianError::Import(format!("{reason}"))
+fn bad(kind: ImportErrorKind, reason: impl std::fmt::Display) -> YejianError {
+    YejianError::import_with_detail(kind, reason.to_string())
+}
+
+fn from_image_error(err: image::ImageError) -> YejianError {
+    let kind = match err {
+        image::ImageError::Limits(_) => ImportErrorKind::OversizedImage,
+        _ => ImportErrorKind::InvalidImage,
+    };
+    bad(kind, err)
 }
 
 impl Picture {
@@ -43,7 +51,7 @@ impl Picture {
             Ok(format) => format,
             // A long comment can push the root element past the part that was sniffed.
             Err(_) if bytes.windows(4).any(|w| w == b"<svg") => return Self::svg(bytes),
-            Err(e) => return Err(bad(e)),
+            Err(e) => return Err(from_image_error(e)),
         };
         let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
         let mut limits = Limits::default();
@@ -51,10 +59,19 @@ impl Picture {
         limits.max_image_height = Some(MAX_SIDE);
         limits.max_alloc = Some(MAX_PIXELS * 4);
         reader.limits(limits);
-        let mut decoder = reader.into_decoder().map_err(bad)?;
+        let mut decoder = reader.into_decoder().map_err(from_image_error)?;
         let (w, h) = decoder.dimensions();
-        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
-            return Err(bad(format!("picture size {w} × {h}")));
+        if w == 0 || h == 0 {
+            return Err(bad(
+                ImportErrorKind::InvalidImage,
+                format!("picture size {w} × {h}"),
+            ));
+        }
+        if u64::from(w) * u64::from(h) > MAX_PIXELS {
+            return Err(bad(
+                ImportErrorKind::OversizedImage,
+                format!("picture size {w} × {h}"),
+            ));
         }
         let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
         let data = || bytes.to_vec().into();
@@ -69,7 +86,7 @@ impl Picture {
             Ok(image) => image,
             Err(_) => {
                 let rgba = image::DynamicImage::from_decoder(decoder)
-                    .map_err(bad)?
+                    .map_err(from_image_error)?
                     .into_rgba8();
                 Image::from_rgba8(rgba.into_raw(), w, h)
             }
@@ -97,7 +114,8 @@ impl Picture {
         };
         // Never let a drawing read other files. Embedded data: pictures still work.
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        let tree = usvg::Tree::from_data(bytes, &options).map_err(bad)?;
+        let tree = usvg::Tree::from_data(bytes, &options)
+            .map_err(|e| bad(ImportErrorKind::InvalidImage, e))?;
         let size = tree.size();
         Ok(Self {
             width: size.width(),

@@ -1,6 +1,6 @@
 //! Floating full-text search. The input stays put as the count and the list change.
 
-use eframe::egui::{self, Align2, FontId, Margin, Rect, RichText, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Margin, RichText, Ui, pos2};
 
 use crate::glass_ui;
 use crate::i18n::tr;
@@ -11,6 +11,7 @@ use crate::style::{YejianPalette, floating_glass};
 #[derive(Debug, Clone)]
 pub enum SearchAction {
     RunSearch,
+    Cancel,
     NextHit,
     PrevHit,
     JumpToHit(usize),
@@ -20,7 +21,6 @@ pub enum SearchAction {
 pub fn show_floating_search_bar(
     ctx: &egui::Context,
     search: &mut SearchState,
-    is_busy: bool,
     right_panel_width: f32,
     top_offset: f32,
     palette: &YejianPalette,
@@ -54,11 +54,15 @@ pub fn show_floating_search_bar(
                         palette,
                         28.0,
                     );
-                    let input = ui.add(
+                    let search_label = tr("搜索全文", "Search document");
+                    let input = glass_ui::labeled_text_edit(
+                        ui,
                         egui::TextEdit::singleline(&mut search.query)
                             .desired_width((ui.available_width() - 116.0).max(56.0))
                             .margin(Margin::symmetric(9, 6))
-                            .hint_text(tr("搜索全文", "Search document")),
+                            .hint_text(search_label),
+                        search_label,
+                        palette,
                     );
                     // Single-line edits yield focus on Enter. Reclaim it so repeated
                     // Return / Shift+Return keeps moving through matches.
@@ -89,11 +93,10 @@ pub fn show_floating_search_bar(
 
                     if input.changed() || case || regex {
                         // Prevent stale snippets / highlights and late replies for edited text.
-                        search.request_id = 0;
-                        search.result = None;
-                        search.error = None;
-                        search.flat_hits.clear();
-                        search.active_hit_idx = 0;
+                        if search.searching {
+                            actions.push(SearchAction::Cancel);
+                        }
+                        search.clear_results();
                     }
                     if !search.query.trim().is_empty() && (enter || find.clicked() || case || regex)
                     {
@@ -111,11 +114,11 @@ pub fn show_floating_search_bar(
                     }
                 });
 
-                if is_busy && search.request_id != 0 {
+                if search.searching {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(palette.accent));
                         ui.label(
-                            RichText::new(tr("正在查找…", "Searching…"))
+                            RichText::new(crate::trf!("正在查找… {} / {} 页", "Searching… {} / {} pages", search.searched, search.total_pages))
                                 .size(12.0)
                                 .color(palette.text_secondary),
                         );
@@ -126,9 +129,10 @@ pub fn show_floating_search_bar(
                             .truncate(),
                     )
                     .on_hover_text(err);
-                } else if !search.flat_hits.is_empty() {
+                }
+                if !search.flat_hits.is_empty() {
                     show_results(ui, search, palette, &mut actions);
-                } else if search.result.is_some() {
+                } else if search.complete {
                     ui.label(
                         RichText::new(tr(
                             "未找到匹配项，试试更短的关键词。",
@@ -160,6 +164,9 @@ fn show_results(
                 .size(12.5)
                 .color(palette.accent),
         );
+        if total >= crate::state::SEARCH_LIMIT {
+            ui.label(RichText::new(tr("已达上限", "Limit reached")).size(11.0).color(palette.text_secondary));
+        }
         if ui.available_width() > 210.0
             && let Some(hit) = search.active_hit()
         {
@@ -214,139 +221,135 @@ fn show_results(
     }
 
     glass_ui::hdivider(ui, palette);
-    // Follow keyboard navigation once. A manual scroll should stay where the reader left it.
-    let id = ui.make_persistent_id("yejian_search_cursor");
-    let cursor = (search.request_id, idx);
-    let follow = ui.ctx().data_mut(|data| {
-        let changed = data.get_temp::<(u64, usize)>(id) != Some(cursor);
-        data.insert_temp(id, cursor);
-        changed
-    });
-    let height =
-        (ui.ctx().content_rect().bottom() - ui.next_widget_position().y - 70.0).clamp(56.0, 248.0);
-    egui::ScrollArea::vertical()
-        .id_salt(("yejian_search_snippets", search.request_id))
-        .max_height(height)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            for (i, hit) in search.flat_hits.iter().enumerate() {
-                let active = i == idx;
-                let (r, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width() - 5.0, 36.0), Sense::click());
-                if active && follow {
-                    resp.scroll_to_me(None);
-                }
-                if !ui.is_rect_visible(r) {
-                    continue;
-                }
-                if active || resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(
-                        r,
-                        8,
-                        if active {
-                            palette.accent.gamma_multiply(0.13)
-                        } else {
-                            palette.card_hover
-                        },
-                    );
-                }
-                let page = format!("P.{}", hit.page);
-                let page_rect = ui.painter().text(
-                    pos2(r.left() + 9.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    page,
-                    FontId::monospace(11.5),
-                    if active {
-                        palette.accent
-                    } else {
-                        palette.text_secondary
-                    },
-                );
-                let clip = Rect::from_min_max(
-                    pos2((r.left() + 52.0).max(page_rect.right() + 8.0), r.top()),
-                    pos2(r.right() - 8.0, r.bottom()),
-                );
-                let painter = ui.painter().with_clip_rect(clip);
-                let mut job = egui::text::LayoutJob::default();
-                let style = egui::TextFormat {
-                    font_id: FontId::proportional(12.5),
-                    color: palette.text_primary,
-                    ..Default::default()
-                };
-                let snippet = &hit.snippet;
-                // Keep the hit on screen even when the left context is a long CJK phrase.
-                let span = (!search.regex)
-                    .then(|| literal_span(snippet, search.query.trim(), search.case_sensitive))
-                    .flatten();
-                let start = span.as_ref().map_or(0, |s| s.start);
-                let end = span.as_ref().map_or(0, |s| s.end);
-                let prefix = &snippet[..start];
-                let prefix_width = painter
-                    .layout_no_wrap(prefix.to_owned(), style.font_id.clone(), style.color)
-                    .size()
-                    .x;
-                job.append(prefix, 0.0, style.clone());
-                if end > start {
-                    job.append(
-                        &snippet[start..end],
-                        0.0,
-                        egui::TextFormat {
-                            background: palette.search_fill,
-                            ..style.clone()
-                        },
-                    );
-                }
-                job.append(&snippet[end..], 0.0, style);
-                let galley = painter.layout_job(job);
-                let offset = (prefix_width - clip.width() * 0.3)
-                    .clamp(0.0, (galley.size().x - clip.width()).max(0.0));
-                painter.galley(
-                    pos2(
-                        clip.left() - offset,
-                        clip.center().y - galley.size().y * 0.5,
-                    ),
-                    galley,
-                    palette.text_primary,
-                );
-                if resp.on_hover_text(snippet).clicked() {
-                    actions.push(SearchAction::JumpToHit(i));
-                }
-            }
-        });
-}
-
-fn literal_span(
-    snippet: &str,
-    query: &str,
-    case_sensitive: bool,
-) -> Option<std::ops::Range<usize>> {
-    if query.is_empty() {
-        return None;
+    if let Some(i) = crate::shared_ui::search_results(
+        ui, &search.flat_hits, idx, search.request_id, palette,
+    ) {
+        actions.push(SearchAction::JumpToHit(i));
     }
-    // ASCII folding keeps UTF-8 byte offsets intact. If a Unicode case fold changes
-    // length, leave the snippet as-is and let the PDF's search rectangles locate it.
-    let start = if case_sensitive {
-        snippet.find(query)
-    } else {
-        snippet
-            .to_ascii_lowercase()
-            .find(&query.to_ascii_lowercase())
-    }?;
-    Some(start..start + query.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yejian_core::search::ReaderHit;
+    use eframe::egui::{Rect, vec2};
+
+    fn run_frame(
+        ctx: &egui::Context,
+        viewport: Rect,
+        time: f64,
+        ui_fn: impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                time: Some(time),
+                ..Default::default()
+            },
+            ui_fn,
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn has_accent_focus_ring(
+        shapes: &[egui::epaint::ClippedShape],
+        palette: &YejianPalette,
+    ) -> bool {
+        fn visit(shape: &egui::Shape, accent: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => {
+                    r.stroke.color == accent && (r.stroke.width - 2.0).abs() < 0.01
+                }
+                egui::Shape::Vec(v) => v.iter().any(|s| visit(s, accent)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, palette.accent))
+    }
 
     #[test]
-    fn literal_hit_ranges_preserve_multibyte_boundaries() {
-        let text = "…云端读 PDF，慢一点。";
-        assert_eq!(
-            &text[literal_span(text, "读 pdf", false).unwrap()],
-            "读 PDF"
+    fn floating_search_bar_exposes_labeled_input_and_accessible_snippet_rows() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(true);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let mut search = SearchState {
+            open: true,
+            focus_requested: true,
+            query: "PDF".into(),
+            last_executed_query: "PDF".into(),
+            request_id: 1,
+            show_snippets: true,
+            active_hit_idx: 0,
+            flat_hits: vec![
+                ReaderHit {
+                    page: 2,
+                    page_matches: 1,
+                    highlights: Vec::new(),
+                    snippet: "First PDF match".into(),
+                    span: 6..9,
+                },
+                ReaderHit {
+                    page: 5,
+                    page_matches: 1,
+                    highlights: Vec::new(),
+                    snippet: "Second PDF match".into(),
+                    span: 7..10,
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Frame 1 settles the new floating Area; Frame 2 requests focus; Frame 3 paints full-opacity focus ring.
+        search.focus_requested = false;
+        let _ = run_frame(&ctx, viewport, 0.0, |ui| {
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, 0.0, 48.0, &palette);
+        });
+        search.focus_requested = true;
+        let out = run_frame(&ctx, viewport, 0.5, |ui| {
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, 0.0, 48.0, &palette);
+        });
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit update");
+
+        let expected_input_label = tr("搜索全文", "Search document");
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::TextInput
+                    && n.label() == Some(expected_input_label)
+            }),
+            "desktop search input should expose localized AccessKit label"
         );
-        assert!(literal_span(text, "pdf", true).is_none());
-        assert!(literal_span(text, "", false).is_none());
+
+        let active_label = crate::trf!("第 {} 页：{}", "Page {}: {}", 2, "First PDF match");
+        let inactive_label = crate::trf!("第 {} 页：{}", "Page {}: {}", 5, "Second PDF match");
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(active_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::True)
+            }),
+            "active desktop snippet row should expose Button role, localized name, and Toggled::True"
+        );
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some(inactive_label.as_str())
+                    && n.toggled() == Some(egui::accesskit::Toggled::False)
+            }),
+            "inactive desktop snippet row should expose Button role, localized name, and Toggled::False"
+        );
+
+        let focused = run_frame(&ctx, viewport, 1.0, |ui| {
+            let _ = show_floating_search_bar(ui.ctx(), &mut search, 0.0, 48.0, &palette);
+        });
+        assert!(
+            has_accent_focus_ring(&focused.shapes, &palette),
+            "focused desktop search input should paint focus ring"
+        );
     }
 }

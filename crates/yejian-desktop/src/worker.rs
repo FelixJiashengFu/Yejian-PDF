@@ -12,14 +12,15 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui;
 use image::RgbaImage;
+use yejian_core::search::{ReaderHit, ReaderSearch};
 use yejian_core::{
     AnnotationMutation, AnnotationStore, BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations,
     DocumentMemory, DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, OutlineNode,
     PageLink, PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore, RenderPageRequest,
-    RenderTileRequest, SearchOptions, SearchPdfResult, SplitMode, ThemeRenderOptions,
-    ToolkitOutputSummary, YejianDocument, YejianError, compose_page_on_scene, encode_image,
+    RenderTileRequest, SearchOptions, SplitMode, ThemeRenderOptions,
+    ToolkitOutputSummary, YejianDocument, YejianError, ImportErrorKind, compose_page_on_scene, encode_image,
     extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges, render_background,
-    render_custom_background, rotate_pages_and_save, search_document, split_pdf,
+    render_custom_background, rotate_pages_and_save, split_pdf,
 };
 
 use crate::cache::{BackgroundCacheKey, PageCacheKey, ThumbCacheKey, TileCacheKey};
@@ -55,6 +56,7 @@ pub fn normalize_document_path(path: &Path) -> PathBuf {
 pub enum OpenDocumentError {
     PasswordRequired,
     InvalidPassword,
+    Import(ImportErrorKind),
     Other(String),
 }
 
@@ -256,10 +258,16 @@ pub enum WorkerEvent {
         preset_id: &'static str,
         image: RgbaImage,
     },
+    SearchProgress {
+        doc_id: u64,
+        request_id: u64,
+        searched: u32,
+        hits: Vec<ReaderHit>,
+    },
     SearchDone {
         doc_id: u64,
         request_id: u64,
-        result: Result<SearchPdfResult, String>,
+        result: Result<Vec<ReaderHit>, String>,
     },
     PageTextAndLinksReady {
         doc_id: u64,
@@ -655,6 +663,19 @@ impl RenderWorkerPool {
         }
     }
 
+    pub fn cancel_search(&mut self, doc_id: u64) {
+        self.in_flight_searches.remove(&doc_id);
+        if let Ok(mut latest) = self.latest_search_req.lock() {
+            latest.remove(&doc_id);
+        }
+        if let Ok(mut queue) = self.batch_queue.0.lock() {
+            // Searches are submitted exclusively to the high-priority lane.
+            queue.high.retain(|job| {
+                !matches!(job, WorkerJob::Search { doc_id: id, .. } if *id == doc_id)
+            });
+        }
+    }
+
     pub fn submit_page_text_and_links(&mut self, doc_id: u64, doc: YejianDocument, page: u32) {
         if !self.in_flight_text_links.insert((doc_id, page)) {
             return;
@@ -924,8 +945,12 @@ impl RenderWorkerPool {
                 } => {
                     if self.in_flight_searches.get(doc_id) == Some(request_id) {
                         self.in_flight_searches.remove(doc_id);
+                        if let Ok(mut latest) = self.latest_search_req.lock() {
+                            latest.remove(doc_id);
+                        }
                     }
                 }
+                WorkerEvent::SearchProgress { .. } => {}
                 WorkerEvent::PageTextAndLinksReady { doc_id, page, .. } => {
                     self.in_flight_text_links.remove(&(*doc_id, *page));
                 }
@@ -971,6 +996,7 @@ impl RenderWorkerPool {
         self.in_flight_toolkit
     }
 
+    #[cfg(test)]
     pub fn is_search_busy(&self) -> bool {
         !self.in_flight_searches.is_empty()
     }
@@ -1097,6 +1123,9 @@ impl RenderWorkerPool {
 impl Drop for RenderWorkerPool {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
+        if let Ok(mut latest) = self.latest_search_req.lock() {
+            latest.clear();
+        }
         for queue in [&self.interactive_queue, &self.batch_queue] {
             let (lock, cvar) = &**queue;
             if let Ok(mut q) = lock.lock() {
@@ -1342,21 +1371,43 @@ fn worker_loop(
                 options,
                 request_id,
             } => {
-                let superseded = latest_search_req
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(&doc_id).copied())
-                    .is_some_and(|latest| request_id < latest);
-                if superseded {
-                    None
-                } else {
-                    let result = search_document(&doc, &options).map_err(|e| e.to_string());
-                    Some(WorkerEvent::SearchDone {
-                        doc_id,
-                        request_id,
-                        result,
-                    })
+                let current = || latest_search_req.lock()
+                    .is_ok_and(|latest| latest.get(&doc_id) == Some(&request_id));
+                if !current() {
+                    continue;
                 }
+                let mut hits = Vec::new();
+                let result = ReaderSearch::new(&doc, &options).and_then(|mut search| {
+                    let mut reported_first = false;
+                    let mut last_update = std::time::Instant::now();
+                    while current() && !search.finished() {
+                        let Some(searched) = search.advance(&mut hits)? else { break };
+                        // Stream the first match immediately. Coalesce later updates so
+                        // a fast scan does not schedule a repaint for every page.
+                        if !search.finished()
+                            && ((!reported_first && !hits.is_empty())
+                                || last_update.elapsed() >= std::time::Duration::from_millis(80))
+                        {
+                            reported_first |= !hits.is_empty();
+                            if tx.send(WorkerEvent::SearchProgress {
+                                doc_id,
+                                request_id,
+                                searched,
+                                hits: std::mem::take(&mut hits),
+                            }).is_err() {
+                                break;
+                            }
+                            ctx.request_repaint();
+                            last_update = std::time::Instant::now();
+                        }
+                    }
+                    Ok(hits)
+                });
+                current().then(|| WorkerEvent::SearchDone {
+                    doc_id,
+                    request_id,
+                    result: result.map_err(|e| e.to_string()),
+                })
             }
             WorkerJob::PageTextAndLinks { doc_id, doc, page } => {
                 let text = doc.extract_page_text(page).ok();
@@ -1419,6 +1470,11 @@ fn worker_loop(
                     normalized_path,
                     path,
                     error: OpenDocumentError::InvalidPassword,
+                }),
+                Err(YejianError::Import { kind, .. }) => Some(WorkerEvent::DocumentOpenFailed {
+                    normalized_path,
+                    path,
+                    error: OpenDocumentError::Import(kind),
                 }),
                 Err(e) => Some(WorkerEvent::DocumentOpenFailed {
                     normalized_path,

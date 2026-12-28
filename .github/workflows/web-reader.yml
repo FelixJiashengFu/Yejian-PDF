@@ -47,6 +47,9 @@ jobs:
       - name: Build the site
         run: scripts/build_web.sh _site
 
+      - name: Verify offline resources and lazy model downloads
+        run: node scripts/test-web-cache.mjs _site
+
       - name: Check that the site starts in a browser
         run: |
           python3 -m http.server 8765 --directory _site >/dev/null 2>&1 &
@@ -54,13 +57,23 @@ jobs:
           google-chrome --headless=new --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader \
             --virtual-time-budget=30000 --dump-dom http://localhost:8765/ > dom.html
           # The loading overlay is removed once the app runs; a failed start leaves it with the error.
-          if grep -q '<div id="yejian_loading"' dom.html; then
+          if grep -q '<div id="yejian_loading"' dom.html || ! grep -q 'id="yejian_a11y_welcome_sample"' dom.html; then
             echo "::error::The web reader did not start"; grep -o '<pre>[^<]*' dom.html | head -c 600; exit 1
           fi
           echo "web reader started"
 
       - name: Run MCP reader.html i18n accessibility regression test
         run: node mcp/scripts/test-reader-i18n.mjs
+
+      - name: Exercise the built reader, offline reload and accessibility controls
+        run: |
+          npm ci --prefix mcp --ignore-scripts --no-audit --no-fund
+          export CHROME_BIN="$(command -v google-chrome)"
+          export PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH="$CHROME_BIN"
+          node scripts/test-web-reader.mjs _site
+          node scripts/test-web-dialog-focus.mjs
+          npm run test:a11y --prefix mcp -- --workers=1
+          node mcp/tests/outline-error-a11y.mjs
 
       - name: Upload the site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

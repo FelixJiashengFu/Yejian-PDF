@@ -3,8 +3,21 @@
 use eframe::egui::{self, Align2, Margin, RichText, Sense, Stroke, Vec2, vec2};
 
 use crate::shared_ui::{PasswordPromptAction, StorageErrorBannerAction};
-use crate::state::{PasswordModalState, PendingAnnotationUndo, StorageErrorNotice, ToastNotice};
+use crate::state::{
+    PasswordModalState, PendingAnnotationUndo, StorageErrorNotice, ToastKind, ToastNotice,
+};
 use crate::style::{YejianPalette, floating_glass};
+
+pub(crate) fn toast_opacity(kind: ToastKind, elapsed_secs: f32) -> f32 {
+    let fade_in = (elapsed_secs / 0.14).clamp(0.0, 1.0);
+    match kind {
+        ToastKind::Loading => fade_in,
+        ToastKind::Info | ToastKind::Error => {
+            let fade_out = ((4.0 - elapsed_secs) / 0.22).clamp(0.0, 1.0);
+            fade_in.min(fade_out)
+        }
+    }
+}
 
 pub enum PasswordModalAction {
     Submit {
@@ -55,14 +68,21 @@ pub fn show_toast_overlay(
         .min(screen.width() - width - 38.0)
         .max(8.0);
     let elapsed = toast.created_at.elapsed().as_secs_f32();
-    // A brief arrival and exit. Stay idle for the rest of the four-second lifetime.
-    let alpha = (elapsed / 0.14).min((4.0 - elapsed) / 0.22).clamp(0.0, 1.0);
-    if alpha < 1.0 {
-        ctx.request_repaint();
-    } else {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(
-            (3.78 - elapsed).max(0.0),
-        ));
+    let alpha = toast_opacity(toast.kind, elapsed);
+    match toast.kind {
+        ToastKind::Loading => {
+            ctx.request_repaint();
+        }
+        ToastKind::Info | ToastKind::Error => {
+            // A brief arrival and exit. Stay idle for the rest of the four-second lifetime.
+            if alpha < 1.0 {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+                    (3.78 - elapsed).max(0.0),
+                ));
+            }
+        }
     }
     egui::Area::new(egui::Id::unique("yejian_toast_overlay"))
         .anchor(
@@ -76,30 +96,39 @@ pub fn show_toast_overlay(
             floating_glass(ui, palette, 15.0, Margin::symmetric(14, 10), |ui| {
                 ui.set_max_width(width);
                 ui.horizontal(|ui| {
-                    let color = if toast.is_error {
-                        palette.danger
-                    } else {
-                        palette.success
+                    let color = match toast.kind {
+                        ToastKind::Error => palette.danger,
+                        ToastKind::Info => palette.success,
+                        ToastKind::Loading => palette.accent,
                     };
                     let (badge, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
                     let c = badge.center();
                     ui.painter()
                         .circle_filled(c, 12.0, color.gamma_multiply(0.16));
-                    if toast.is_error {
-                        ui.painter().line_segment(
-                            [c - vec2(0.0, 5.0), c + vec2(0.0, 1.0)],
-                            Stroke::new(2.0, color),
-                        );
-                        ui.painter().circle_filled(c + vec2(0.0, 4.5), 1.2, color);
-                    } else {
-                        ui.painter().add(egui::Shape::line(
-                            vec![
-                                c + vec2(-5.0, 0.0),
-                                c + vec2(-1.4, 3.6),
-                                c + vec2(5.0, -4.0),
-                            ],
-                            Stroke::new(1.8, color),
-                        ));
+                    match toast.kind {
+                        ToastKind::Error => {
+                            ui.painter().line_segment(
+                                [c - vec2(0.0, 5.0), c + vec2(0.0, 1.0)],
+                                Stroke::new(2.0, color),
+                            );
+                            ui.painter().circle_filled(c + vec2(0.0, 4.5), 1.2, color);
+                        }
+                        ToastKind::Info => {
+                            ui.painter().add(egui::Shape::line(
+                                vec![
+                                    c + vec2(-5.0, 0.0),
+                                    c + vec2(-1.4, 3.6),
+                                    c + vec2(5.0, -4.0),
+                                ],
+                                Stroke::new(1.8, color),
+                            ));
+                        }
+                        ToastKind::Loading => {
+                            egui::Spinner::new()
+                                .size(14.0)
+                                .color(color)
+                                .paint_at(ui, egui::Rect::from_center_size(c, Vec2::splat(14.0)));
+                        }
                     }
                     ui.add(
                         egui::Label::new(

@@ -292,19 +292,51 @@ impl PageRenderState {
     }
 }
 
-/// Simple, deterministic, O(n)-tiny-capacity LRU cache keyed by `K`.
-/// Capacities for page/tile/thumb caches are <= 120 entries, so VecDeque touch is nanoseconds.
+/// Approximate resident RGBA payload, excluding driver overhead and transient uploads.
+pub const PAGE_BYTES: usize = 224 << 20;
+pub const TILE_BYTES: usize = 192 << 20;
+pub const THUMB_BYTES: usize = 32 << 20;
+
+impl CachedTexture {
+    pub fn byte_size(&self) -> usize {
+        (self.phys_w as usize).saturating_mul(self.phys_h as usize).saturating_mul(4)
+    }
+}
+
+impl PageRenderState {
+    pub fn byte_size(&self) -> usize {
+        match self {
+            Self::Ready(texture) => texture.byte_size(),
+            Self::Pending { .. } => 0,
+            Self::Failed { error, .. } => error.capacity(),
+        }
+    }
+}
+
+/// Small LRU bounded by both entry count and estimated payload. A single oversized
+/// entry can stand alone so rendering the current page always makes progress.
 #[derive(Debug)]
 pub struct LruCache<K, V> {
     capacity: usize,
+    budget: usize,
+    used: usize,
+    weight: fn(&V) -> usize,
     entries: HashMap<K, V>,
     order: VecDeque<K>,
 }
 
 impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    #[cfg(test)]
     pub fn new(capacity: usize) -> Self {
+        Self::with_budget(capacity, usize::MAX, |_| 0)
+    }
+
+    pub fn with_budget(capacity: usize, budget: usize, weight: fn(&V) -> usize) -> Self {
         Self {
             capacity: capacity.max(1),
+            budget,
+            used: 0,
+            weight,
             entries: HashMap::with_capacity(capacity.max(1)),
             order: VecDeque::with_capacity(capacity.max(1)),
         }
@@ -337,18 +369,18 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     }
 
     pub fn insert(&mut self, key: K, value: V) {
-        if self.entries.contains_key(&key) {
-            self.entries.insert(key.clone(), value);
-            self.touch(&key);
-            return;
+        if let Some(previous) = self.entries.remove(&key) {
+            self.used -= (self.weight)(&previous);
+            self.order.retain(|k| k != &key);
         }
-        while self.entries.len() >= self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            } else {
-                break;
+        let weight = (self.weight)(&value);
+        while self.entries.len() >= self.capacity || self.used > self.budget.saturating_sub(weight) {
+            let Some(oldest) = self.order.pop_front() else { break };
+            if let Some(entry) = self.entries.remove(&oldest) {
+                self.used -= (self.weight)(&entry);
             }
         }
+        self.used += weight;
         self.order.push_back(key.clone());
         self.entries.insert(key, value);
     }
@@ -357,7 +389,11 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     where
         F: FnMut(&K, &V) -> bool,
     {
-        self.entries.retain(|k, v| keep(k, v));
+        self.entries.retain(|k, v| {
+            let retain = keep(k, v);
+            if !retain { self.used -= (self.weight)(v); }
+            retain
+        });
         self.order.retain(|k| self.entries.contains_key(k));
     }
 
@@ -366,6 +402,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
     }
 
     pub fn clear(&mut self) {
+        self.used = 0;
         self.entries.clear();
         self.order.clear();
     }
@@ -481,6 +518,44 @@ mod tests {
         assert_eq!(corner[0].tile_y, 4096);
         assert_eq!(corner[0].tile_w, 500);
         assert_eq!(corner[0].tile_h, 649);
+    }
+
+    #[test]
+    fn lru_respects_payload_budget_on_replace_retain_and_clear() {
+        let mut cache = LruCache::with_budget(4, 12, |v: &usize| *v);
+        cache.insert(1, 7);
+        cache.insert(2, 4);
+        assert!(cache.get(&1).is_some());
+        cache.insert(3, 5);
+        assert!(!cache.contains(&2));
+        assert_eq!(cache.used, 12);
+        cache.insert(1, 2);
+        assert_eq!(cache.used, 7);
+        cache.retain(|key, _| *key == 3);
+        assert_eq!(cache.used, 5);
+        cache.insert(4, 13);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.used, 13);
+        cache.insert(5, 0);
+        assert_eq!(cache.used, 0);
+        cache.insert(6, 7);
+        cache.clear();
+        assert!(cache.is_empty());
+        assert_eq!(cache.used, 0);
+    }
+
+    #[test]
+    fn long_retina_scroll_keeps_full_resolution_at_a_bounded_cost() {
+        let mut cache = LruCache::with_budget(36, PAGE_BYTES, |v: &usize| *v);
+        let bytes = 2048 * 2898 * 4;
+        for page in 1..=1000 {
+            cache.insert(page, bytes);
+            assert!(cache.used <= PAGE_BYTES);
+            assert_eq!(cache.peek(&page), Some(&bytes));
+        }
+        assert_eq!(cache.len(), PAGE_BYTES / bytes);
+        assert!(cache.contains(&999));
+        assert!(!cache.contains(&1));
     }
 
     #[test]

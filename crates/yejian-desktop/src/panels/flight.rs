@@ -467,6 +467,18 @@ impl FocusFlightController {
     pub fn discard_active_flight(&mut self) {
         self.active = None;
     }
+
+    /// Queue a one-shot sound cue preview (used by web A11yBridge).
+    #[allow(dead_code)]
+    pub fn request_preview(&mut self, cue: crate::sound::Cue) {
+        self.preview = Some(cue);
+    }
+
+    /// Whether the audio output backend reported being unavailable.
+    #[allow(dead_code)]
+    pub fn audio_unavailable(&self) -> bool {
+        self.audio_unavailable
+    }
 }
 
 // ============================================================================

@@ -265,29 +265,54 @@ impl Catch {
                 .gamma_multiply((1.6 - 2. * age).clamp(0., 1.)),
             );
         }
-        // Time left along the top edge.
-        let bar = Rect::from_min_size(at(0., 0.) + vec2(16., 12.), vec2(area.width() - 32., 5.));
-        painter.rect_filled(bar, 3., Color32::from_black_alpha(38));
-        let mut left = bar;
-        left.set_width(bar.width() * (self.left / ROUND).clamp(0., 1.));
-        painter.rect_filled(left, 3., if self.left < 6. { p.danger } else { p.accent });
+        // Top HUD scrim plate guarantees >= 4.5:1 text and >= 3:1 timer contrast over all skies.
+        let scrim = Rect::from_min_size(
+            at(0., 0.) + vec2(8., 6.),
+            vec2((area.width() - 16.).max(40.), 50.),
+        );
+        painter.rect_filled(scrim, 12., Color32::from_rgba_unmultiplied(20, 40, 61, 215));
+        let hud_palette = YejianPalette::for_polarity(true);
+        let bar = Rect::from_min_size(
+            scrim.min + vec2(10., 8.),
+            vec2((scrim.width() - 20.).max(20.), 6.),
+        );
+        let timer_fill = if self.left < 6. {
+            hud_palette.danger // #ff9c94 (6.10:1)
+        } else {
+            hud_palette.accent // #6edac7 (7.31:1)
+        };
+        let timer_label = crate::trf!(
+            "剩余时间 {:.0} 秒",
+            "Time left {:.0}s",
+            self.left.max(0.).ceil()
+        );
+        let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar));
+        glass_ui::progress_bar(
+            &mut bar_ui,
+            bar.size(),
+            (self.left / ROUND).clamp(0., 1.),
+            timer_fill,
+            &timer_label,
+            &hud_palette,
+        );
         painter.text(
-            bar.left_bottom() + vec2(0., 7.),
+            bar.left_bottom() + vec2(0., 5.),
             Align2::LEFT_TOP,
             self.score.to_string(),
-            kai(30.),
-            air.ink(),
+            kai(28.),
+            Color32::WHITE,
         );
         if self.streak >= 3 {
             let n = self.streak;
             painter.text(
-                bar.right_bottom() + vec2(0., 11.),
+                bar.right_bottom() + vec2(0., 10.),
                 Align2::RIGHT_TOP,
                 crate::trf!("连击 {n}", "{n} in a row"),
                 FontId::proportional(14.),
-                air.ink(),
+                Color32::WHITE,
             );
         }
+        glass_ui::focus_ring(ui, &resp, area, 16., p);
     }
 }
 
@@ -664,6 +689,116 @@ impl Garden {
             .color(p.text_secondary),
         );
     }
+
+    #[allow(dead_code)]
+    pub(crate) fn start_game_a11y(&mut self, game: Game, now: i64, time: f64) {
+        self.start_game(game, now, time);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn leave_game(&mut self) {
+        self.play = None;
+        self.prize = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn play_again(&mut self, now: i64, time: f64) {
+        if let Some(game) = self.play.as_ref().map(Play::game) {
+            self.play = None;
+            self.start_game(game, now, time);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn flip_memory_card(&mut self, index: usize, now: i64, time: f64) {
+        if index >= 16 {
+            return;
+        }
+        let Some(Play::Memory(m)) = &mut self.play else {
+            return;
+        };
+        m.tick(time);
+        m.flip(index, time);
+        if self.prize.is_none()
+            && let Some(score) = m.solved().then_some(m.turns)
+            && let Some(pet) = &mut self.home.pet
+        {
+            let (dew, record) = pet.finish_game(Game::Memory, score, now, &local_day(now));
+            self.prize = Some(Prize { score, dew, record });
+            self.celebrate(String::new(), Motion::Cheer, time);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn nudge_catch_leaf(&mut self, delta: f32) {
+        if let Some(Play::Catch(c)) = &mut self.play
+            && c.left > 0.
+        {
+            c.goal = (c.goal + delta).clamp(0., 1.);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn active_game_state(&self, en: bool) -> Option<ActiveGameState> {
+        let prize = self.prize.map(|p| (p.score, p.dew, p.record));
+        match self.play.as_ref()? {
+            Play::Catch(c) => Some(ActiveGameState::Catch {
+                score: c.score,
+                remaining_secs: c.left.max(0.).ceil() as u32,
+                streak: c.streak,
+                leaf_percent: (c.goal * 100.).round() as u32,
+                prize,
+            }),
+            Play::Memory(m) => {
+                let cards = std::array::from_fn(|i| {
+                    let up = m.found[i] || m.open.contains(&i);
+                    let matched = m.found[i];
+                    let (_, symbol, zh, en_name) = ELEMENTS[m.cards[i].0];
+                    let face = if m.cards[i].1 {
+                        if en { en_name } else { zh }
+                    } else {
+                        symbol
+                    };
+                    let label = if up {
+                        face.to_owned()
+                    } else {
+                        let n = i + 1;
+                        if en {
+                            format!("Card {n}")
+                        } else {
+                            format!("第 {n} 张牌")
+                        }
+                    };
+                    (label, up, matched)
+                });
+                let matched_pairs = (m.found.iter().filter(|f| **f).count() / 2) as u8;
+                Some(ActiveGameState::Memory {
+                    turns: m.turns,
+                    matched_pairs,
+                    cards,
+                    prize,
+                })
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ActiveGameState {
+    Catch {
+        score: u32,
+        remaining_secs: u32,
+        streak: u32,
+        leaf_percent: u32,
+        prize: Option<(u32, u32, bool)>,
+    },
+    Memory {
+        turns: u32,
+        matched_pairs: u8,
+        cards: [(String, bool, bool); 16],
+        prize: Option<(u32, u32, bool)>,
+    },
 }
 
 #[cfg(test)]

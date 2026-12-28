@@ -1,38 +1,58 @@
 <div align="center">
 
-<img src="crates/yejian-desktop/assets/icon.png" width="88" alt="页间 PDF 图标">
+<img src="crates/yejian-desktop/assets/icon.png" width="80" alt="页间 PDF 图标">
 
 # 页间 PDF
 
 **简体中文** · [English](README.en.md)
 
-**我做页间 PDF，就是为了让自己拥有纯粹、安静、专注的阅读体验。**
+**把时间还给文字。**
 
-Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻璃界面 · Windows / macOS / iPad 网页版 · 文件只在本机 · 附带 MCP 服务
+在电脑或 iPad 上读书、查论文、做批注。PDF、EPUB、Word 和 Markdown 在本机打开。
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-win-x64.zip) &nbsp;·&nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.7.1/Yejian-PDF-2.7.1-mac-arm64.zip)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.0/Yejian-PDF-2.8.0-win-x64.zip) &nbsp; · &nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.0/Yejian-PDF-2.8.0-mac-arm64.zip) &nbsp; · &nbsp; [**打开网页版**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
-[**在 iPad / 浏览器中打开**](https://felixjiashengfu.github.io/Yejian-PDF/)
-
-[安装与构建](docs/INSTALL.zh-CN.md) · [阅读功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md)
+[安装与构建](docs/INSTALL.zh-CN.md) · [功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md) · [发布说明与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.0)
 
 </div>
 
-<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/v2.8/night.webp">
+  <img src="media/v2.8/search.webp" width="100%" alt="页间 PDF 在《呐喊》中逐条定位搜索结果，当前命中与其他匹配分别高亮">
+</picture>
+
+## 2.8.0 · 读长文，找原句
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 回到某句话 | 按 `⌘F` 或 `Ctrl+F`，输入关键词后按回车。同页多次命中各有自己的上下文，跨行的一次匹配只跳一次。桌面端会滚到对应行。 |
+| 看清小字和图表 | 在「外观」中独立调整界面大小、对比度、伽马与锐化。核对原图颜色时可切回「原色」并重置清晰度。 |
+| 连续读厚书 | 桌面版按图像大小管理缓存。网页版打开时建立页面索引，缩放后保持指尖附近的阅读位置。 |
+| 装扮陪读伙伴 | 先在 3D 舞台上试戴或摆放，确认购买才扣露珠。普通滚轮用来翻阅，按住 `⌘` 或 `Ctrl` 滚动可缩放伙伴。 |
+
+<p>
+  <img src="media/v2.8/appearance.webp" width="49%" alt="界面大小与外观控制">
+  <img src="media/v2.8/preview.webp" width="49%" alt="宠物花园的试戴预览，确认购买前可查看余额">
+</p>
+
+<details>
+<summary>往期更新与访达打开方式</summary>
 
 **[2.7.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.1)** · 修复首次打开宠物花园时书本反复闪现、叶片抖动的问题。拖动转身时伙伴会保持朝向，「接露珠」在画面边缘也能准确接住露珠。
 
 **[2.7.0](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.0)** · 除 PDF 外，还能打开 EPUB、Word、Markdown、图片、漫画和代码，文字以矢量排版。重做左上角的印章与品牌条。宠物花园新增四季与昼夜、装饰、两款小游戏、每日愿望和 16 枚徽章。网页版新增目录、全文搜索、书签和旋转。
 
-**2.6.0** · 新增离线 3D 宠物花园。五款伙伴可以自由拖动，滚轮或双指缩放，重新打开时记住位置和大小。
+**2.6.0** · 新增离线 3D 宠物花园。五款伙伴可以自由拖动，按住 Ctrl / ⌘ 滚动或双指缩放，重新打开时记住位置和大小。
 
 **2.5.0** · 桌面端顶栏整合为三组液态玻璃胶囊并新增「界面」标签页，支持单标签页独立外观与防抖持久化；Web 与桌面端补齐按页手写撤销/重做、清空确认、渲染重试与密码弹窗（Web 笔迹改存 IndexedDB 并支持 JSON 备份）；MCP 内嵌阅读器支持 `/reader` 直开、即时预览滤镜、中英双语切换与结构化错误码，同时加固本地路径/URI 安全与无障碍体验。
 
 **macOS 2.4.1+** · 在访达中右键点选一份或多份 PDF，选择「打开方式 → 页间 PDF」。已打开的文件会切回原标签页。[设为默认阅读器](docs/INSTALL.zh-CN.md#在访达中打开-pdf)
 
-## 2.7 · 不止 PDF
+</details>
 
-把文件拖进窗口，或按 `⌘O` / `Ctrl+O` 选取，页间会在本机把它排成页面，再用同一套引擎显示。目录、搜索、双页、纸墨、手写和书签照常使用，原文件不会改动。
+## 支持的文件格式
+
+把文件拖进窗口，或按 `⌘O` / `Ctrl+O` 选取，页间会在本机把它排成页面，再用同一套引擎显示。桌面端可使用目录、搜索、双页、纸墨、手写和书签，原文件不会改动。
 
 | 类型 | 格式 |
 | --- | --- |
@@ -49,11 +69,11 @@ Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻
 
 [各格式的显示方式与限制](docs/FEATURES.zh-CN.md#支持的文件格式)
 
-## 2.7 · 宠物花园
+## 宠物花园
 
 从书架或顶栏「…」打开「宠物花园」，在四种苞苞和星环里选一只陪你读书。网页版阅读时从「外观 → 界面」进入。
 
-- **会动的伙伴**　伙伴会呼吸、张望、打盹、抱着书看，也会跟着指针转头。阅读时它就在页边，按住可以拖动，滚轮或双指调整大小。
+- **会动的伙伴**　伙伴会呼吸、张望、打盹、抱着书看，也会跟着指针转头。阅读时它就在页边，按住可以拖动，按住 `Ctrl` / `⌘` 滚动或双指捏合可调整大小。
 - **读书攒露珠**　每读一页、读完一份文档、完成一次番茄钟或专注飞行，都会得到露珠。露珠可以换围巾、耳机等配饰，也可以换石灯笼、池塘、风车和彩虹来布置花园。
 - **四季与昼夜**　花园跟随日期和时间变化。冬天飘雪，池塘结冰，入夜后石灯笼和篝火会亮起来。
 - **两款小游戏**　「接露珠」限时三十秒，「元素翻牌」要给八种元素的符号和名称配对。
@@ -70,7 +90,7 @@ Rust 原生桌面阅读器 · PDF / EPUB / Word / Markdown / 图片 · 液态玻
   <img src="media/v2.7/memory.webp" width="49%" alt="元素翻牌小游戏">
 </p>
 
-## 2.4 · 从书页到云端
+## 专注飞行
 
 打开一本书，按 **G**。选好出发地、目的地和时长，点登机牌就能选座。想把终点留作惊喜，可以选「盲盒航线」。
 
@@ -163,6 +183,8 @@ MCP 交互阅读器 `mcp/ui/reader.html` 用 CSS `backdrop-filter` 做同一套�
 </details>
 
 ## iPad 与网页版
+
+首次加载需要联网。离线阅读前，请等浏览器完成缓存。示例书和可导出的 3D 模型在首次使用时下载，浏览器清理缓存后需要重新联网。个人文件不会进入应用的离线资源缓存。
 
 在 iPad 的 Safari 里打开 [https://felixjiashengfu.github.io/Yejian-PDF/](https://felixjiashengfu.github.io/Yejian-PDF/)，点「分享 → 添加到主屏幕」，页间就像 App 一样从主屏幕启动，离线也能用。网页版和桌面端是同一套 Rust 代码：同样的液态玻璃界面、楷体品牌条、24 种背景与 15 种纸墨，编译成 WebAssembly 在本机运行。
 

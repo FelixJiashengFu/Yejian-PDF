@@ -12,7 +12,7 @@ use yejian_core::{
     AnnotationMutation, BACKGROUNDS, BookmarkEntry, DetailedPdfInfo, DocumentAnnotations,
     HighlightColor, HighlightEntry, ImageOutputFormat, InkHistory, NormRect, OutlineNode, PageLink,
     PageNoteEntry, PageRotation, PageSizePt, PageTextData, Polarity, ResolvedPaperInk,
-    SearchPdfResult, ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
+    ThemeRenderOptions, UiTone, YejianDocument, now_iso8601, resolve_paper_ink,
 };
 
 use crate::cli::LayoutMode;
@@ -89,13 +89,7 @@ pub enum BgGroupFilter {
     Atmosphere,
 }
 
-/// Flattened search hit reference for next/prev stepping across pages.
-#[derive(Debug, Clone)]
-pub struct SearchHitCursor {
-    pub page: u32,
-    pub match_index_on_page: usize,
-    pub snippet: String,
-}
+pub const SEARCH_LIMIT: usize = 200;
 
 /// Per-tab full-text search state.
 #[derive(Debug, Clone, Default)]
@@ -107,56 +101,28 @@ pub struct SearchState {
     pub case_sensitive: bool,
     pub regex: bool,
     pub request_id: u64,
-    pub result: Option<SearchPdfResult>,
+    pub searching: bool,
+    pub searched: u32,
+    pub total_pages: u32,
+    pub complete: bool,
     pub error: Option<String>,
-    pub flat_hits: Vec<SearchHitCursor>,
+    pub flat_hits: Vec<yejian_core::search::ReaderHit>,
     pub active_hit_idx: usize,
     pub show_snippets: bool,
 }
 
 impl SearchState {
-    pub fn rebuild_flat_hits(&mut self) {
+    pub fn clear_results(&mut self) {
+        self.request_id = 0;
+        self.searching = false;
+        self.searched = 0;
+        self.complete = false;
+        self.error = None;
         self.flat_hits.clear();
-        if let Some(res) = &self.result {
-            for pm in &res.matches {
-                if pm.highlights.is_empty() {
-                    let count = pm.count.max(1);
-                    for idx in 0..count {
-                        let snippet = pm
-                            .snippets
-                            .get(idx)
-                            .or_else(|| pm.snippets.first())
-                            .cloned()
-                            .unwrap_or_default();
-                        self.flat_hits.push(SearchHitCursor {
-                            page: pm.page,
-                            match_index_on_page: idx,
-                            snippet,
-                        });
-                    }
-                } else {
-                    for (idx, _h) in pm.highlights.iter().enumerate() {
-                        let snippet = pm
-                            .snippets
-                            .get(idx)
-                            .or_else(|| pm.snippets.first())
-                            .cloned()
-                            .unwrap_or_default();
-                        self.flat_hits.push(SearchHitCursor {
-                            page: pm.page,
-                            match_index_on_page: idx,
-                            snippet,
-                        });
-                    }
-                }
-            }
-        }
-        if self.active_hit_idx >= self.flat_hits.len() {
-            self.active_hit_idx = 0;
-        }
+        self.active_hit_idx = 0;
     }
 
-    pub fn active_hit(&self) -> Option<&SearchHitCursor> {
+    pub fn active_hit(&self) -> Option<&yejian_core::search::ReaderHit> {
         self.flat_hits.get(self.active_hit_idx)
     }
 }
@@ -216,12 +182,30 @@ impl Default for AppearanceState {
     }
 }
 
+/// Supported interface chrome zoom options (`1.0..=2.0`), matching Web and MCP.
+pub const UI_SCALE_OPTIONS: [(f32, &str); 4] = [
+    (1.0, "100%"),
+    (1.25, "125%"),
+    (1.5, "150%"),
+    (2.0, "200%"),
+];
+
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    }
+}
+
 /// App-global interface preferences shared across all tabs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InterfacePreferences {
     pub ui_tone: UiTone,
     /// Interface language.
     pub language: crate::i18n::Lang,
+    /// Interface chrome zoom factor (`1.0..=2.0`), independent of PDF page zoom.
+    pub ui_scale: f32,
     /// Show the script English subtitle under 页间 in the brand capsule.
     pub script_subtitle: bool,
     /// Brand capsule folded down to the seal (click the seal to unfold).
@@ -236,6 +220,7 @@ impl Default for InterfacePreferences {
         Self {
             ui_tone: UiTone::Auto,
             language: crate::i18n::Lang::Zh,
+            ui_scale: 1.0,
             script_subtitle: true,
             brand_collapsed: false,
             single_key_shortcuts: true,
@@ -334,6 +319,29 @@ pub struct ContinuousLayoutCache {
     pub total_content_h: f32,
 }
 
+/// Text and hyperlinks come from the same job and must be evicted together.
+/// None is a cached extraction failure, avoiding a new request on every frame.
+pub struct PageDetails {
+    pub text: Option<PageTextData>,
+    pub links: Vec<PageLink>,
+}
+
+impl PageDetails {
+    fn byte_size(&self) -> usize {
+        let text = self.text.as_ref().map_or(0, |data| {
+            data.text.capacity()
+                + data.chars.capacity() * size_of::<yejian_core::CharBox>()
+                + data.words.capacity() * size_of::<yejian_core::TextRect>()
+                + data.words.iter().map(|w| w.text.capacity()).sum::<usize>()
+        });
+        text + self.links.capacity() * size_of::<PageLink>()
+            + self.links.iter().map(|link| match &link.target {
+                yejian_core::LinkTarget::Uri(url) => url.capacity(),
+                _ => 0,
+            }).sum::<usize>()
+    }
+}
+
 /// One open PDF document tab.
 /// A zoom step that should keep `point` (relative to the viewport) in place.
 #[derive(Debug, Clone, Copy)]
@@ -373,14 +381,14 @@ pub struct DocumentTab {
 
     /// Programmatic scroll to a page and relative vertical position on the next frame.
     pub pending_scroll_to_page: Option<(u32, f32)>,
+    pub pending_search_rect: Option<NormRect>,
     /// True when the active zoom currently exceeds the tiling threshold (>3072px).
     pub tiled_mode_active: bool,
     /// Last rendered physical page pixel size for HUD clarity readout.
     pub last_page_phys_px: [u32; 2],
 
     /// Cached extracted page text & hyperlinks (loaded asynchronously on demand).
-    pub page_text_cache: HashMap<u32, PageTextData>,
-    pub page_links_cache: HashMap<u32, Vec<PageLink>>,
+    pub page_details: crate::cache::LruCache<u32, PageDetails>,
     /// Cached continuous layout geometry, invalidated on rotation/zoom/viewport/DPI changes.
     pub continuous_layout_cache: Option<Arc<ContinuousLayoutCache>>,
 
@@ -453,12 +461,12 @@ impl DocumentTab {
             cover_page: true,
             pointer_tool: PointerTool::SelectText,
             pending_scroll_to_page: Some((1, 0.0)),
+            pending_search_rect: None,
             tiled_mode_active: false,
             last_page_phys_px: [0, 0],
-            page_text_cache: HashMap::new(),
-            page_links_cache: HashMap::new(),
+            page_details: crate::cache::LruCache::with_budget(32, 16 << 20, PageDetails::byte_size),
             continuous_layout_cache: None,
-            search: SearchState::default(),
+            search: SearchState { show_snippets: true, ..Default::default() },
             selection: None,
             session_started_at: now_iso8601(),
             session_start_instant: Instant::now(),
@@ -491,6 +499,24 @@ impl DocumentTab {
         self.scroll_ratio = 0.0;
         self.session_visited_pages.insert(clamped);
         self.pending_scroll_to_page = Some((clamped, 0.0));
+        self.pending_search_rect = None;
+    }
+
+    pub fn jump_to_hit(&mut self, idx: usize) {
+        let Some(hit) = self.search.flat_hits.get(idx) else { return };
+        let page = hit.page;
+        let first_line = hit.highlights.first().map(|h| h.rect_norm);
+        self.search.active_hit_idx = idx;
+        self.jump_to_page(page);
+        self.pending_search_rect = first_line;
+    }
+
+    pub fn append_search_hits(&mut self, hits: Vec<yejian_core::search::ReaderHit>) {
+        let first = self.search.flat_hits.is_empty() && !hits.is_empty();
+        self.search.flat_hits.extend(hits);
+        if first {
+            self.jump_to_hit(0);
+        }
     }
 
     pub fn step_page(&mut self, delta: i32) {
@@ -642,11 +668,19 @@ impl Default for ToolkitModalState {
     }
 }
 
-/// Non-blocking transient toast notification.
+/// Visual and lifecycle kind for a toast notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Error,
+    Loading,
+}
+
+/// Non-blocking toast notification.
 #[derive(Debug, Clone)]
 pub struct ToastNotice {
     pub message: String,
-    pub is_error: bool,
+    pub kind: ToastKind,
     pub created_at: Instant,
 }
 

@@ -129,6 +129,8 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
     let doc_key = loaded.doc.doc_key().to_string();
     let file_name = loaded.doc.file_name().to_string();
     let file_size_bytes = loaded.doc.file_size_bytes();
+    let source_format = loaded.doc.source_format().label();
+    let missing_glyphs = loaded.doc.missing_glyphs();
     let backend = loaded.doc.backend_name();
     let doc_id = server.open_doc_cache.insert_or_reuse(loaded).await;
 
@@ -139,6 +141,8 @@ pub async fn tool_app_open_pdf(server: &McpServer, args: &Map<String, Value>) ->
             "docKey": doc_key,
             "fileName": file_name,
             "fileSizeBytes": file_size_bytes,
+            "sourceFormat": source_format,
+            "missingGlyphs": missing_glyphs,
             "pageCount": page_count,
             "backend": backend,
             "metadata": metadata,
@@ -439,10 +443,12 @@ pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) 
     let dim_percent = get_opt_f32(args, "dim_percent");
     let blur_px = get_opt_f32(args, "blur_px");
     let preserve_images = get_opt_bool(args, "preserve_images");
+    let smart_diagram_adaptive = get_opt_bool(args, "smart_diagram_adaptive");
     let contrast = get_opt_f32(args, "contrast");
     let gamma = get_opt_f32(args, "gamma");
     let sharpen = get_opt_f32(args, "sharpen");
     let language = get_opt_str(args, "language");
+    let ui_scale = get_opt_f32(args, "ui_scale");
 
     let prefs_patch = GlobalPreferencesPatch {
         background: background.clone(),
@@ -453,10 +459,12 @@ pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) 
         custom_paper_color: custom_paper_color.clone(),
         custom_ink_color: custom_ink_color.clone(),
         preserve_images,
+        smart_diagram_adaptive,
         contrast,
         gamma,
         sharpen,
         language,
+        ui_scale,
         ..Default::default()
     };
 
@@ -479,7 +487,7 @@ pub async fn tool_app_save_state(server: &McpServer, args: &Map<String, Value>) 
                 file_path: get_opt_str(args, "file_path"),
                 rotation,
                 preserve_images,
-                smart_diagram_adaptive: None,
+                smart_diagram_adaptive,
                 contrast,
                 gamma,
                 sharpen,

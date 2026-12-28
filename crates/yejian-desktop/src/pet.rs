@@ -2,14 +2,17 @@
 #[path = "pet/buddy.rs"]
 mod buddy;
 pub(crate) use buddy::owns_zoom as buddy_owns_zoom;
+pub(crate) use buddy::scroll_passthrough as buddy_scroll_passthrough;
 #[path = "pet/games.rs"]
 mod games;
+#[allow(unused_imports)]
+pub(crate) use games::ActiveGameState;
 #[path = "pet/life.rs"]
 mod life;
 pub use life::OpenPages;
 use life::dew_tag;
 #[allow(unused_imports)] // The browser mirrors these for screen readers.
-pub(crate) use life::{outfit_name, wish_text};
+pub(crate) use life::{badge_label, wish_text};
 #[path = "pet/lines.rs"]
 mod lines;
 #[path = "pet/scene.rs"]
@@ -30,6 +33,34 @@ use yejian_core::pet::{
     Action, DAILY_LIMIT, Home, Kind, Mood, Outfit, Pet, Refusal, Snack, local_day,
 };
 
+pub(crate) const GARDEN_TITLE: (&str, &str) = ("宠物花园", "Pet garden");
+pub(crate) const SHOW_BUDDY_LABEL: (&str, &str) = ("显示陪读伙伴", "Show reading buddy");
+pub(crate) const REDUCE_MOTION_LABEL: (&str, &str) = ("减少动态效果", "Reduce motion");
+
+/// Read modified wheel and pinch gestures without consuming ordinary scrolling.
+fn read_zoom_gesture(
+    ctx: &egui::Context,
+    latch: &mut bool,
+    active: bool,
+    suppress_on_zoom: bool,
+) -> (f32, bool) {
+    let (factor, multi, down) = ctx.input(|i| {
+        // An ordinary wheel scroll belongs to the surrounding book or drawer.
+        let multi = i.multi_touch().is_some();
+        let factor = if active { i.zoom_delta() } else { 1.0 };
+        (factor, multi, i.pointer.primary_down() || i.any_touches())
+    });
+    // A pinch can end with one finger still down and a synthetic click.
+    let trigger = if suppress_on_zoom {
+        multi || factor != 1.
+    } else {
+        multi && active
+    };
+    let suppress = *latch || trigger;
+    *latch = suppress && down;
+    (factor, suppress)
+}
+
 #[derive(Default)]
 pub struct Garden {
     pub home: Home,
@@ -44,6 +75,7 @@ pub struct Garden {
     bubble: bool,
     motion: buddy::MotionState,
     message: Option<(String, f64)>,
+    message_seq: u64,
     seed: usize,
     /// What the companion is doing right now.
     react: Option<(Motion, f64)>,
@@ -53,36 +85,59 @@ pub struct Garden {
     greeted: Option<f64>,
     /// Progress from outside the panel that still has to be saved.
     dirty: bool,
+    /// Transient 3D try-on selection for an unowned outfit or decoration.
+    preview_item: Option<life::PreviewItem>,
+    /// Deferred error message from an asynchronous web 3D model export.
+    #[cfg(target_arch = "wasm32")]
+    export_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 fn now_ms() -> i64 {
     (yejian_core::current_unix_secs_f64() * 1000.) as i64
 }
 
-fn assets(kind: Kind) -> (&'static str, &'static [u8], &'static [u8]) {
-    macro_rules! mascot {
+fn portrait_asset(kind: Kind) -> (&'static str, &'static [u8]) {
+    macro_rules! portrait {
         ($name:literal) => {
             (
                 $name,
                 include_bytes!(concat!("../assets/pet/", $name, ".webp")),
-                include_bytes!(concat!("../assets/pet/", $name, ".glb")),
             )
         };
     }
     match kind {
-        Kind::Budi => mascot!("budi"),
-        Kind::BudiPlain => mascot!("budi-plain"),
-        Kind::BudiMidnight => mascot!("budi-midnight"),
-        Kind::BudiRose => mascot!("budi-rose"),
-        Kind::Astra => mascot!("astra"),
+        Kind::Budi => portrait!("budi"),
+        Kind::BudiPlain => portrait!("budi-plain"),
+        Kind::BudiMidnight => portrait!("budi-midnight"),
+        Kind::BudiRose => portrait!("budi-rose"),
+        Kind::Astra => portrait!("astra"),
     }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn model_asset_path(kind: Kind) -> String {
+    let (id, _) = portrait_asset(kind);
+    format!("pet/{id}.glb")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assets(kind: Kind) -> (&'static str, &'static [u8], &'static [u8]) {
+    let (id, portrait) = portrait_asset(kind);
+    let model: &'static [u8] = match kind {
+        Kind::Budi => include_bytes!("../assets/pet/budi.glb"),
+        Kind::BudiPlain => include_bytes!("../assets/pet/budi-plain.glb"),
+        Kind::BudiMidnight => include_bytes!("../assets/pet/budi-midnight.glb"),
+        Kind::BudiRose => include_bytes!("../assets/pet/budi-rose.glb"),
+        Kind::Astra => include_bytes!("../assets/pet/astra.glb"),
+    };
+    (id, portrait, model)
 }
 
 fn portrait(ui: &Ui, rect: Rect, kind: Kind) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let (name, bytes, _) = assets(kind);
+    let (name, bytes) = portrait_asset(kind);
     let id = egui::Id::unique(("yejian-pet", name));
     let texture = ui
         .ctx()
@@ -105,10 +160,10 @@ fn portrait(ui: &Ui, rect: Rect, kind: Kind) {
     egui::Image::new(&texture).paint_at(ui, Rect::from_center_size(rect.center(), size));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn export_model(kind: Kind) -> Result<(), String> {
     let (id, _, bytes) = assets(kind);
     let name = format!("{id}.glb");
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = rfd::FileDialog::new()
         .add_filter("glTF", &["glb"])
         .set_file_name(&name)
@@ -116,9 +171,6 @@ fn export_model(kind: Kind) -> Result<(), String> {
     {
         yejian_core::atomic_write_file(&path, bytes).map_err(|e| e.to_string())?;
     }
-    #[cfg(target_arch = "wasm32")]
-    crate::platform::download(&name, bytes, "model/gltf-binary")
-        .map_err(|_| tr("模型保存失败", "Could not download the model").to_owned())?;
     Ok(())
 }
 
@@ -168,6 +220,7 @@ impl Garden {
         self.confirm_reset = false;
         self.play = None;
         self.prize = None;
+        self.preview_item = None;
         self.name = self
             .home
             .pet
@@ -186,6 +239,14 @@ impl Garden {
         match view {
             "catch" => self.start_game(yejian_core::pet::Game::Catch, now_ms(), 0.),
             "memory" => self.start_game(yejian_core::pet::Game::Memory, now_ms(), 0.),
+            "preview-scarf" => {
+                self.tab = 1;
+                self.preview_item = Some(life::PreviewItem::Outfit(Outfit::Scarf));
+            }
+            "preview-rainbow" => {
+                self.tab = 2;
+                self.preview_item = Some(life::PreviewItem::Decor(yejian_core::pet::Decor::Rainbow));
+            }
             tab => self.tab = tab.parse().unwrap_or(0),
         }
     }
@@ -202,6 +263,7 @@ impl Garden {
 
     /// Suppress reader shortcuts for the whole time the garden is open.
     /// Escape should dismiss a buddy bubble before it can close other controls.
+    /// Arrow keys nudge the Reading Buddy when its icon holds keyboard focus.
     pub fn handles_keyboard(&mut self, ctx: &egui::Context) -> bool {
         if self.open {
             return true;
@@ -209,6 +271,10 @@ impl Garden {
         if self.bubble && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.bubble = false;
+            return true;
+        }
+        if self.buddy_has_focus(ctx) && self.consume_buddy_arrows(ctx) {
+            self.dirty = true;
             return true;
         }
         false
@@ -223,9 +289,16 @@ impl Garden {
         allow_buddy: bool,
     ) -> bool {
         let before = self.home.buddy;
-        self.greet(now_ms(), ctx.input(|i| i.time));
+        let time = ctx.input(|i| i.time);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(error) = self.export_error.lock().ok().and_then(|mut e| e.take()) {
+            self.say(error, time);
+        }
+        self.greet(now_ms(), time);
         let due = std::mem::take(&mut self.dirty);
         if !self.open {
+            self.preview_item = None;
+            self.motion.check_garden_closed(time);
             let mut visibility_changed = false;
             if allow_buddy
                 && !self.home.hide_buddy
@@ -238,11 +311,13 @@ impl Garden {
                 visibility_changed = self.home.hidden_on != was_hidden;
             } else {
                 self.bubble = false;
+                self.clear_buddy_focus_target();
             }
             return self.motion.save_due(ctx, self.home.buddy != before)
                 || visibility_changed
                 || due;
         }
+        self.motion.mark_garden_open();
         let mut old = self.home.clone();
         let screen = ctx.content_rect();
         let width = (screen.width() - 60.).clamp(120., 736.);
@@ -258,7 +333,7 @@ impl Garden {
                 ui.spacing_mut().item_spacing = vec2(8., 8.);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(tr("宠物花园", "Pet garden"))
+                        RichText::new(tr(GARDEN_TITLE.0, GARDEN_TITLE.1))
                             .font(kai(23.))
                             .color(p.text_primary),
                     );
@@ -274,6 +349,7 @@ impl Garden {
                         if glass_ui::close_button(ui, tr("关闭花园", "Close garden"), p).clicked()
                         {
                             self.open = false;
+                            self.preview_item = None;
                         }
                     });
                 });
@@ -287,10 +363,18 @@ impl Garden {
                     );
                 }
                 let s = self.displayed_pet(now);
+                if self.home.pet.is_none() {
+                    self.preview_item = None;
+                }
                 if self.play.is_some() {
+                    self.preview_item = None;
                     self.game(ui, p, &s, now, screen.height() - 124.);
                     return;
                 }
+                if self.preview_item.is_some_and(|item| item.is_owned(&s)) {
+                    self.preview_item = None;
+                }
+                let stage_pet = self.stage_pet(&s);
                 egui::ScrollArea::vertical()
                     .id_salt("garden-body")
                     .max_height((screen.height() - 124.).max(70.))
@@ -302,11 +386,17 @@ impl Garden {
                                 for col in cols.iter_mut() {
                                     col.spacing_mut().item_spacing.x = 6.;
                                 }
-                                self.scene(&mut cols[0], p, &s, now, 268.);
+                                self.scene(&mut cols[0], p, &stage_pet, now, 268.);
                                 self.panel(&mut cols[1], p, &s, now);
                             });
                         } else {
-                            self.scene(ui, p, &s, now, (width * 0.59).clamp(125., 208.));
+                            self.scene(
+                                ui,
+                                p,
+                                &stage_pet,
+                                now,
+                                (width * 0.59).clamp(125., 208.),
+                            );
                             self.panel(ui, p, &s, now);
                         }
                     });
@@ -315,6 +405,7 @@ impl Garden {
             // Escape leaves a game first, then the garden.
             if self.play.take().is_none() {
                 self.open = false;
+                self.preview_item = None;
             }
             self.prize = None;
         }
@@ -331,6 +422,7 @@ impl Garden {
             .stage
             .show(
                 ui,
+                p,
                 s,
                 self.home.reduce_motion,
                 scene::Air::at(now, p.is_dark),
@@ -360,8 +452,10 @@ impl Garden {
             {
                 self.stage.zoom_by(1. / 1.2);
             }
-            if ui
-                .add(egui::Button::new(format!("{:.0}%", self.stage.zoom() * 100.)).frame(false))
+            let pct = (self.stage.zoom() * 100.).round() as i32;
+            let zoom_text = format!("{pct}%");
+            let zoom_label = crate::trf!("恢复原始大小，{pct}%", "Reset zoom, {pct}%");
+            if glass_ui::chip_labeled(ui, None, &zoom_text, &zoom_label, false, p, 28.)
                 .on_hover_text(tr("恢复原始大小", "Reset zoom"))
                 .clicked()
             {
@@ -434,7 +528,7 @@ impl Garden {
             );
             ui.add_space(3.);
             ui.label(tr("给它起个名字", "Give it a name"));
-            let enter = self.edit_name(ui);
+            let enter = self.edit_name(ui, p);
             if primary(ui, p, tr("领养", "Adopt")) || enter {
                 self.adopt(self.pick, now, ui.input(|i| i.time));
             }
@@ -503,6 +597,7 @@ impl Garden {
             self.tab = i;
             self.feeding = false;
             self.confirm_reset = false;
+            self.preview_item = None;
         }
         match self.tab {
             0 => self.care(ui, p, s, now),
@@ -530,20 +625,20 @@ impl Garden {
         self.home.hide_buddy = false;
         self.home.hidden_on = None;
         self.stage.play(Motion::Hello, time);
+        self.motion.wake(time);
         self.say(
             tr("你好呀！以后一起读书吧。", "Hello! Let's read together.").to_owned(),
             time,
         );
     }
 
-    fn edit_name(&mut self, ui: &mut Ui) -> bool {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut self.name)
-                .desired_width(ui.available_width())
-                .char_limit(12)
-                .hint_text(self.pick.name(is_en()))
-                .margin(egui::Margin::symmetric(10, 7)),
-        );
+    fn edit_name(&mut self, ui: &mut Ui, p: &YejianPalette) -> bool {
+        let edit = egui::TextEdit::singleline(&mut self.name)
+            .desired_width(ui.available_width())
+            .char_limit(12)
+            .hint_text(self.pick.name(is_en()))
+            .margin(egui::Margin::symmetric(10, 7));
+        let response = glass_ui::labeled_text_edit(ui, edit, tr("宠物名字", "Pet name"), p);
         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
 
@@ -601,29 +696,30 @@ impl Garden {
         let (from, to) = s.thresholds();
         let progress = (s.xp as f64 - from as f64) / (to - from) as f64;
         let today = s.today(&local_day(now));
+        let [full_color, joy_color, energy_color, bond_color] = p.pet_stat_colors();
         for (name, value, color, label) in [
             (
                 tr("饱腹", "Fullness"),
                 s.full,
-                Color32::from_rgb(218, 153, 62),
+                full_color,
                 format!("{:.0}", s.full),
             ),
             (
                 tr("心情", "Joy"),
                 s.joy,
-                Color32::from_rgb(218, 114, 146),
+                joy_color,
                 format!("{:.0}", s.joy),
             ),
             (
                 tr("精力", "Energy"),
                 s.energy,
-                Color32::from_rgb(49, 167, 151),
+                energy_color,
                 format!("{:.0}", s.energy),
             ),
             (
                 tr("亲密度", "Bond"),
                 progress * 100.,
-                Color32::from_rgb(132, 129, 215),
+                bond_color,
                 format!("{} / {to}", s.xp),
             ),
         ] {
@@ -632,25 +728,15 @@ impl Garden {
                     [54., 19.],
                     egui::Label::new(RichText::new(name).size(13.).color(p.text_secondary)),
                 );
-                let (rect, r) = ui.allocate_exact_size(
+                let bar_label = format!("{name} {label}");
+                glass_ui::progress_bar(
+                    ui,
                     vec2((ui.available_width() - 70.).max(24.), 7.),
-                    Sense::hover(),
+                    value as f32 / 100.,
+                    color,
+                    &bar_label,
+                    p,
                 );
-                ui.painter().rect_filled(rect, 4., p.divider);
-                let filled = Rect::from_min_size(
-                    rect.min,
-                    vec2(rect.width() * value as f32 / 100., rect.height()),
-                );
-                if filled.is_positive() {
-                    ui.painter().rect_filled(filled, 4., color);
-                }
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::ProgressIndicator,
-                        true,
-                        format!("{name} {label}"),
-                    )
-                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(label).size(12.5).strong());
                 });
@@ -666,23 +752,16 @@ impl Garden {
         );
         let time = ui.input(|i| i.time);
         ui.horizontal_wrapped(|ui| {
-            let sleep = if s.asleep {
-                tr("叫醒", "Wake")
+            let sleep_action = if s.asleep {
+                Action::Wake
             } else {
-                tr("睡觉", "Sleep")
+                Action::Sleep
             };
             for (text, act) in [
-                (tr("摸摸", "Pat"), Some(Action::Pat)),
+                (Action::Pat.name(is_en()), Some(Action::Pat)),
                 (tr("喂食", "Feed"), None),
-                (tr("玩耍", "Play"), Some(Action::Play)),
-                (
-                    sleep,
-                    Some(if s.asleep {
-                        Action::Wake
-                    } else {
-                        Action::Sleep
-                    }),
-                ),
+                (Action::Play.name(is_en()), Some(Action::Play)),
+                (sleep_action.name(is_en()), Some(sleep_action)),
             ] {
                 let enabled = !(s.asleep && matches!(act, None | Some(Action::Play)));
                 if ui
@@ -700,14 +779,8 @@ impl Garden {
             }
         });
         if self.feeding {
-            for (snack, label) in [
-                (Snack::Cookie, tr("苯环饼干", "Benzene cookie")),
-                (Snack::Jelly, tr("水分子果冻", "Water jelly")),
-                (Snack::Candy, tr("富勒烯糖球", "Buckyball candy")),
-                (Snack::Cake, tr("草莓蛋糕", "Strawberry cake")),
-                (Snack::Cocoa, tr("热可可", "Hot cocoa")),
-                (Snack::Star, tr("星星糖", "Star candy")),
-            ] {
+            for snack in Snack::ALL {
+                let label = snack.name(is_en());
                 let price = snack.price();
                 let (food, joy, energy) = snack.benefits();
                 let (area, r) =
@@ -767,7 +840,172 @@ impl Garden {
     }
 
     fn say(&mut self, text: String, time: f64) {
+        self.message_seq = self.message_seq.saturating_add(1);
         self.message = Some((text, time + 5.));
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn tab(&self) -> usize {
+        self.tab
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_tab(&mut self, tab: usize) {
+        if self.tab != tab.min(5) { self.cancel_preview(); }
+        self.tab = tab.min(5);
+        self.feeding = false;
+        self.confirm_reset = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn pick(&self) -> Kind {
+        self.pick
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn select_kind(&mut self, kind: Kind, time: f64) {
+        self.pick = kind;
+        if let Some(s) = &mut self.home.pet {
+            s.kind = kind;
+        }
+        let zoom = self.stage.zoom();
+        self.stage = Stage::default();
+        self.stage.zoom_by(zoom);
+        self.stage.play(Motion::Hello, time);
+        self.message = None;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn adopt_with_name(&mut self, kind: Kind, name: Option<String>, now: i64, time: f64) {
+        if let Some(n) = name {
+            self.name = n.chars().take(12).collect();
+        }
+        self.adopt(kind, now, time);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn rename_pet(&mut self, name: &str) {
+        self.name = name.chars().take(12).collect();
+        if let Some(pet) = &mut self.home.pet {
+            pet.rename(&self.name, is_en());
+            self.name = pet.name.clone();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_turn(&mut self, angle: f32, time: f64) {
+        self.stage.turn(angle, time);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_zoom_by(&mut self, factor: f32) {
+        self.stage.zoom_by(factor);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_reset_zoom(&mut self) {
+        self.stage.reset_zoom();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stage_zoom_percent(&self) -> u32 {
+        (self.stage.zoom() * 100.).round() as u32
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_buddy_scale_percent(&mut self, percent: u32) {
+        let min = (yejian_core::pet::BuddyLayout::MIN_SCALE * 100.) as u32;
+        let max = (yejian_core::pet::BuddyLayout::MAX_SCALE * 100.) as u32;
+        let clamped = percent.clamp(min, max);
+        self.home.buddy.scale = clamped as f32 / 100.;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn step_buddy_scale(&mut self, delta: i32) {
+        let current = (self.home.buddy.scale * 100.).round() as i32;
+        let next = (current + delta).max(0) as u32;
+        self.set_buddy_scale_percent(next);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn reset_buddy(&mut self) {
+        self.home.buddy = Default::default();
+        self.bubble = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn hide_buddy_today(&mut self, now: i64) {
+        self.home.hidden_on = Some(local_day(now));
+        self.bubble = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn restore_buddy_today(&mut self) {
+        self.home.hidden_on = None;
+    }
+
+    pub(crate) fn export_current_model(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.home.pet.as_ref().map(|p| p.kind) else {
+            return;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = export_model(kind) {
+            self.say(error, ctx.input(|i| i.time));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (id, _) = portrait_asset(kind);
+            let url = model_asset_path(kind);
+            let filename = format!("{id}.glb");
+            crate::platform::download_static_asset(
+                url,
+                filename,
+                "model/gltf-binary",
+                ctx.clone(),
+                self.export_error.clone(),
+                tr("模型保存失败", "Could not download the model").to_owned(),
+            );
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn confirm_reset(&self) -> bool {
+        self.confirm_reset
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn request_reset(&mut self) {
+        self.confirm_reset = true;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn cancel_reset(&mut self) {
+        self.confirm_reset = false;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn confirm_start_over(&mut self) {
+        self.home.pet = None;
+        self.home.buddy = Default::default();
+        self.visit();
+        self.stage = Stage::default();
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn active_message(&self) -> Option<(u64, &str)> {
+        self.message
+            .as_ref()
+            .filter(|(m, _)| !m.trim().is_empty())
+            .map(|(m, _)| (self.message_seq, m.as_str()))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn handle_escape(&mut self) {
+        self.cancel_preview();
+        if self.play.take().is_none() {
+            self.open = false;
+        }
+        self.prize = None;
     }
 
     pub(crate) fn act(&mut self, action: Action, now: i64, time: f64) {
@@ -838,7 +1076,7 @@ impl Garden {
             let enter = ui
                 .allocate_ui(vec2((ui.available_width() - 98.).max(90.), 32.), |ui| {
                     ui.set_width(ui.available_width());
-                    self.edit_name(ui)
+                    self.edit_name(ui, p)
                 })
                 .inner;
             if (glass_ui::button(ui, tr("改名", "Rename"), false, p).clicked() || enter)
@@ -850,17 +1088,16 @@ impl Garden {
         });
         let mut enabled = !self.home.hide_buddy;
         if ui
-            .checkbox(&mut enabled, tr("显示陪读伙伴", "Show reading buddy"))
+            .checkbox(
+                &mut enabled,
+                tr(SHOW_BUDDY_LABEL.0, SHOW_BUDDY_LABEL.1),
+            )
             .changed()
         {
             self.home.hide_buddy = !enabled;
             self.home.hidden_on = None;
         }
-        if self
-            .home
-            .hidden_on
-            .as_ref()
-            .is_some_and(|day| *day == local_day(now_ms()))
+        if self.home.is_hidden_today(now_ms())
             && ui
                 .link(tr("恢复今天的陪读", "Show buddy again today"))
                 .clicked()
@@ -871,8 +1108,8 @@ impl Garden {
             self.size_controls(ui, p);
             ui.label(
                 RichText::new(tr(
-                    "拖动伙伴移动，滚轮或双指缩放。",
-                    "Drag to move. Scroll or pinch to resize.",
+                    "拖动伙伴移动，Ctrl/Cmd+滚轮或双指缩放。",
+                    "Drag to move. Ctrl/Cmd+scroll or pinch to resize.",
                 ))
                 .size(12.)
                 .color(p.text_secondary),
@@ -880,7 +1117,7 @@ impl Garden {
         }
         ui.checkbox(
             &mut self.home.reduce_motion,
-            tr("减少动态效果", "Reduce motion"),
+            tr(REDUCE_MOTION_LABEL.0, REDUCE_MOTION_LABEL.1),
         );
         let c = &s.count;
         ui.label(
@@ -897,9 +1134,8 @@ impl Garden {
         if ui
             .link(tr("保存 3D 模型 (.glb)", "Save 3D model (.glb)"))
             .clicked()
-            && let Err(error) = export_model(s.kind)
         {
-            self.say(error, ui.input(|i| i.time));
+            self.export_current_model(ui.ctx());
         }
         ui.separator();
         if self.confirm_reset {

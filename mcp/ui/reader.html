@@ -347,6 +347,24 @@
       flex-shrink: 0;
     }
 
+    .doc-format-badge {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      line-height: 1;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--ui-fg);
+      border: 1px solid var(--ui-border);
+      white-space: nowrap;
+      flex-shrink: 0;
+      align-self: center;
+    }
+
     .clarity-badge {
       font-family: var(--font-mono);
       font-size: 10.5px;
@@ -923,7 +941,7 @@
     }
 
     .side-drawer.right {
-      width: 336px;
+      width: 356px;
       border-right: none;
       border-left: 1px solid var(--ui-border);
     }
@@ -2174,6 +2192,11 @@
         max-width: 84px;
       }
 
+      .doc-format-badge {
+        font-size: 8.5px;
+        padding: 1.5px 4.5px;
+      }
+
       .btn-pill-appearance .btn-label {
         display: none;
       }
@@ -2320,6 +2343,11 @@
       border-radius: 999px;
       border: none;
       background: var(--glass-well);
+      box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    }
+
+    .doc-format-badge {
+      border: none;
       box-shadow: inset 0 0 0 0.5px var(--glass-edge);
     }
 
@@ -2568,14 +2596,40 @@
     .side-drawer {
       margin: 4px 0 12px 12px;
       height: calc(100% - 16px);
+      max-width: calc((100vw - 24px) / var(--ui-scale, 1));
       border-radius: 24px;
       overflow: hidden;
       background: var(--glass-spec), var(--glass-tint-strong);
+      zoom: var(--ui-scale, 1);
     }
 
     .side-drawer.right {
+      width: min(356px, calc((100vw - 24px) / var(--ui-scale, 1)));
       margin: 4px 12px 12px 0;
       border-left: none;
+    }
+
+    .topbar,
+    .bottombar,
+    .floating-panel,
+    .zoom-popover {
+      zoom: var(--ui-scale, 1);
+    }
+
+    .bottombar {
+      max-width: calc((100vw - 24px) / var(--ui-scale, 1));
+    }
+
+    #uiScaleSelector {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 2px;
+    }
+
+    #uiScaleSelector .seg-tab {
+      padding: 5px 4px;
+      min-width: 0;
+      text-align: center;
     }
 
     .drawer-top,
@@ -2612,12 +2666,15 @@
 
     .underline-tab {
       flex: 1;
+      min-width: 0;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      padding: 7px 6px;
+      gap: 3px;
+      padding: 7px 4px;
       margin: 0;
+      white-space: nowrap;
+      font-size: 11.5px;
     }
 
     .underline-tab::after {
@@ -3073,7 +3130,7 @@
         <line x1="12" y1="18" x2="12" y2="12"></line>
         <polyline points="9 15 12 12 15 15"></polyline>
       </svg>
-      <span data-i18n="drop.hint">松手以在页间 PDF 中打开文档</span>
+      <span data-i18n="drop.hint">松手以在页间中打开文档</span>
     </div>
 
     <!-- Minimal Editorial Topbar -->
@@ -3089,15 +3146,16 @@
         <span class="v-divider" aria-hidden="true"></span>
         <div class="doc-meta">
           <h1 class="doc-title doc-title-loading" id="docTitle" title="正在加载文档…">正在加载文档…</h1>
+          <span class="doc-format-badge hidden" id="docFormatBadge"></span>
           <span class="doc-pages" id="docPagesBadge">· —</span>
         </div>
         <span class="clarity-badge" id="clarityBadge" data-i18n-title="clarity.badgeTitle" title="HiDPI 物理像素渲染比例">2× HiDPI</span>
       </div>
 
       <div class="action-cluster" role="toolbar" data-i18n-aria="toolbar.aria" aria-label="阅读器工具栏">
-        <input type="file" id="fileInput" accept=".pdf,application/pdf" class="hidden" />
+        <input type="file" id="fileInput" accept=".pdf,.epub,.docx,.docm,.fb2,.md,.markdown,.mdown,.html,.htm,.xhtml,.svg,.cbz,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,application/pdf,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-word.document.macroEnabled.12,application/x-fictionbook+xml,text/markdown,text/html,application/xhtml+xml,image/svg+xml,application/vnd.comicbook+zip,application/x-cbz,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff" class="hidden" />
 
-        <button class="btn icon-only" id="openMenuBtn" data-i18n-title="toolbar.openTitle" data-i18n-aria="toolbar.openAria" title="打开 PDF / 最近阅读 (Ctrl/⌘+O)" aria-label="打开 PDF" aria-expanded="false">
+        <button class="btn icon-only" id="openMenuBtn" data-i18n-title="toolbar.openTitle" data-i18n-aria="toolbar.openAria" title="打开文档 / 最近阅读 (Ctrl/⌘+O)" aria-label="打开文档" aria-expanded="false">
           <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
           </svg>
@@ -3171,7 +3229,7 @@
     </header>
 
     <!-- Open Document / Recent Popover -->
-    <div class="floating-panel" id="openPopover" role="dialog" data-i18n-aria="open.aria" aria-label="打开 PDF 文档">
+    <div class="floating-panel" id="openPopover" role="dialog" data-i18n-aria="open.aria" aria-label="打开文档">
       <div class="panel-title-row">
         <h2 class="panel-title" data-i18n="open.title">打开文档</h2>
         <button class="btn icon-only btn-sm" id="closeOpenPopoverBtn" data-i18n-aria="common.close" aria-label="关闭">
@@ -3186,16 +3244,16 @@
         <button class="connection-switch-btn" id="toggleServerFormBtn" type="button" data-i18n="open.switchServer">切换</button>
       </div>
       <div class="row-flex">
-        <button class="btn btn-accent" id="openFileBtn" style="flex:1;" data-i18n="open.chooseFile">选择本地 PDF</button>
+        <button class="btn btn-accent" id="openFileBtn" style="flex:1;" data-i18n="open.chooseFile">选择本地文档</button>
         <button class="btn outlined" id="openSampleBtn" data-i18n="open.sample">内置示例</button>
       </div>
       <div class="row-flex">
-        <label class="sr-only" for="pathInput" data-i18n="open.pathPlaceholder">本地 PDF 绝对路径</label>
-        <input type="text" id="pathInput" class="input-field" data-i18n-placeholder="open.pathPlaceholder" placeholder="输入本地 PDF 绝对路径…" style="flex:1;" />
+        <label class="sr-only" for="pathInput" data-i18n="open.pathPlaceholder">本地文档绝对路径</label>
+        <input type="text" id="pathInput" class="input-field" data-i18n-placeholder="open.pathPlaceholder" placeholder="输入本地文档绝对路径…" style="flex:1;" />
         <button class="btn outlined" id="openPathBtn" data-i18n="open.loadPath">载入</button>
       </div>
       <div class="demo-mode-note hidden" id="demoModeNote" data-i18n="open.demoModeNote">
-        当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。
+        当前为演示模式，打开本地文档需要连接本地 HTTP MCP 服务或在宿主应用中运行。
       </div>
       <div id="standaloneServerBox" class="standalone-server-box hidden">
         <div class="section-hint" data-i18n="open.mcpHint">本地 MCP HTTP 连接</div>
@@ -3417,55 +3475,24 @@
             </button>
           </div>
           <div class="underline-tabs" role="tablist" data-i18n-aria="appearance.tabsAria" aria-label="外观分类">
-            <button class="underline-tab active" id="tabAppInk" role="tab" aria-selected="true" aria-controls="appTabInk" tabindex="0" data-apptab="ink">
+            <button class="underline-tab active" id="tabAppBg" role="tab" aria-selected="true" aria-controls="appTabBg" tabindex="0" data-apptab="bg">
+              <span data-i18n="appearance.tabBg">背景</span> <span class="count">24</span>
+            </button>
+            <button class="underline-tab" id="tabAppInk" role="tab" aria-selected="false" aria-controls="appTabInk" tabindex="-1" data-apptab="ink">
               <span data-i18n="appearance.tabInk">纸墨</span> <span class="count">15</span>
             </button>
-            <button class="underline-tab" id="tabAppBg" role="tab" aria-selected="false" aria-controls="appTabBg" tabindex="-1" data-apptab="bg">
-              <span data-i18n="appearance.tabBg">背景</span> <span class="count">24</span>
+            <button class="underline-tab" id="tabAppClarity" role="tab" aria-selected="false" aria-controls="appTabClarity" tabindex="-1" data-apptab="clarity">
+              <span data-i18n="appearance.tabClarity">清晰</span>
+            </button>
+            <button class="underline-tab" id="tabAppInterface" role="tab" aria-selected="false" aria-controls="appTabInterface" tabindex="-1" data-apptab="interface">
+              <span data-i18n="appearance.tabInterface">界面</span>
             </button>
           </div>
         </div>
 
         <div class="drawer-body">
-          <!-- Tab: 15 Paper-Ink Themes + Custom Paper-Ink -->
-          <div id="appTabInk" role="tabpanel" aria-labelledby="tabAppInk" style="display:flex;flex-direction:column;gap:16px;">
-            <div>
-              <div class="section-head">
-                <h3 class="section-label" data-i18n="appearance.paperInkSection">页面纸墨</h3>
-                <span class="section-hint">15 PRESETS</span>
-              </div>
-              <div class="ink-grid" id="inkGrid"></div>
-            </div>
-
-            <div>
-              <div class="section-head">
-                <h3 class="section-label" data-i18n="appearance.customInkSection">自定义纸墨</h3>
-                <span class="section-hint">CUSTOM</span>
-              </div>
-              <div class="custom-ink-box" id="customInkPreview">
-                <div class="custom-ink-aa">Aa</div>
-                <div class="ink-lines">
-                  <div class="ink-line" id="customLine1"></div>
-                  <div class="ink-line short" id="customLine2"></div>
-                </div>
-              </div>
-              <div class="color-pickers-row">
-                <label class="color-picker-item">
-                  <span data-i18n="appearance.paperColor">纸张</span>
-                  <input type="color" id="customPaperPicker" class="color-swatch-input" value="#FAF3E0" />
-                  <span class="hex-code" id="customPaperHex">#FAF3E0</span>
-                </label>
-                <label class="color-picker-item">
-                  <span data-i18n="appearance.inkColor">文字</span>
-                  <input type="color" id="customInkPicker" class="color-swatch-input" value="#2B2118" />
-                  <span class="hex-code" id="customInkHex">#2B2118</span>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <!-- Tab: 24 Reading Backgrounds + Custom Background -->
-          <div id="appTabBg" class="hidden" role="tabpanel" aria-labelledby="tabAppBg" style="display:flex;flex-direction:column;gap:14px;">
+          <!-- Tab 1: 24 Reading Backgrounds + Custom Background -->
+          <div id="appTabBg" role="tabpanel" aria-labelledby="tabAppBg" style="display:flex;flex-direction:column;gap:14px;">
             <div>
               <div class="section-head">
                 <h3 class="section-label" data-i18n="appearance.bgSection">阅读背景</h3>
@@ -3506,79 +3533,165 @@
                 </div>
                 <input type="range" id="blurSlider" min="0" max="16" step="1" value="0" data-i18n-aria="appearance.blur" aria-label="背景虚化" />
               </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: 15 Paper-Ink Themes + Custom Paper-Ink -->
+          <div id="appTabInk" class="hidden" role="tabpanel" aria-labelledby="tabAppInk" style="display:flex;flex-direction:column;gap:16px;">
+            <div class="control-card" style="padding:9px 12px;">
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title" data-i18n="clarity.smartImagesQuick">智能保图</span>
+                  <span class="switch-desc" data-i18n="clarity.smartImagesQuickDesc">保护图表与照片原色</span>
+                </span>
+                <input type="checkbox" id="preserveImagesQuickToggle" class="switch-input" checked />
+              </label>
+            </div>
+
+            <div>
+              <div class="section-head">
+                <h3 class="section-label" data-i18n="appearance.paperInkSection">页面纸墨</h3>
+                <span class="section-hint">15 PRESETS</span>
+              </div>
+              <div class="ink-grid" id="inkGrid"></div>
+            </div>
+
+            <div>
+              <div class="section-head">
+                <h3 class="section-label" data-i18n="appearance.customInkSection">自定义纸墨</h3>
+                <span class="section-hint">CUSTOM</span>
+              </div>
+              <div class="custom-ink-box" id="customInkPreview">
+                <div class="custom-ink-aa">Aa</div>
+                <div class="ink-lines">
+                  <div class="ink-line" id="customLine1"></div>
+                  <div class="ink-line short" id="customLine2"></div>
+                </div>
+              </div>
+              <div class="color-pickers-row">
+                <label class="color-picker-item">
+                  <span data-i18n="appearance.paperColor">纸张</span>
+                  <input type="color" id="customPaperPicker" class="color-swatch-input" value="#FAF3E0" />
+                  <span class="hex-code" id="customPaperHex">#FAF3E0</span>
+                </label>
+                <label class="color-picker-item">
+                  <span data-i18n="appearance.inkColor">文字</span>
+                  <input type="color" id="customInkPicker" class="color-swatch-input" value="#2B2118" />
+                  <span class="hex-code" id="customInkHex">#2B2118</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Clarity & Smart Images -->
+          <div id="appTabClarity" class="hidden" role="tabpanel" aria-labelledby="tabAppClarity" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="control-card">
+              <div class="section-head" style="margin-bottom:0;">
+                <h3 class="section-label" data-i18n="clarity.section">清晰度与护图</h3>
+                <span class="section-hint">CLARITY</span>
+              </div>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title" data-i18n="clarity.preserveImages">智能图像保护</span>
+                  <span class="switch-desc" data-i18n="clarity.preserveImagesDesc">深色与纸墨主题下保留图表/照片原色</span>
+                </span>
+                <input type="checkbox" id="preserveImagesToggle" class="switch-input" checked />
+              </label>
+              <label class="switch-row" id="adaptiveDiagramsRow">
+                <span class="switch-copy">
+                  <span class="switch-title" data-i18n="clarity.adaptiveDiagrams">柔化图表白底</span>
+                  <span class="switch-desc" data-i18n="clarity.adaptiveDiagramsDesc">柔化折线图/柱状图白底以融入深色纸面</span>
+                </span>
+                <input type="checkbox" id="adaptiveDiagramsToggle" class="switch-input" />
+              </label>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span data-i18n="clarity.contrast">画面对比度</span>
+                  <span class="slider-val" id="contrastVal">100%</span>
+                </div>
+                <input type="range" id="contrastSlider" min="70" max="150" step="5" value="100" data-i18n-aria="clarity.contrast" aria-label="画面对比度" />
+              </div>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span data-i18n="clarity.gamma">伽马曲线</span>
+                  <span class="slider-val" id="gammaVal">1.00</span>
+                </div>
+                <input type="range" id="gammaSlider" min="70" max="140" step="5" value="100" data-i18n-aria="clarity.gamma" aria-label="伽马曲线" />
+              </div>
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span data-i18n="clarity.sharpen">文字锐度</span>
+                  <span class="slider-val" id="sharpenVal">0%</span>
+                </div>
+                <input type="range" id="sharpenSlider" min="0" max="100" step="5" value="0" data-i18n-aria="clarity.sharpen" aria-label="文字锐度" />
+              </div>
+              <div class="row-flex" style="justify-content:flex-end;">
+                <button type="button" class="btn outlined btn-sm" id="resetClarityBtn" data-i18n="clarity.resetClarity">重置清晰度参数</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 4: Interface (Tone, Language, Interface Scale, Keyboard Shortcuts) -->
+          <div id="appTabInterface" class="hidden" role="tabpanel" aria-labelledby="tabAppInterface" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="control-card" style="padding:10px 12px;">
               <div class="slider-head">
-                <label for="uiToneSelect" data-i18n="appearance.uiTone">界面文字色调</label>
+                <label for="uiToneSelect" class="section-label" data-i18n="appearance.uiTone">界面文字色调</label>
                 <select id="uiToneSelect" class="select-field" style="padding:4px 8px;font-size:11.5px;">
                   <option value="auto" data-i18n="appearance.toneAuto">自动适配</option>
-                  <option value="dark" data-i18n="appearance.toneDark">浅色文字（配深背景）</option>
                   <option value="light" data-i18n="appearance.toneLight">深色文字（配浅背景）</option>
+                  <option value="dark" data-i18n="appearance.toneDark">浅色文字（配深背景）</option>
                 </select>
               </div>
             </div>
-          </div>
 
-          <!-- Always-Accessible Clarity & Smart Image Controls -->
-          <div class="control-card">
-            <div class="section-head" style="margin-bottom:0;">
-              <h3 class="section-label" data-i18n="clarity.section">清晰度与护图</h3>
-              <span class="section-hint">CLARITY</span>
+            <!-- Compact Language Selector (中文 / English) -->
+            <div class="control-card" style="padding:10px 12px;">
+              <div class="row-flex" style="justify-content:space-between;align-items:center;gap:10px;">
+                <span class="section-label" data-i18n="lang.label">界面语言</span>
+                <div class="segmented-tabs" id="langSelector" role="group" data-i18n-aria="lang.aria" aria-label="界面语言" style="flex:0 0 auto;min-width:136px;">
+                  <button type="button" class="seg-tab active" data-lang="zh-CN" lang="zh-CN" aria-pressed="true">中文</button>
+                  <button type="button" class="seg-tab" data-lang="en" lang="en" aria-pressed="false">English</button>
+                </div>
+              </div>
             </div>
-            <label class="switch-row">
-              <span class="switch-copy">
-                <span class="switch-title" data-i18n="clarity.preserveImages">智能图像保护</span>
-                <span class="switch-desc" data-i18n="clarity.preserveImagesDesc">深色与纸墨主题下保留图表/照片原色</span>
-              </span>
-              <input type="checkbox" id="preserveImagesToggle" class="switch-input" checked />
-            </label>
-            <div class="slider-block">
+
+            <!-- Interface Scale Selector (100% / 125% / 150% / 200%) -->
+            <div class="control-card" style="padding:10px 12px;">
+              <div class="section-head" style="margin-bottom:6px;">
+                <span class="section-label" data-i18n="interface.scale">界面缩放</span>
+                <span class="section-hint" id="uiScaleVal">100%</span>
+              </div>
+              <div class="segmented-tabs" id="uiScaleSelector" role="group" data-i18n-aria="interface.scaleAria" aria-label="界面缩放">
+                <button type="button" class="seg-tab active" data-uiscale="1" aria-pressed="true">100%</button>
+                <button type="button" class="seg-tab" data-uiscale="1.25" aria-pressed="false">125%</button>
+                <button type="button" class="seg-tab" data-uiscale="1.5" aria-pressed="false">150%</button>
+                <button type="button" class="seg-tab" data-uiscale="2" aria-pressed="false">200%</button>
+              </div>
+            </div>
+
+            <!-- Keyboard Shortcuts Accessibility Controls -->
+            <div class="control-card" id="shortcutsControlCard">
+              <div class="section-head" style="margin-bottom:0;">
+                <h3 class="section-label" data-i18n="shortcuts.section">键盘快捷键</h3>
+                <span class="section-hint">SHORTCUTS</span>
+              </div>
+              <label class="switch-row">
+                <span class="switch-copy">
+                  <span class="switch-title" data-i18n="shortcuts.enableSingleKey">启用单键快捷键</span>
+                  <span class="switch-desc" data-i18n="shortcuts.enableSingleKeyDesc">关闭后停用裸字符键，避免语音输入误触</span>
+                </span>
+                <input type="checkbox" id="singleKeyShortcutsToggle" class="switch-input" checked />
+              </label>
               <div class="slider-head">
-                <span data-i18n="clarity.contrast">画面对比度</span>
-                <span class="slider-val" id="contrastVal">100%</span>
+                <label for="shortcutModeSelect" data-i18n="shortcuts.triggerMode">触发方式</label>
+                <select id="shortcutModeSelect" class="select-field" data-i18n-aria="shortcuts.modeAria" aria-label="单键快捷键模式" style="padding:4px 8px;font-size:11.5px;">
+                  <option value="on" data-i18n="shortcuts.modeOn">直接单键 (默认)</option>
+                  <option value="modifier" data-i18n="shortcuts.modeModifier">组合键 (需按 Alt+Shift)</option>
+                  <option value="off" data-i18n="shortcuts.modeOff">全部关闭</option>
+                </select>
               </div>
-              <input type="range" id="contrastSlider" min="70" max="150" step="5" value="100" data-i18n-aria="clarity.contrast" aria-label="画面对比度" />
+              <span class="switch-desc" data-i18n="shortcuts.rulerHint">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
             </div>
-            <div class="slider-block">
-              <div class="slider-head">
-                <span data-i18n="clarity.sharpen">文字锐度</span>
-                <span class="slider-val" id="sharpenVal">0%</span>
-              </div>
-              <input type="range" id="sharpenSlider" min="0" max="100" step="5" value="0" data-i18n-aria="clarity.sharpen" aria-label="文字锐度" />
-            </div>
-          </div>
-
-          <!-- Compact Language Selector (中文 / English) -->
-          <div class="control-card" style="padding:10px 12px;">
-            <div class="row-flex" style="justify-content:space-between;align-items:center;gap:10px;">
-              <span class="section-label" data-i18n="lang.label">界面语言</span>
-              <div class="segmented-tabs" id="langSelector" role="group" data-i18n-aria="lang.aria" aria-label="界面语言" style="flex:0 0 auto;min-width:136px;">
-                <button type="button" class="seg-tab active" data-lang="zh-CN" lang="zh-CN" aria-pressed="true">中文</button>
-                <button type="button" class="seg-tab" data-lang="en" lang="en" aria-pressed="false">English</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Keyboard Shortcuts Accessibility Controls -->
-          <div class="control-card" id="shortcutsControlCard">
-            <div class="section-head" style="margin-bottom:0;">
-              <h3 class="section-label" data-i18n="shortcuts.section">键盘快捷键</h3>
-              <span class="section-hint">SHORTCUTS</span>
-            </div>
-            <label class="switch-row">
-              <span class="switch-copy">
-                <span class="switch-title" data-i18n="shortcuts.enableSingleKey">启用单键快捷键</span>
-                <span class="switch-desc" data-i18n="shortcuts.enableSingleKeyDesc">关闭后停用裸字符键，避免语音输入误触</span>
-              </span>
-              <input type="checkbox" id="singleKeyShortcutsToggle" class="switch-input" checked />
-            </label>
-            <div class="slider-head">
-              <label for="shortcutModeSelect" data-i18n="shortcuts.triggerMode">触发方式</label>
-              <select id="shortcutModeSelect" class="select-field" data-i18n-aria="shortcuts.modeAria" aria-label="单键快捷键模式" style="padding:4px 8px;font-size:11.5px;">
-                <option value="on" data-i18n="shortcuts.modeOn">直接单键 (默认)</option>
-                <option value="modifier" data-i18n="shortcuts.modeModifier">组合键 (需按 Alt+Shift)</option>
-                <option value="off" data-i18n="shortcuts.modeOff">全部关闭</option>
-              </select>
-            </div>
-            <span class="switch-desc" data-i18n="shortcuts.rulerHint">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
           </div>
         </div>
 
@@ -3752,13 +3865,14 @@
           'doc.demoFileName': '安静的力量 · 页间示例.pdf',
           'doc.untitled': '未命名文档.pdf',
           'doc.pagesBadge': '· {count} 页',
+          'doc.formatBadgeTitle': '文档格式：{format}',
           'brand.name': '页间',
-          'drop.hint': '松手以在页间 PDF 中打开文档',
+          'drop.hint': '松手以在页间中打开文档',
           'common.close': '关闭',
           'common.cancel': '取消',
           'toolbar.aria': '阅读器工具栏',
-          'toolbar.openTitle': '打开 PDF / 最近阅读 (Ctrl/⌘+O)',
-          'toolbar.openAria': '打开 PDF',
+          'toolbar.openTitle': '打开文档 / 最近阅读 (Ctrl/⌘+O)',
+          'toolbar.openAria': '打开文档',
           'toolbar.searchTitle': '全文搜索 (Ctrl/⌘+F)',
           'toolbar.searchAria': '全文搜索',
           'toolbar.drawerTitle': '目录 / 缩略图 / 笔记 (T)',
@@ -3779,7 +3893,7 @@
           'more.aria': '更多阅读操作',
           'more.title': '更多操作',
           'more.closeAria': '关闭更多操作',
-          'open.aria': '打开 PDF 文档',
+          'open.aria': '打开文档',
           'open.title': '打开文档',
           'open.connectedLocal': '已连接本地服务',
           'open.connectedSameOriginDefault': '已连接本地服务 · 同源 /mcp',
@@ -3787,11 +3901,11 @@
           'open.connectedRemote': '已连接本地服务 · {endpoint}',
           'open.switchServer': '切换',
           'open.collapseServer': '收起',
-          'open.chooseFile': '选择本地 PDF',
+          'open.chooseFile': '选择本地文档',
           'open.sample': '内置示例',
-          'open.pathPlaceholder': '输入本地 PDF 绝对路径…',
+          'open.pathPlaceholder': '输入本地文档绝对路径…',
           'open.loadPath': '载入',
-          'open.demoModeNote': '当前为演示模式，打开本地 PDF 需要连接本地 HTTP MCP 服务或在宿主应用中运行。',
+          'open.demoModeNote': '当前为演示模式，打开本地文档需要连接本地 HTTP MCP 服务或在宿主应用中运行。',
           'open.mcpHint': '本地 MCP HTTP 连接（可选）',
           'open.mcpUrlLabel': '本地 MCP HTTP 地址',
           'open.connect': '连接',
@@ -3921,15 +4035,15 @@
           'stageError.retryRender': '重试渲染',
           'stageError.openDocFailed': '文档打开失败',
           'stageError.retryOpen': '重试打开',
-          'stageError.cannotReadLocal': '无法读取本地 PDF',
-          'stageError.emptyFile': '文件「{fileName}」为空（0 字节），无法作为 PDF 打开。',
-          'stageError.reselectPdf': '重新选择 PDF',
-          'stageError.fileTooLargeTitle': '本地 PDF 超出大小限制',
-          'stageError.fileTooLargeMsg': '文件「{fileName}」大小为 {sizeMb} MB，超过浏览器传输上限（{limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的 PDF 文件。',
-          'stageError.readFailedTitle': '本地 PDF 读取失败',
+          'stageError.cannotReadLocal': '无法读取本地文档',
+          'stageError.emptyFile': '文件「{fileName}」为空（0 字节），无法作为文档打开。',
+          'stageError.reselectPdf': '重新选择文档',
+          'stageError.fileTooLargeTitle': '本地文档超出大小限制',
+          'stageError.fileTooLargeMsg': '文件「{fileName}」大小为 {sizeMb} MB，超过浏览器传输上限（{limitMb} MB）。请改用「打开文档 → 服务器文件路径」打开，或选择更小的文档文件。',
+          'stageError.readFailedTitle': '本地文档读取失败',
           'stageError.readFailedMsg': '读取本地文件「{fileName}」失败{detail}。请确认文件未被移动或权限受限，然后重试。',
           'stageError.retryRead': '重试读取',
-          'stageError.readCancelledTitle': '本地 PDF 读取已取消',
+          'stageError.readCancelledTitle': '本地文档读取已取消',
           'stageError.readCancelledMsg': '文件「{fileName}」读取被中断。',
           'stageError.readStartFailedMsg': '无法开始读取「{fileName}」：{error}',
           'page.regionLabel': '第 {page} 页，共 {total} 页',
@@ -3948,6 +4062,8 @@
           'appearance.tabsAria': '外观分类',
           'appearance.tabInk': '纸墨',
           'appearance.tabBg': '背景',
+          'appearance.tabClarity': '清晰',
+          'appearance.tabInterface': '界面',
           'appearance.paperInkSection': '页面纸墨',
           'appearance.customInkSection': '自定义纸墨',
           'appearance.paperColor': '纸张',
@@ -3978,10 +4094,18 @@
           'bgGroup.texture': '纹理',
           'bgGroup.atmosphere': '氛围',
           'clarity.section': '清晰度与护图',
+          'clarity.smartImagesQuick': '智能保图',
+          'clarity.smartImagesQuickDesc': '保护图表与照片原色',
           'clarity.preserveImages': '智能图像保护',
           'clarity.preserveImagesDesc': '深色与纸墨主题下保留图表/照片原色',
+          'clarity.adaptiveDiagrams': '柔化图表白底',
+          'clarity.adaptiveDiagramsDesc': '柔化折线图/柱状图白底以融入深色纸面',
           'clarity.contrast': '画面对比度',
+          'clarity.gamma': '伽马曲线',
           'clarity.sharpen': '文字锐度',
+          'clarity.resetClarity': '重置清晰度参数',
+          'interface.scale': '界面缩放',
+          'interface.scaleAria': '界面缩放',
           'clarity.badgeTitle': 'HiDPI 物理像素渲染比例',
           'clarity.badgeExact': '{w}×{h} 物理像素 ({dpr} DPR · 1:1 精确对齐)',
           'clarity.badgePreview': '{w}×{h} 物理像素 ({dpr} DPR · 缩放预览中)',
@@ -4032,11 +4156,12 @@
           'password.submit': '解锁并打开',
           'status.hostCancelled': '主机已取消文档加载请求',
           'status.receivingParams': '正在接收文档参数…',
-          'status.parsingPdf': '正在解析 PDF 文档…',
+          'status.parsingPdf': '正在打开文档…',
           'status.renderingSingle': '正在高清渲染第 {page} / {total} 页…',
           'status.renderingDual': '正在高清渲染第 {pageA}–{pageB} / {total} 页…',
-          'status.selectValidPdf': '请选择有效的 PDF 文件 (.pdf)',
-          'status.demoNoLocal': '独立演示模式下无法本地解码 PDF；请在「打开文档」中连接本地 MCP HTTP 服务，或在宿主中运行。',
+          'status.selectValidPdf': '请选择受支持的文档格式（PDF、EPUB、DOCX、FB2、Markdown、HTML、SVG、CBZ 或图片）',
+          'status.demoNoLocal': '独立演示模式下无法本地解码文档；请在「打开文档」中连接本地 MCP HTTP 服务，或在宿主中运行。',
+          'status.missingGlyphs': '{count} 个字没有可用的字体，页面上会留空',
           'status.readingFile': '正在读取 {fileName}…',
           'status.connecting': '正在连接服务…',
           'status.zenEntered': '已进入禅定全屏模式（移至顶部唤出工具栏，按 F 或 Esc 退出）',
@@ -4096,13 +4221,14 @@
           'doc.demoFileName': 'The Power of Quiet · Sample.pdf',
           'doc.untitled': 'Untitled.pdf',
           'doc.pagesBadge': '· {count} pp',
+          'doc.formatBadgeTitle': 'Document format: {format}',
           'brand.name': 'Yejian',
-          'drop.hint': 'Drop PDF to open in Yejian Reader',
+          'drop.hint': 'Drop a document to open in Yejian Reader',
           'common.close': 'Close',
           'common.cancel': 'Cancel',
           'toolbar.aria': 'Reader toolbar',
-          'toolbar.openTitle': 'Open PDF / Recent (Ctrl/⌘+O)',
-          'toolbar.openAria': 'Open PDF',
+          'toolbar.openTitle': 'Open document / Recent (Ctrl/⌘+O)',
+          'toolbar.openAria': 'Open document',
           'toolbar.searchTitle': 'Search document (Ctrl/⌘+F)',
           'toolbar.searchAria': 'Search document',
           'toolbar.drawerTitle': 'Outline / Thumbnails / Notes (T)',
@@ -4123,7 +4249,7 @@
           'more.aria': 'More reading actions',
           'more.title': 'More Actions',
           'more.closeAria': 'Close more actions',
-          'open.aria': 'Open PDF document',
+          'open.aria': 'Open document',
           'open.title': 'Open Document',
           'open.connectedLocal': 'Connected to local server',
           'open.connectedSameOriginDefault': 'Connected to local server · same-origin /mcp',
@@ -4131,11 +4257,11 @@
           'open.connectedRemote': 'Connected to local server · {endpoint}',
           'open.switchServer': 'Switch',
           'open.collapseServer': 'Hide',
-          'open.chooseFile': 'Choose PDF',
+          'open.chooseFile': 'Choose Document',
           'open.sample': 'Sample',
-          'open.pathPlaceholder': 'Enter absolute local PDF path…',
+          'open.pathPlaceholder': 'Enter absolute local document path…',
           'open.loadPath': 'Open',
-          'open.demoModeNote': 'Demo mode is active. Connect a local HTTP MCP server or run inside an MCP host to open local PDFs.',
+          'open.demoModeNote': 'Demo mode is active. Connect a local HTTP MCP server or run inside an MCP host to open local documents.',
           'open.mcpHint': 'Local MCP HTTP server (optional)',
           'open.mcpUrlLabel': 'Local MCP HTTP URL',
           'open.connect': 'Connect',
@@ -4265,15 +4391,15 @@
           'stageError.retryRender': 'Retry render',
           'stageError.openDocFailed': 'Failed to open document',
           'stageError.retryOpen': 'Retry open',
-          'stageError.cannotReadLocal': 'Cannot read local PDF',
-          'stageError.emptyFile': 'File "{fileName}" is empty (0 bytes) and cannot be opened as a PDF.',
-          'stageError.reselectPdf': 'Choose another PDF',
-          'stageError.fileTooLargeTitle': 'Local PDF exceeds size limit',
-          'stageError.fileTooLargeMsg': 'File "{fileName}" is {sizeMb} MB, exceeding the browser transfer limit ({limitMb} MB). Open it via "Open Document → server file path" or choose a smaller PDF.',
-          'stageError.readFailedTitle': 'Failed to read local PDF',
+          'stageError.cannotReadLocal': 'Cannot read local document',
+          'stageError.emptyFile': 'File "{fileName}" is empty (0 bytes) and cannot be opened as a document.',
+          'stageError.reselectPdf': 'Choose another document',
+          'stageError.fileTooLargeTitle': 'Local document exceeds size limit',
+          'stageError.fileTooLargeMsg': 'File "{fileName}" is {sizeMb} MB, exceeding the browser transfer limit ({limitMb} MB). Open it via "Open Document → server file path" or choose a smaller document.',
+          'stageError.readFailedTitle': 'Failed to read local document',
           'stageError.readFailedMsg': 'Failed to read local file "{fileName}"{detail}. Verify the file was not moved and permissions allow reading, then try again.',
           'stageError.retryRead': 'Retry read',
-          'stageError.readCancelledTitle': 'Local PDF read cancelled',
+          'stageError.readCancelledTitle': 'Local document read cancelled',
           'stageError.readCancelledMsg': 'Reading file "{fileName}" was interrupted.',
           'stageError.readStartFailedMsg': 'Could not start reading "{fileName}": {error}',
           'page.regionLabel': 'Page {page} of {total}',
@@ -4290,8 +4416,10 @@
           'appearance.subtitle': 'Background and ink, each a scene.',
           'appearance.closeAria': 'Close appearance panel',
           'appearance.tabsAria': 'Appearance tabs',
-          'appearance.tabInk': 'Paper & Ink',
-          'appearance.tabBg': 'Scenes',
+          'appearance.tabInk': 'Ink',
+          'appearance.tabBg': 'Backdrop',
+          'appearance.tabClarity': 'Clarity',
+          'appearance.tabInterface': 'Interface',
           'appearance.paperInkSection': 'Paper & Ink',
           'appearance.customInkSection': 'Custom Paper & Ink',
           'appearance.paperColor': 'Paper',
@@ -4322,10 +4450,18 @@
           'bgGroup.texture': 'Texture',
           'bgGroup.atmosphere': 'Atmosphere',
           'clarity.section': 'Clarity & Images',
+          'clarity.smartImagesQuick': 'Smart images',
+          'clarity.smartImagesQuickDesc': 'Keep original colors',
           'clarity.preserveImages': 'Smart Image Preservation',
           'clarity.preserveImagesDesc': 'Keep charts & photos vivid in dark or tinted themes',
+          'clarity.adaptiveDiagrams': 'Adaptive diagrams',
+          'clarity.adaptiveDiagramsDesc': 'Soften white chart backgrounds into dark paper',
           'clarity.contrast': 'Contrast',
+          'clarity.gamma': 'Gamma',
           'clarity.sharpen': 'Sharpness',
+          'clarity.resetClarity': 'Reset clarity',
+          'interface.scale': 'Interface scale',
+          'interface.scaleAria': 'Interface scale',
           'clarity.badgeTitle': 'HiDPI physical pixel render ratio',
           'clarity.badgeExact': '{w}×{h} physical px ({dpr} DPR · 1:1 exact)',
           'clarity.badgePreview': '{w}×{h} physical px ({dpr} DPR · preview)',
@@ -4376,11 +4512,12 @@
           'password.submit': 'Unlock & Open',
           'status.hostCancelled': 'The host cancelled the document request.',
           'status.receivingParams': 'Receiving document details…',
-          'status.parsingPdf': 'Opening PDF document…',
+          'status.parsingPdf': 'Opening document…',
           'status.renderingSingle': 'Rendering page {page} / {total}…',
           'status.renderingDual': 'Rendering pages {pageA}–{pageB} / {total}…',
-          'status.selectValidPdf': 'Please select a valid PDF file (.pdf).',
-          'status.demoNoLocal': 'Local PDF files cannot be decoded in standalone demo mode. Connect a local MCP HTTP server in Open Document, or run inside an MCP host.',
+          'status.selectValidPdf': 'Unsupported format. Choose PDF, EPUB, DOCX, FB2, Markdown, HTML, SVG, CBZ, or an image.',
+          'status.demoNoLocal': 'Local documents cannot be decoded in standalone demo mode. Connect a local MCP HTTP server in Open Document, or run inside an MCP host.',
+          'status.missingGlyphs': 'No font for {count} characters; they are blank on the page',
           'status.readingFile': 'Reading {fileName}…',
           'status.connecting': 'Connecting to server…',
           'status.zenEntered': 'Entered Zen fullscreen (hover top edge for toolbar, press F or Esc to exit)',
@@ -4998,6 +5135,8 @@
         useSample: true,
         fileName: '',
         fileSizeBytes: 0,
+        sourceFormat: 'PDF',
+        missingGlyphs: 0,
         totalPages: 0,
         page: 1,
         password: null,
@@ -5027,12 +5166,15 @@
         customInkColor: '#2B2118',
 
         preserveImages: true,
+        smartDiagramAdaptive: false,
         contrast: 100, // 70..150 (%)
+        gamma: 100, // 70..140 (0.70..1.40)
         sharpen: 0, // 0..100 (%)
+        uiScale: 1, // 1.0..2.0
 
         // Panels & data
         leftTab: 'thumbs', // 'thumbs' | 'outline' | 'notes'
-        appTab: 'ink', // 'ink' | 'bg'
+        appTab: 'bg', // 'bg' | 'ink' | 'clarity' | 'interface'
         recentDocs: [],
         outline: [],
         bookmarks: [],
@@ -5159,7 +5301,7 @@
         if (isUnsupportedToolError(err)) return false;
         if (err.code === -32602) {
           const msg = String(err.message || '');
-          return /invalid|too_big|maximum|zoom|unrecognized|unknown field|additional|unexpected|schema|validation|paper_ink|dpr|scale_factor|target_width|target_height|preserve_images|contrast|sharpen|rotation|format|webp/i.test(
+          return /invalid|too_big|maximum|zoom|unrecognized|unknown field|additional|unexpected|schema|validation|paper_ink|dpr|scale_factor|target_width|target_height|preserve_images|smart_diagram_adaptive|contrast|gamma|sharpen|rotation|format|webp/i.test(
             msg
           );
         }
@@ -6061,6 +6203,8 @@
             docKey: DEMO_DOC_KEY,
             fileName: t('doc.demoFileName'),
             fileSizeBytes: 204800,
+            sourceFormat: 'PDF',
+            missingGlyphs: 0,
             pageCount: 4,
             metadata: { title: t('doc.demoFileName'), author: 'Yejian PDF' },
             outline: DEMO_OUTLINE,
@@ -6679,7 +6823,9 @@
           params.paperInk === 'custom' ? params.customPaperColor : '',
           params.paperInk === 'custom' ? params.customInkColor : '',
           Boolean(params.preserveImages),
+          Boolean(params.smartDiagramAdaptive),
           params.contrast,
+          params.gamma,
           params.sharpen,
           isLegacy ? 1 : 0,
         ]);
@@ -6964,6 +7110,7 @@
         const reqCustomPaper = state.customPaperColor;
         const reqCustomInk = state.customInkColor;
         const reqContrast = state.contrast;
+        const reqGamma = state.gamma;
         const reqSharpen = state.sharpen;
 
         const cacheKey = buildPageRenderCacheKey(pageNum, {
@@ -6975,7 +7122,9 @@
           customPaperColor: reqCustomPaper,
           customInkColor: reqCustomInk,
           preserveImages: state.preserveImages,
+          smartDiagramAdaptive: state.smartDiagramAdaptive,
           contrast: reqContrast,
+          gamma: reqGamma,
           sharpen: reqSharpen,
         });
 
@@ -7010,7 +7159,9 @@
           custom_paper_color: reqPaperInk === 'custom' ? reqCustomPaper : undefined,
           custom_ink_color: reqPaperInk === 'custom' ? reqCustomInk : undefined,
           preserve_images: state.preserveImages,
+          smart_diagram_adaptive: state.smartDiagramAdaptive,
           contrast: Number((reqContrast / 100).toFixed(2)),
+          gamma: Number((reqGamma / 100).toFixed(2)),
           sharpen: Number((reqSharpen / 100).toFixed(2)),
           rotation: state.rotation,
         });
@@ -7325,10 +7476,39 @@
 
         // Clarity labels
         $('preserveImagesToggle').checked = state.preserveImages;
+        $('preserveImagesQuickToggle').checked = state.preserveImages;
+        $('adaptiveDiagramsToggle').checked = state.smartDiagramAdaptive;
+        $('adaptiveDiagramsToggle').disabled = !state.preserveImages;
+        $('adaptiveDiagramsRow').style.opacity = state.preserveImages ? '1' : '0.5';
         $('contrastSlider').value = String(state.contrast);
         $('contrastVal').textContent = `${state.contrast}%`;
+        $('gammaSlider').value = String(state.gamma);
+        $('gammaVal').textContent = (state.gamma / 100).toFixed(2);
         $('sharpenSlider').value = String(state.sharpen);
         $('sharpenVal').textContent = `${state.sharpen}%`;
+      }
+
+      function applyUiScale(scale, { persist = false } = {}) {
+        const clamped = Number.isFinite(scale) ? clamp(scale, 1, 2) : 1;
+        state.uiScale = clamped;
+        document.documentElement.style.setProperty('--ui-scale', String(clamped));
+        const pct = `${Math.round(clamped * 100)}%`;
+        const valEl = $('uiScaleVal');
+        if (valEl) valEl.textContent = pct;
+        document.querySelectorAll('#uiScaleSelector [data-uiscale]').forEach((btn) => {
+          const v = Number(btn.dataset.uiscale);
+          const active = Math.abs(v - clamped) < 0.01;
+          btn.classList.toggle('active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+        if (persist) {
+          try {
+            window.localStorage.setItem('yejian-ui-scale', String(clamped));
+          } catch {
+            // ignore storage restriction
+          }
+          scheduleSaveState();
+        }
       }
 
       function renderAppearanceGrids() {
@@ -7475,6 +7655,19 @@
           $('docTitle').textContent = state.lang === 'en' ? 'Loading document…' : '正在加载文档…';
           $('docTitle').title = state.lang === 'en' ? 'Loading document…' : '正在加载文档…';
           $('docTitle').classList.add('doc-title-loading');
+        }
+        const formatBadge = $('docFormatBadge');
+        if (formatBadge) {
+          const fmt = state.sourceFormat || 'PDF';
+          const showFormat = Boolean(state.fileName) && fmt !== 'PDF';
+          formatBadge.classList.toggle('hidden', !showFormat);
+          if (showFormat) {
+            formatBadge.textContent = fmt;
+            formatBadge.title = t('doc.formatBadgeTitle', { format: fmt });
+          } else {
+            formatBadge.textContent = '';
+            formatBadge.removeAttribute('title');
+          }
         }
         if (state.totalPages > 0) {
           $('docPagesBadge').textContent = t('doc.pagesBadge', { count: state.totalPages });
@@ -8705,8 +8898,11 @@
           };
           const fullPayload = Object.assign({}, basePayload, {
             preserve_images: state.preserveImages,
+            smart_diagram_adaptive: state.smartDiagramAdaptive,
             contrast: Number((state.contrast / 100).toFixed(2)),
+            gamma: Number((state.gamma / 100).toFixed(2)),
             sharpen: Number((state.sharpen / 100).toFixed(2)),
+            ui_scale: state.uiScale,
           });
           try {
             await callToolWithFallback(['yejian_app_save_state', 'yejian_app_save_memory'], fullPayload);
@@ -8741,6 +8937,11 @@
           clearPageRenderCache();
           state.fileName = info.fileName || t('doc.untitled');
           state.fileSizeBytes = Number(info.fileSizeBytes) || 0;
+          state.sourceFormat =
+            typeof info.sourceFormat === 'string' && info.sourceFormat.trim()
+              ? info.sourceFormat.trim().toUpperCase()
+              : 'PDF';
+          state.missingGlyphs = Math.max(0, Number(info.missingGlyphs) || 0);
           state.totalPages = Math.max(1, Number(info.pageCount) || 1);
           state.filePath = typeof reqArgs.file_path === 'string' ? reqArgs.file_path : null;
           state.useSample = Boolean(reqArgs.use_sample);
@@ -8774,6 +8975,9 @@
 
           renderOutlineTree();
           await Promise.all([renderVisiblePages(), loadBookmarksAndNotes()]);
+          if (state.missingGlyphs > 0) {
+            setStatus(t('status.missingGlyphs', { count: state.missingGlyphs }), 6000);
+          }
 
           if ($('leftDrawer').classList.contains('open') && state.leftTab === 'thumbs') {
             void loadThumbnailsBatch(true);
@@ -8806,9 +9010,70 @@
         }
       }
 
+      const SUPPORTED_DOCUMENT_EXTENSIONS = new Set([
+        'pdf',
+        'epub',
+        'docx',
+        'docm',
+        'fb2',
+        'md',
+        'markdown',
+        'mdown',
+        'html',
+        'htm',
+        'xhtml',
+        'svg',
+        'cbz',
+        'png',
+        'jpg',
+        'jpeg',
+        'jfif',
+        'webp',
+        'gif',
+        'bmp',
+        'tif',
+        'tiff',
+      ]);
+
+      const DOCUMENT_MIME_EXTENSIONS = new Map([
+        ['application/pdf', 'pdf'],
+        ['application/epub+zip', 'epub'],
+        ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'docx'],
+        ['application/vnd.ms-word.document.macroenabled.12', 'docm'],
+        ['application/x-fictionbook+xml', 'fb2'],
+        ['application/x-fictionbook', 'fb2'],
+        ['text/markdown', 'md'],
+        ['text/x-markdown', 'md'],
+        ['text/html', 'html'],
+        ['application/xhtml+xml', 'xhtml'],
+        ['image/svg+xml', 'svg'],
+        ['application/vnd.comicbook+zip', 'cbz'],
+        ['application/x-cbz', 'cbz'],
+        ['image/png', 'png'],
+        ['image/jpeg', 'jpg'],
+        ['image/pjpeg', 'jpg'],
+        ['image/webp', 'webp'],
+        ['image/gif', 'gif'],
+        ['image/bmp', 'bmp'],
+        ['image/x-ms-bmp', 'bmp'],
+        ['image/tiff', 'tif'],
+      ]);
+
+      function localDocumentName(file) {
+        const name = file?.name?.trim() || 'document';
+        const dot = name.lastIndexOf('.');
+        if (dot > 0 && dot < name.length - 1) {
+          return SUPPORTED_DOCUMENT_EXTENSIONS.has(name.slice(dot + 1).toLowerCase()) ? name : null;
+        }
+        const mime = file?.type?.split(';')[0].trim().toLowerCase();
+        const ext = DOCUMENT_MIME_EXTENSIONS.get(mime);
+        return ext ? name.replace(/\.+$/, '') + '.' + ext : null;
+      }
+
       async function handleLocalPdfFile(file) {
-        if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-          setStatus(t('status.selectValidPdf'), 3000);
+        const documentName = localDocumentName(file);
+        if (!documentName) {
+          setStatus(t('status.selectValidPdf'), 4000);
           return;
         }
         if (state.mode === 'demo') {
@@ -8836,7 +9101,7 @@
           const dataUrl = String(reader.result || '');
           const idx = dataUrl.indexOf(',');
           const base64 = idx !== -1 ? dataUrl.slice(idx + 1) : dataUrl;
-          void openPdfSource({ pdf_base64: base64, file_name: file.name });
+          void openPdfSource({ pdf_base64: base64, file_name: documentName });
         };
         reader.onerror = () => {
           const detail = reader.error && reader.error.message ? ` (${reader.error.message})` : '';
@@ -9243,8 +9508,10 @@
             btn.setAttribute('tabindex', active ? '0' : '-1');
           });
         }
-        $('appTabInk').classList.toggle('hidden', tab !== 'ink');
         $('appTabBg').classList.toggle('hidden', tab !== 'bg');
+        $('appTabInk').classList.toggle('hidden', tab !== 'ink');
+        $('appTabClarity').classList.toggle('hidden', tab !== 'clarity');
+        $('appTabInterface').classList.toggle('hidden', tab !== 'interface');
       }
 
       function toggleSearchBar(forceOpen = null) {
@@ -9580,6 +9847,21 @@
           btn.onclick = () => setLanguage(btn.dataset.lang, { persist: true, explicit: true });
         });
 
+        // Interface scale selector
+        document.querySelectorAll('#uiScaleSelector [data-uiscale]').forEach((btn) => {
+          btn.onclick = () => applyUiScale(Number(btn.dataset.uiscale), { persist: true });
+        });
+        try {
+          const savedScale = Number(window.localStorage.getItem('yejian-ui-scale'));
+          if (Number.isFinite(savedScale) && savedScale >= 1 && savedScale <= 2) {
+            applyUiScale(savedScale, { persist: false });
+          } else {
+            applyUiScale(state.uiScale, { persist: false });
+          }
+        } catch {
+          applyUiScale(state.uiScale, { persist: false });
+        }
+
         // Custom background upload & URL
         $('uploadBgBtn').onclick = () => $('customBgFile').click();
         $('customBgFile').onchange = (e) => {
@@ -9641,9 +9923,17 @@
         $('customPaperPicker').oninput = onCustomInkPick;
         $('customInkPicker').oninput = onCustomInkPick;
 
-        // Clarity controls (Smart Image Preservation, Contrast, Sharpness)
-        $('preserveImagesToggle').onchange = (e) => {
-          state.preserveImages = Boolean(e.target.checked);
+        // Clarity controls (Smart Image Preservation, Adaptive Diagrams, Contrast, Gamma, Sharpness)
+        const onPreserveImagesChange = (checked) => {
+          state.preserveImages = Boolean(checked);
+          updateAppearanceSummary();
+          scheduleAppearanceReRender(80);
+          scheduleSaveState();
+        };
+        $('preserveImagesToggle').onchange = (e) => onPreserveImagesChange(e.target.checked);
+        $('preserveImagesQuickToggle').onchange = (e) => onPreserveImagesChange(e.target.checked);
+        $('adaptiveDiagramsToggle').onchange = (e) => {
+          state.smartDiagramAdaptive = Boolean(e.target.checked);
           scheduleAppearanceReRender(80);
           scheduleSaveState();
         };
@@ -9653,10 +9943,24 @@
           scheduleAppearanceReRender(150);
           scheduleSaveState();
         };
+        $('gammaSlider').oninput = (e) => {
+          state.gamma = clamp(Number(e.target.value) || 100, 70, 140);
+          $('gammaVal').textContent = (state.gamma / 100).toFixed(2);
+          scheduleAppearanceReRender(150);
+          scheduleSaveState();
+        };
         $('sharpenSlider').oninput = (e) => {
           state.sharpen = clamp(Number(e.target.value) || 0, 0, 100);
           $('sharpenVal').textContent = `${state.sharpen}%`;
           scheduleAppearanceReRender(150);
+          scheduleSaveState();
+        };
+        $('resetClarityBtn').onclick = () => {
+          state.contrast = 100;
+          state.gamma = 100;
+          state.sharpen = 0;
+          updateAppearanceSummary();
+          scheduleAppearanceReRender(60);
           scheduleSaveState();
         };
         $('singleKeyShortcutsToggle').onchange = (e) => {
@@ -9675,7 +9979,9 @@
           state.blurPx = 0;
           state.uiTone = 'auto';
           state.preserveImages = true;
+          state.smartDiagramAdaptive = false;
           state.contrast = 100;
+          state.gamma = 100;
           state.sharpen = 0;
           applyBackdropStyles();
           scheduleAppearanceReRender(60);
@@ -10118,11 +10424,20 @@
             if (p.customPaperColor) state.customPaperColor = normalizeHex(p.customPaperColor, '#FAF3E0');
             if (p.customInkColor) state.customInkColor = normalizeHex(p.customInkColor, '#2B2118');
             if (typeof p.preserveImages === 'boolean') state.preserveImages = p.preserveImages;
+            if (typeof p.smartDiagramAdaptive === 'boolean') {
+              state.smartDiagramAdaptive = p.smartDiagramAdaptive;
+            }
             if (typeof p.contrast === 'number') {
               state.contrast = clamp(Math.round(p.contrast <= 3 ? p.contrast * 100 : p.contrast), 70, 150);
             }
+            if (typeof p.gamma === 'number') {
+              state.gamma = clamp(Math.round(p.gamma <= 3 ? p.gamma * 100 : p.gamma), 70, 140);
+            }
             if (typeof p.sharpen === 'number') {
               state.sharpen = clamp(Math.round(p.sharpen <= 1 ? p.sharpen * 100 : p.sharpen), 0, 100);
+            }
+            if (typeof p.uiScale === 'number') {
+              applyUiScale(p.uiScale, { persist: false });
             }
             if (typeof p.language === 'string' && p.language) {
               const savedLang = normalizeLocale(p.language);

@@ -87,6 +87,20 @@ impl Outfit {
             Self::Halo => 5,
         }
     }
+
+    pub fn name(self, en: bool) -> &'static str {
+        let (zh, english) = match self {
+            Self::None => ("不戴", "None"),
+            Self::Goggles => ("护目镜", "Goggles"),
+            Self::Cap => ("学位帽", "Graduation cap"),
+            Self::Halo => ("星光环", "Star halo"),
+            Self::Bow => ("领结", "Bow tie"),
+            Self::Scarf => ("围巾", "Scarf"),
+            Self::Headphones => ("耳机", "Headphones"),
+            Self::Santa => ("圣诞帽", "Santa hat"),
+        };
+        if en { english } else { zh }
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -110,6 +124,27 @@ pub enum Snack {
 }
 
 impl Snack {
+    pub const ALL: [Self; 6] = [
+        Self::Cookie,
+        Self::Jelly,
+        Self::Candy,
+        Self::Cake,
+        Self::Cocoa,
+        Self::Star,
+    ];
+
+    pub fn name(self, en: bool) -> &'static str {
+        let (zh, english) = match self {
+            Self::Cookie => ("苯环饼干", "Benzene cookie"),
+            Self::Jelly => ("水分子果冻", "Water jelly"),
+            Self::Candy => ("富勒烯糖球", "Buckyball candy"),
+            Self::Cake => ("草莓蛋糕", "Strawberry cake"),
+            Self::Cocoa => ("热可可", "Hot cocoa"),
+            Self::Star => ("星星糖", "Star candy"),
+        };
+        if en { english } else { zh }
+    }
+
     /// Dew for one serving. The three MolAstria snacks are free.
     pub const fn price(self) -> u32 {
         match self {
@@ -139,6 +174,19 @@ pub enum Action {
     Play,
     Sleep,
     Wake,
+}
+
+impl Action {
+    pub fn name(self, en: bool) -> &'static str {
+        let (zh, english) = match self {
+            Self::Pat => ("摸摸", "Pat"),
+            Self::Feed(snack) => return snack.name(en),
+            Self::Play => ("玩耍", "Play"),
+            Self::Sleep => ("睡觉", "Sleep"),
+            Self::Wake => ("叫醒", "Wake"),
+        };
+        if en { english } else { zh }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +293,12 @@ impl Home {
             }
         }
         self
+    }
+
+    pub fn is_hidden_today(&self, now: i64) -> bool {
+        self.hidden_on
+            .as_ref()
+            .is_some_and(|day| *day == local_day(now))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -632,5 +686,59 @@ mod tests {
         );
         s.xp = u32::MAX;
         assert!(s.thresholds().1 > s.xp as u64);
+    }
+
+    #[test]
+    fn home_is_hidden_today_matches_local_day() {
+        let mut home = Home::default();
+        assert!(!home.is_hidden_today(T));
+
+        home.hidden_on = Some(local_day(T));
+        assert!(home.is_hidden_today(T));
+        assert!(!home.is_hidden_today(T + 24 * H));
+
+        home.hidden_on = Some(local_day(T - 24 * H));
+        assert!(!home.is_hidden_today(T));
+    }
+
+    #[test]
+    fn bilingual_outfit_snack_and_action_names() {
+        for (outfit, zh, en) in [
+            (Outfit::None, "不戴", "None"),
+            (Outfit::Goggles, "护目镜", "Goggles"),
+            (Outfit::Cap, "学位帽", "Graduation cap"),
+            (Outfit::Halo, "星光环", "Star halo"),
+            (Outfit::Bow, "领结", "Bow tie"),
+            (Outfit::Scarf, "围巾", "Scarf"),
+            (Outfit::Headphones, "耳机", "Headphones"),
+            (Outfit::Santa, "圣诞帽", "Santa hat"),
+        ] {
+            assert_eq!(outfit.name(false), zh);
+            assert_eq!(outfit.name(true), en);
+        }
+
+        for (snack, zh, en) in [
+            (Snack::Cookie, "苯环饼干", "Benzene cookie"),
+            (Snack::Jelly, "水分子果冻", "Water jelly"),
+            (Snack::Candy, "富勒烯糖球", "Buckyball candy"),
+            (Snack::Cake, "草莓蛋糕", "Strawberry cake"),
+            (Snack::Cocoa, "热可可", "Hot cocoa"),
+            (Snack::Star, "星星糖", "Star candy"),
+        ] {
+            assert_eq!(snack.name(false), zh);
+            assert_eq!(snack.name(true), en);
+            assert_eq!(Action::Feed(snack).name(false), zh);
+            assert_eq!(Action::Feed(snack).name(true), en);
+        }
+
+        for (action, zh, en) in [
+            (Action::Pat, "摸摸", "Pat"),
+            (Action::Play, "玩耍", "Play"),
+            (Action::Sleep, "睡觉", "Sleep"),
+            (Action::Wake, "叫醒", "Wake"),
+        ] {
+            assert_eq!(action.name(false), zh);
+            assert_eq!(action.name(true), en);
+        }
     }
 }

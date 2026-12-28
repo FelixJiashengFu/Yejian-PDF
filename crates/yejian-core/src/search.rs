@@ -118,46 +118,65 @@ pub fn compile_search_regex(options: &SearchOptions) -> Result<Regex> {
         })
 }
 
-/// Extract a clean context snippet (`-45..+55` chars around `[byte_start..byte_end)`).
-fn make_snippet(text: &str, byte_start: usize, byte_end: usize) -> String {
-    let prefix = &text[..byte_start.min(text.len())];
-    let matched = &text[byte_start.min(text.len())..byte_end.min(text.len())];
-    let suffix = &text[byte_end.min(text.len())..];
-
-    let before_chars: Vec<char> = prefix.chars().collect();
-    let before_take = before_chars.len().min(45);
-    let before_str: String = before_chars[before_chars.len() - before_take..]
-        .iter()
-        .collect();
-    let after_str: String = suffix.chars().take(55).collect();
-
-    let mut combined =
-        String::with_capacity(before_str.len() + matched.len() + after_str.len() + 6);
-    if before_chars.len() > 45 {
-        combined.push('…');
+/// Take bounded context on either side of the match. Preserve its actual UTF-8
+/// range while folding whitespace, even if the same word occurs in the prefix.
+fn snippet_with_span(
+    text: &str,
+    start: usize,
+    end: usize,
+    compact: bool,
+) -> (String, std::ops::Range<usize>) {
+    let left = text[..start]
+        .char_indices()
+        .rev()
+        .nth(44)
+        .map_or(0, |(i, _)| i);
+    let right = text[end..]
+        .char_indices()
+        .nth(55)
+        .map_or(text.len(), |(i, _)| end + i);
+    // A regex may span an entire chapter. Only truncate in the reader UI.
+    let stop = if compact {
+        text[start..end]
+            .char_indices()
+            .nth(160)
+            .map_or(end, |(i, _)| start + i)
+    } else {
+        end
+    };
+    let mut snippet = String::with_capacity(right - left - (end - stop) + 9);
+    if left > 0 {
+        snippet.push('…');
     }
-    combined.push_str(&before_str);
-    combined.push_str(matched);
-    combined.push_str(&after_str);
-    if suffix.chars().count() > 55 {
-        combined.push('…');
-    }
-
-    // Collapse newlines and repeated whitespace into single spaces for clean display
-    let mut normalized = String::with_capacity(combined.len());
-    let mut prev_space = false;
-    for ch in combined.chars() {
-        if ch.is_whitespace() {
-            if !prev_space {
-                normalized.push(' ');
-                prev_space = true;
+    let append = |out: &mut String, part: &str| {
+        for ch in part.chars() {
+            if !ch.is_whitespace() {
+                out.push(ch);
+            } else if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
             }
-        } else {
-            normalized.push(ch);
-            prev_space = false;
         }
+    };
+    append(&mut snippet, &text[left..start]);
+    let from = snippet.len();
+    append(&mut snippet, &text[start..stop]);
+    if stop != end {
+        snippet.push('…');
     }
-    normalized.trim().to_string()
+    let to = snippet.len();
+    append(&mut snippet, &text[end..right]);
+    if right < text.len() {
+        snippet.push('…');
+    }
+    if snippet.ends_with(' ') {
+        snippet.pop();
+    }
+    let span = from.min(snippet.len())..to.min(snippet.len());
+    (snippet, span)
+}
+
+fn make_snippet(text: &str, start: usize, end: usize) -> String {
+    snippet_with_span(text, start, end, false).0
 }
 
 /// Map a UTF-8 byte span `[byte_start..byte_end)` in `page_data.text` to merged per-line
@@ -209,6 +228,94 @@ fn highlight_rects_for_span(
         rects.push(finished);
     }
     rects
+}
+
+/// One reader navigation stop. A match can have several lines or no geometry
+/// (the browser backend). The public MCP page summary remains capped at three snippets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReaderHit {
+    pub page: u32,
+    pub page_matches: usize,
+    pub snippet: String,
+    pub span: std::ops::Range<usize>,
+    pub highlights: Vec<SearchHitRect>,
+}
+
+/// A compiled search shared by the native worker and the browser's frame loop.
+/// Advance a page at a time, so either caller can stop between extractions.
+#[derive(Clone, Debug)]
+pub struct ReaderSearch {
+    doc: YejianDocument,
+    re: Regex,
+    include_rects: bool,
+    pages: std::ops::RangeInclusive<u32>,
+    remaining: usize,
+}
+
+impl ReaderSearch {
+    pub fn new(doc: &YejianDocument, options: &SearchOptions) -> Result<Self> {
+        let total = doc.page_count();
+        let start = options.start_page.unwrap_or(1).clamp(1, total.max(1));
+        let end = options.end_page.unwrap_or(total).max(start).min(total);
+        Ok(Self {
+            doc: doc.clone(),
+            re: compile_search_regex(options)?,
+            include_rects: options.include_rects,
+            pages: start..=end,
+            remaining: options.max_matches.clamp(1, 500),
+        })
+    }
+
+    pub fn finished(&self) -> bool {
+        self.remaining == 0 || self.pages.is_empty()
+    }
+
+    /// Append every occurrence on the next page, not one item per highlight rectangle.
+    pub fn advance(&mut self, hits: &mut Vec<ReaderHit>) -> Result<Option<u32>> {
+        if self.finished() {
+            return Ok(None);
+        }
+        let Some(page) = self.pages.next() else {
+            return Ok(None);
+        };
+        let plain = self.doc.extract_plain_text(page)?;
+        let geometry = if self.include_rects {
+            if !self.re.find_iter(&plain).any(|m| !m.is_empty()) {
+                return Ok(Some(page));
+            }
+            Some(self.doc.extract_page_text(page)?)
+        } else {
+            None
+        };
+        let before = hits.len();
+        let text = geometry
+            .as_ref()
+            .map_or(plain.as_str(), |d| d.text.as_str());
+        for m in self
+            .re
+            .find_iter(text)
+            .filter(|m| !m.is_empty())
+            .take(self.remaining)
+        {
+            let (snippet, span) = snippet_with_span(text, m.start(), m.end(), true);
+            let highlights = geometry.as_ref().map_or_else(Vec::new, |data| {
+                highlight_rects_for_span(data, m.start(), m.end())
+            });
+            hits.push(ReaderHit {
+                page,
+                page_matches: 0,
+                snippet,
+                span,
+                highlights,
+            });
+            self.remaining -= 1;
+        }
+        let count = hits.len() - before;
+        for hit in &mut hits[before..] {
+            hit.page_matches = count;
+        }
+        Ok(Some(page))
+    }
 }
 
 /// Search an already-extracted [`PageTextData`] using a precompiled regex.
@@ -388,7 +495,9 @@ mod tests {
     use crate::error::{Result, YejianError};
     use crate::theme::PixelRect;
 
-    use super::{SearchOptions, search_document, search_page_text};
+    use super::{
+        ReaderSearch, SearchOptions, search_document, search_page_text, snippet_with_span,
+    };
 
     struct CountingBackend {
         pages: Vec<String>,
@@ -580,11 +689,8 @@ mod tests {
 
     #[test]
     fn max_matches_stops_scanning_remaining_pages() {
-        let backend = CountingBackend::new(vec![
-            "hit one hit two",
-            "hit three hit four",
-            "hit five",
-        ]);
+        let backend =
+            CountingBackend::new(vec!["hit one hit two", "hit three hit four", "hit five"]);
         let doc = YejianDocument::from_backend_for_test("mock.pdf", 200, backend.clone());
 
         let mut opts = SearchOptions::literal("hit");
@@ -597,5 +703,83 @@ mod tests {
         assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 1);
         assert_eq!(backend.page_text_calls.load(Ordering::SeqCst), 1);
     }
-}
 
+    #[test]
+    fn reader_hits_preserve_all_occurrences_and_their_exact_ranges() {
+        let backend = CountingBackend::new(vec!["前言", "一Å 二å 三Å 四å 五Å", "后记"]);
+        let doc = YejianDocument::from_backend_for_test("mock.pdf", 1, backend.clone());
+        let mut opts = SearchOptions::literal("å");
+        opts.include_rects = false;
+        let mut search = ReaderSearch::new(&doc, &opts).unwrap();
+        let mut hits = Vec::new();
+        assert_eq!(search.advance(&mut hits).unwrap(), Some(1));
+        assert!(hits.is_empty());
+        assert_eq!(search.advance(&mut hits).unwrap(), Some(2));
+        assert_eq!(hits.len(), 5);
+        for (i, hit) in hits.iter().enumerate() {
+            assert_eq!(hit.page, 2);
+            assert_eq!(
+                &hit.snippet[hit.span.clone()],
+                if i % 2 == 0 { "Å" } else { "å" }
+            );
+            assert_eq!(hit.span.start, 3 + 6 * i);
+            assert!(hit.highlights.is_empty());
+        }
+        drop(search);
+        assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(backend.page_text_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            search_document(&doc, &opts).unwrap().matches[0]
+                .snippets
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn reader_regex_groups_wrapped_lines_and_stops_at_the_limit() {
+        let backend = CountingBackend::new(vec!["none", "β  \n光 β 光", "β 光"]);
+        let doc = YejianDocument::from_backend_for_test("mock.pdf", 1, backend.clone());
+        let mut opts = SearchOptions::regex_query(r"β\s+光");
+        opts.max_matches = 1;
+        let mut search = ReaderSearch::new(&doc, &opts).unwrap();
+        let mut hits = Vec::new();
+        while search.advance(&mut hits).unwrap().is_some() {}
+        assert_eq!(hits.len(), 1);
+        assert_eq!(&hits[0].snippet[hits[0].span.clone()], "β 光");
+        assert_eq!(backend.plain_text_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*backend.page_text_pages.lock().unwrap(), vec![2]);
+        let mut data = backend.make_page_text_data(2);
+        data.chars[4].rect_norm.y += 0.2;
+        assert_eq!(
+            super::highlight_rects_for_span(&data, 0, "β  \n光".len()).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn snippet_boundaries_and_whitespace_match_the_original_format() {
+        for n in [0, 1, 44, 45, 46, 54, 55, 56, 5000] {
+            let prefix = "字".repeat(n);
+            let suffix = "α".repeat(n);
+            let text = format!("{prefix}a  \nb{suffix}");
+            let (snippet, span) = snippet_with_span(&text, prefix.len(), prefix.len() + 5, false);
+            let expected = format!(
+                "{}{}a b{}{}",
+                if n > 45 { "…" } else { "" },
+                "字".repeat(n.min(45)),
+                "α".repeat(n.min(55)),
+                if n > 55 { "…" } else { "" }
+            );
+            assert_eq!(snippet, expected);
+            assert_eq!(&snippet[span], "a b");
+        }
+        let text = "   \n   ";
+        let (snippet, span) = snippet_with_span(text, 0, text.len(), true);
+        assert!(snippet.is_empty() && span.is_empty());
+        let text = "集".repeat(10000);
+        let (snippet, span) = snippet_with_span(&text, 0, text.len(), true);
+        assert_eq!(snippet.chars().count(), 161);
+        assert_eq!(&snippet[span], snippet);
+    }
+}

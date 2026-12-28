@@ -28,19 +28,28 @@ fi
 cp "$CRATE/web/index.html" "$CRATE/web/manifest.webmanifest" "$OUT/"
 sed "s/__VERSION__/${VERSION}-$(date +%s)/" "$CRATE/web/sw.js" > "$OUT/sw.js"
 cp "$ROOT/media/demo/nahan-luxun.pdf" "$OUT/"
+mkdir -p "$OUT/pet"
+cp "$ROOT"/crates/yejian-desktop/assets/pet/*.glb "$OUT/pet/"
 python3 - "$ROOT/crates/yejian-desktop/assets/icon-1024.png" "$OUT/icons" <<'PY'
 import sys
 from PIL import Image
 import json
+import hashlib
 from pathlib import Path
 # wasm-bindgen emits hashed JavaScript modules for the browser controls.
 # Cache them with the main module so the reader and pet work offline.
 site = Path(sys.argv[2]).parent
 worker = site / "sw.js"
 modules = sorted(p.relative_to(site).as_posix() for p in (site / "snippets").rglob("*.js"))
-worker.write_text(worker.read_text().replace(
-    "// __BUNDLED_MODULES__", "\n  ".join(json.dumps(name) + "," for name in modules)
-))
+models = sorted(p.relative_to(site).as_posix() for p in (site / "pet").glob("*.glb"))
+revision = hashlib.sha256()
+for name in ["nahan-luxun.pdf", *models]:
+    revision.update(name.encode())
+    revision.update((site / name).read_bytes())
+source = worker.read_text().replace("__ASSET_REVISION__", revision.hexdigest()[:16])
+for marker, entries in [("__BUNDLED_MODULES__", modules), ("__LAZY_MODELS__", models)]:
+    source = source.replace(f"// {marker}", "\n  ".join(json.dumps(name) + "," for name in entries))
+worker.write_text(source)
 src, out = sys.argv[1], sys.argv[2]
 im = Image.open(src).convert("RGBA")
 for name, size in [("icon-192.png", 192), ("icon-512.png", 512)]:

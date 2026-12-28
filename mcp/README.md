@@ -1,4 +1,4 @@
-# 页间 PDF Native Rust Universal MCP Server (`yejian-pdf-mcp` v2.7.1)
+# 页间 PDF Native Rust Universal MCP Server (`yejian-pdf-mcp` v2.8.0)
 
 零 Node.js 运行时依赖的单二进制原生 Rust **页间 PDF（Yejian PDF）** 通用 MCP 服务与 PDF 工具箱（源码位于 [`crates/yejian-mcp/`](../crates/yejian-mcp) + [`crates/yejian-core/`](../crates/yejian-core)，MIT 开源）：
 
@@ -9,6 +9,10 @@
 - **三种传输**。本地 `stdio`、Streamable HTTP（`/mcp`）和 Legacy SSE（`/sse` + `/messages`）。提供 17 种客户端配置模板。
 
 ---
+
+## 2.8 的文件识别
+
+远程文档可以通过下载响应中的附件名识别。没有扩展名时，页间会尝试使用明确的文档媒体类型。没有扩展名、只标记为 `text/html` 的网页不会自动当作文档导入。内嵌阅读器支持拖入书籍、文稿、图片和漫画，显示文件格式和缺字提示。导入失败时，调用方可以从结构化错误中区分空文档、缺少必要文件、图像尺寸过大等原因。
 
 ## 核心能力清单（23 个严格扁平 Schema Tools · 9 个 Resources · 3 个 Prompts）
 
@@ -113,7 +117,7 @@ Compose 默认将端口映射到本机环回地址，需提供 API key。本地 
 | `YEJIAN_MCP_API_KEY` | 无 | 配置后恒定时间校验 `Bearer`、`X-API-Key` 或 `?api_key=` |
 | `YEJIAN_MCP_ALLOWED_ORIGINS` | 无额外来源 | 逗号分隔的浏览器来源，如 `https://reader.example.com` |
 | `YEJIAN_ALLOWED_DIRS` | 无 | 可选符号链接安全目录白名单（POSIX `:`/`,`，Windows `;`/`,`） |
-| `YEJIAN_ALLOW_REMOTE_URL` | `true` | 是否允许拉取公开 `http/https` PDF（内置 IPv4/IPv6/DNS/5跳重定向 SSRF 拦截） |
+| `YEJIAN_ALLOW_REMOTE_URL` | `true` | 是否允许拉取受支持的公开 `http/https` 文档（内置 IPv4/IPv6/DNS/5跳重定向 SSRF 拦截） |
 | `YEJIAN_ALLOW_PRIVATE_URLS` | `false` | 仅在受信任内网设为 `true` |
 | `YEJIAN_DATA_DIR` | 系统应用数据目录 | `reading-memory.json`、`annotations.json`、`reading-stats.json` 存储目录 |
 | `YEJIAN_MAX_PDF_BYTES` | `52428800` (50 MiB) | 单份 PDF 允许读取的最大字节数 |
