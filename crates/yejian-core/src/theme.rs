@@ -1176,7 +1176,8 @@ fn box_blur_h(src: &[u8], dst: &mut [u8], w: usize, radius: usize) {
                     acc[c] += u32::from(in_row[pos + c]);
                 }
             }
-            for (x, out) in out_row.chunks_exact_mut(4).enumerate() {
+            let (pixels, _) = out_row.as_chunks_mut::<4>();
+            for (x, out) in pixels.iter_mut().enumerate() {
                 let right = (x + radius).min(w - 1) * 4;
                 let left = x.saturating_sub(radius + 1) * 4;
                 let new = &in_row[right..right + 4];

@@ -1529,13 +1529,12 @@ fn show_cabin_seat_picker(
         let row_h = SEAT_ROW_HEIGHT;
         let mut newly_picked: Option<&'static str> = None;
 
-        for row in 1u8..=8 {
+        // The fixed chart is in row/column order. Borrow each row and split
+        // at the aisle instead of allocating three temporary lists per row.
+        for row_seats in CABIN_SEATS.chunk_by(|a, b| a.row == b.row) {
+            let row = row_seats[0].row;
             let y = rows_top + (row as f32 - 1.0) * row_h;
-            let row_seats: Vec<_> = CABIN_SEATS.iter().filter(|s| s.row == row).collect();
-            let row_cabin = row_seats
-                .first()
-                .map(|s| s.cabin)
-                .unwrap_or(CabinClass::Economy);
+            let row_cabin = row_seats[0].cabin;
             let (seat_w, seat_h) = seat_size(row_cabin);
             let row_center_y = y + seat_h * 0.5;
 
@@ -1576,16 +1575,8 @@ fn show_cabin_seat_picker(
                 CabinClass::Economy => 10.0,
             };
 
-            let left_seats: Vec<_> = row_seats
-                .iter()
-                .copied()
-                .filter(|s| matches!(s.col, 'A' | 'B' | 'C'))
-                .collect();
-            let right_seats: Vec<_> = row_seats
-                .iter()
-                .copied()
-                .filter(|s| matches!(s.col, 'D' | 'E' | 'F'))
-                .collect();
+            let aisle = row_seats.partition_point(|seat| seat.col <= 'C');
+            let (left_seats, right_seats) = row_seats.split_at(aisle);
 
             let gap = 4.0;
             // Paint left side from aisle outward
@@ -2908,6 +2899,8 @@ mod tests {
             assert!(SEAT_ROW_HEIGHT >= 26.0);
         }
         assert_eq!(SEAT_ROW_HEIGHT, 28.0);
+        assert!(CABIN_SEATS.is_sorted_by_key(|seat| (seat.row, seat.col)));
+        assert!(CABIN_SEATS.iter().all(|seat| ('A'..='F').contains(&seat.col)));
 
         for cabin in [CabinClass::First, CabinClass::Business, CabinClass::Economy] {
             let (w, h) = seat_size(cabin);

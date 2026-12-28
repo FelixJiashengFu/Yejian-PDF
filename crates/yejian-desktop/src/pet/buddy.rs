@@ -550,7 +550,7 @@ impl Garden {
                     ui.set_max_height(max_bubble_h - insets.y);
                     // Keep both actions reachable even on a short screen. Only
                     // the greeting and the size/position controls need to scroll.
-                    let footer = 30. + ui.spacing().item_spacing.y;
+                    let footer = glass_ui::BUTTON_HEIGHT + ui.spacing().item_spacing.y;
                     egui::ScrollArea::vertical()
                         .id_salt("buddy-settings")
                         .max_height((ui.available_height() - footer).max(1.))
