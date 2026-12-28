@@ -165,22 +165,7 @@ pub struct BadgeSnapshot {
     pub progress: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GardenGameSnapshot {
-    Catch {
-        score: u32,
-        remaining_secs: u32,
-        streak: u32,
-        leaf_percent: u32,
-        prize: Option<(u32, u32, bool)>,
-    },
-    Memory {
-        turns: u32,
-        matched_pairs: u8,
-        cards: [(String, bool, bool); 16],
-        prize: Option<(u32, u32, bool)>,
-    },
-}
+pub(crate) use crate::pet::ActiveGameState as GardenGameSnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GardenSnapshot {
@@ -4110,11 +4095,32 @@ impl A11yBridge {
                 if let Some(catch) = self.el("yejian_pet_catch_controls") {
                     set_hidden(&catch, true);
                 }
-                for (i, (label, up, matched)) in cards.iter().enumerate() {
+                let previous = self.last.as_ref().and_then(|last| {
+                    if last.lang == lang
+                        && let Some(GardenGameSnapshot::Memory { cards, .. }) =
+                            last.garden.as_ref()?.active_game.as_ref()
+                    {
+                        return Some(cards);
+                    }
+                    None
+                });
+                for (i, card) in cards.iter().enumerate() {
+                    if previous.is_some_and(|old| old[i] == *card) {
+                        continue;
+                    }
                     if let Some(btn) = self.el(&format!("yejian_pet_memory_card_{i}")) {
-                        btn.set_text_content(Some(label));
-                        let _ = btn.set_attribute("aria-pressed", bool_str(*up));
-                        set_disabled(&btn, *matched);
+                        if let Some(face) = card {
+                            btn.set_text_content(Some(face.label(lang == Lang::En)));
+                        } else {
+                            let n = i + 1;
+                            let label = match lang {
+                                Lang::Zh => format!("第 {n} 张牌"),
+                                Lang::En => format!("Card {n}"),
+                            };
+                            btn.set_text_content(Some(&label));
+                        }
+                        let _ = btn.set_attribute("aria-pressed", bool_str(card.is_some()));
+                        set_disabled(&btn, card.is_some_and(|face| face.matched));
                     }
                 }
                 let state_key = (*turns, *matched_pairs, prize.is_some());
