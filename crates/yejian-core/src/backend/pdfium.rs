@@ -13,13 +13,14 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use image::GrayImage;
 use pdfium_render::prelude::*;
 
 use crate::backend::{
     BackendKind, CharBox, LinkTarget, NormRect, OutlineNode, PageLink, PageRotation, PageSizePt,
-    PageTextData, PdfBackendImpl, PdfMetadata, PdfRect, RenderPageRequest, RenderTileRequest,
-    RenderedBitmap, TextRect, clip_rects_to_tile, compute_render_dimensions, compute_tile_geometry,
-    rotate_pixel_rect, rotate_rgba_image,
+    PageTextData, PdfBackendImpl, PdfMetadata, PdfRect, Raster, RenderPageRequest,
+    RenderTileRequest, RenderedBitmap, TextRect, TileGeometry, clip_rects_to_tile,
+    compute_render_dimensions, compute_tile_geometry, rotate_pixel_rect, rotate_rgba_image,
 };
 use crate::error::{Result, YejianError};
 use crate::security::sanitize_pdf_link_uri;
@@ -256,37 +257,69 @@ fn map_pdfium_load_error(err: PdfiumError, had_password: bool) -> YejianError {
     }
 }
 
+/// The image XObject often extends past a column into its label. Its placement
+/// rectangle alone says nothing about how much of the image was actually drawn.
+/// Intersect the clip bounds for metadata, HTML exports and the mask fallback.
+/// Curves and disjoint subpaths are bounded conservatively here; PDFium supplies
+/// the actual per-pixel coverage for the reader.
+fn image_bounds(
+    page: &PdfPage<'_>,
+    obj: &PdfPageObject<'_>,
+    config: &PdfRenderConfig,
+    w: u32,
+    h: u32,
+) -> Option<PixelRect> {
+    let b = obj.bounds().ok()?;
+    let (mut left, mut bottom, mut right, mut top) = (b.left(), b.bottom(), b.right(), b.top());
+    if let Some(clip) = obj.get_clip_path() {
+        for path in clip.iter() {
+            let mut points = path.iter().map(|segment| segment.point());
+            let Some((x, y)) = points.next() else {
+                continue;
+            };
+            let (mut x0, mut y0, mut x1, mut y1) = (x, y, x, y);
+            for (x, y) in points {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+            left = left.max(x0);
+            bottom = bottom.max(y0);
+            right = right.min(x1);
+            top = top.min(y1);
+        }
+    }
+    if left >= right || bottom >= top {
+        return None;
+    }
+    // PDFium accounts for the page's own /Rotate and non-zero CropBox origin.
+    let (ax, ay) = page.points_to_pixels(left, bottom, config).ok()?;
+    let (bx, by) = page.points_to_pixels(right, top, config).ok()?;
+    let rect = PixelRect::new(
+        ax.min(bx).clamp(0, w as Pixels) as u32,
+        ay.min(by).clamp(0, h as Pixels) as u32,
+        ax.max(bx).clamp(0, w as Pixels) as u32,
+        ay.max(by).clamp(0, h as Pixels) as u32,
+    );
+    // Ignore micro-images such as colormap and pattern strips, as before.
+    (rect.width() > 16 && rect.height() > 16).then_some(rect)
+}
+
 fn collect_image_boxes_unrotated(
     page: &PdfPage<'_>,
     rendered_w: u32,
     rendered_h: u32,
 ) -> Vec<PixelRect> {
-    let w_pt = page.width().value.max(1.0);
-    let h_pt = page.height().value.max(1.0);
-    let sx = rendered_w as f32 / w_pt;
-    let sy = rendered_h as f32 / h_pt;
-
-    let mut rects = Vec::new();
-    for obj in page.objects().iter() {
-        if obj.object_type() == PdfPageObjectType::Image
-            && let Ok(b) = obj.bounds()
-        {
-            let x0 = (b.left().value * sx).clamp(0.0, rendered_w as f32).floor() as u32;
-            let x1 = (b.right().value * sx).clamp(0.0, rendered_w as f32).ceil() as u32;
-            // PDF Y is bottom-up, raster image Y is top-down
-            let y0 = ((h_pt - b.top().value) * sy)
-                .clamp(0.0, rendered_h as f32)
-                .floor() as u32;
-            let y1 = ((h_pt - b.bottom().value) * sy)
-                .clamp(0.0, rendered_h as f32)
-                .ceil() as u32;
-            // Filter out micro 1x1..16x16 colormap/pattern strips
-            if x1 > x0 + 16 && y1 > y0 + 16 {
-                rects.push(PixelRect::new(x0, y0, x1, y1));
-            }
-        }
+    if rendered_w > Pixels::MAX as u32 || rendered_h > Pixels::MAX as u32 {
+        return Vec::new();
     }
-    rects
+    let config = PdfRenderConfig::new().set_fixed_size(rendered_w as Pixels, rendered_h as Pixels);
+    page.objects()
+        .iter()
+        .filter(|obj| obj.object_type() == PdfPageObjectType::Image)
+        .filter_map(|obj| image_bounds(page, &obj, &config, rendered_w, rendered_h))
+        .collect()
 }
 
 fn walk_bookmark_tree(
@@ -522,133 +555,191 @@ impl PdfBackendImpl for PdfiumDocument {
     }
 
     fn render_page(&self, req: &RenderPageRequest) -> Result<RenderedBitmap> {
-        self.with_doc(|doc| {
-            let p = doc
-                .pages()
-                .get((req.page - 1) as PdfPageIndex)
-                .map_err(|e| YejianError::Backend(e.to_string()))?;
-            let w_pt = p.width().value;
-            let h_pt = p.height().value;
-            let (_scale, unrot_w, unrot_h) = compute_render_dimensions(w_pt, h_pt, req);
-
-            let cfg = PdfRenderConfig::new()
-                .set_fixed_size(unrot_w as Pixels, unrot_h as Pixels)
-                .render_annotations(true)
-                .render_form_data(true)
-                .use_lcd_text_rendering(false)
-                .set_text_smoothing(true)
-                .set_image_smoothing(true)
-                .set_path_smoothing(true)
-                .set_clear_color(PdfColor::WHITE);
-
-            let bmp = p
-                .render_with_config(&cfg)
-                .map_err(|e| YejianError::Backend(format!("PDFium page render failed: {e}")))?;
-            let raw_img = bmp
-                .as_image()
-                .map_err(|e| YejianError::Backend(format!("PDFium bitmap decode failed: {e}")))?
-                .into_rgba8();
-            drop(bmp);
-
-            let actual_unrot_w = raw_img.width();
-            let actual_unrot_h = raw_img.height();
-
-            let image_rects = if req.include_image_boxes {
-                collect_image_boxes_unrotated(&p, actual_unrot_w, actual_unrot_h)
-                    .into_iter()
-                    .map(|r| rotate_pixel_rect(r, actual_unrot_w, actual_unrot_h, req.rotation))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            let image = rotate_rgba_image(raw_img, req.rotation);
-            let width = image.width();
-            let height = image.height();
-
-            Ok(RenderedBitmap {
-                width,
-                height,
-                full_width: width,
-                full_height: height,
-                image,
-                image_rects,
-                backend: BackendKind::Pdfium,
-            })
-        })
+        self.raster_page(req, false).map(|(bitmap, _)| bitmap)
     }
 
     fn render_tile(&self, req: &RenderTileRequest) -> Result<RenderedBitmap> {
+        self.raster_tile(req, false).map(|(bitmap, _)| bitmap)
+    }
+
+    fn raster_page(&self, req: &RenderPageRequest, coverage: bool) -> Result<Raster> {
         self.with_doc(|doc| {
             let p = doc
                 .pages()
                 .get((req.page - 1) as PdfPageIndex)
                 .map_err(|e| YejianError::Backend(e.to_string()))?;
-            let geom = compute_tile_geometry(p.width().value, p.height().value, req);
-
-            // Verified pdfium-render 0.9.7 tiled rendering recipe:
-            // set_fixed_size + clip + render_form_data(false) + use_lcd_text_rendering(false) + reset_matrix
-            let tile_cfg = PdfRenderConfig::new()
-                .set_fixed_size(geom.uw as Pixels, geom.uh as Pixels)
-                .clip(0, 0, geom.uw as Pixels, geom.uh as Pixels)
-                .render_annotations(true)
-                .render_form_data(false)
-                .use_lcd_text_rendering(false)
-                .set_text_smoothing(true)
-                .set_image_smoothing(true)
-                .set_path_smoothing(true)
-                .set_clear_color(PdfColor::WHITE)
-                .reset_matrix(PdfMatrix::new(
-                    geom.scale,
-                    0.0,
-                    0.0,
-                    geom.scale,
-                    -(geom.ux as f32),
-                    -(geom.uy as f32),
-                ))
-                .map_err(|e| YejianError::Backend(format!("PDFium tile matrix error: {e}")))?;
-
-            let tile_bmp = p
-                .render_with_config(&tile_cfg)
-                .map_err(|e| YejianError::Backend(format!("PDFium tile render failed: {e}")))?;
-            let raw_tile = tile_bmp
-                .as_image()
-                .map_err(|e| YejianError::Backend(format!("PDFium tile decode failed: {e}")))?
-                .into_rgba8();
-            drop(tile_bmp);
-
-            let image = rotate_rgba_image(raw_tile, req.rotation);
-
-            let image_rects = if req.include_image_boxes {
-                let page_rects: Vec<PixelRect> =
-                    collect_image_boxes_unrotated(&p, geom.unrot_full_w, geom.unrot_full_h)
-                        .into_iter()
-                        .map(|r| {
-                            rotate_pixel_rect(r, geom.unrot_full_w, geom.unrot_full_h, req.rotation)
-                        })
-                        .collect();
-                clip_rects_to_tile(
-                    &page_rects,
-                    geom.rx0,
-                    geom.ry0,
-                    image.width(),
-                    image.height(),
-                )
+            let (scale, w, h) = compute_render_dimensions(p.width().value, p.height().value, req);
+            let (rot_full_w, rot_full_h) = if req.rotation.swaps_axes() {
+                (h, w)
             } else {
-                Vec::new()
+                (w, h)
             };
-
-            Ok(RenderedBitmap {
-                width: image.width(),
-                height: image.height(),
-                full_width: geom.rot_full_w,
-                full_height: geom.rot_full_h,
-                image,
-                image_rects,
-                backend: BackendKind::Pdfium,
-            })
+            let region = TileGeometry {
+                scale,
+                unrot_full_w: w,
+                unrot_full_h: h,
+                rot_full_w,
+                rot_full_h,
+                rx0: 0,
+                ry0: 0,
+                ux: 0,
+                uy: 0,
+                uw: w,
+                uh: h,
+            };
+            render_region(p, region, req.rotation, req.include_image_boxes, coverage)
         })
     }
+
+    fn raster_tile(&self, req: &RenderTileRequest, coverage: bool) -> Result<Raster> {
+        self.with_doc(|doc| {
+            let p = doc
+                .pages()
+                .get((req.page - 1) as PdfPageIndex)
+                .map_err(|e| YejianError::Backend(e.to_string()))?;
+            let region = compute_tile_geometry(p.width().value, p.height().value, req);
+            render_region(p, region, req.rotation, req.include_image_boxes, coverage)
+        })
+    }
+}
+
+/// Use the same rounded device size and origin for the page, its tiles and
+/// the image-only pass. A tile only allocates a tile-sized destination.
+/// Unlike a custom matrix, set_origin also keeps form text visible at high zoom.
+fn region_config(g: TileGeometry) -> PdfRenderConfig {
+    PdfRenderConfig::new()
+        .set_fixed_size(g.unrot_full_w as Pixels, g.unrot_full_h as Pixels)
+        .set_origin(-(g.ux as Pixels), -(g.uy as Pixels))
+        .render_annotations(true)
+        .render_form_data(true)
+        .use_lcd_text_rendering(false)
+        .set_text_smoothing(true)
+        .set_image_smoothing(true)
+        .set_path_smoothing(true)
+        .set_clear_color(PdfColor::WHITE)
+}
+
+fn render_region(
+    page: PdfPage<'_>,
+    g: TileGeometry,
+    rotation: PageRotation,
+    include_boxes: bool,
+    want_coverage: bool,
+) -> Result<Raster> {
+    if g.unrot_full_w > Pixels::MAX as u32 || g.unrot_full_h > Pixels::MAX as u32 {
+        return Err(YejianError::Backend(
+            "Page exceeds PDFium device coordinates".into(),
+        ));
+    }
+    let mut bitmap = PdfBitmap::empty(g.uw as Pixels, g.uh as Pixels, PdfBitmapFormat::BGRA)
+        .map_err(|e| YejianError::Backend(format!("PDFium bitmap allocation failed: {e}")))?;
+    page.render_into_bitmap_with_config(&mut bitmap, &region_config(g))
+        .map_err(|e| YejianError::Backend(format!("PDFium page render failed: {e}")))?;
+    let raw = bitmap
+        .as_image()
+        .map_err(|e| YejianError::Backend(format!("PDFium bitmap decode failed: {e}")))?
+        .into_rgba8();
+    drop(bitmap);
+    let image = rotate_rgba_image(raw, rotation);
+    let (width, height) = image.dimensions();
+
+    let image_rects = if include_boxes {
+        let page_rects: Vec<_> =
+            collect_image_boxes_unrotated(&page, g.unrot_full_w, g.unrot_full_h)
+                .into_iter()
+                .map(|r| rotate_pixel_rect(r, g.unrot_full_w, g.unrot_full_h, rotation))
+                .collect();
+        clip_rects_to_tile(&page_rects, g.rx0, g.ry0, width, height)
+    } else {
+        Vec::new()
+    };
+
+    let coverage = if want_coverage && !image_rects.is_empty() {
+        image_coverage(page, g, rotation)
+            .inspect_err(|error| {
+                tracing::warn!("Using clipped image bounds after PDFium mask failure: {error}");
+            })
+            .ok()
+    } else {
+        None
+    };
+    Ok((
+        RenderedBitmap {
+            width,
+            height,
+            full_width: g.rot_full_w,
+            full_height: g.rot_full_h,
+            image,
+            image_rects,
+            backend: BackendKind::Pdfium,
+        },
+        coverage,
+    ))
+}
+
+/// Consume this short-lived page handle after the ordinary render. Neither
+/// the original document bytes nor any other page handle are modified. In
+/// particular, never regenerate content from this temporary visibility state.
+/// PDFium applies the original clipping paths, transforms and soft masks; a
+/// flattened page or an object's bounding box cannot recover that information.
+fn image_coverage(
+    mut page: PdfPage<'_>,
+    g: TileGeometry,
+    rotation: PageRotation,
+) -> std::result::Result<GrayImage, PdfiumError> {
+    page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+    let config = region_config(g);
+    for mut obj in page.objects().iter() {
+        if obj.object_type() != PdfPageObjectType::Image
+            || image_bounds(&page, &obj, &config, g.unrot_full_w, g.unrot_full_h).is_none()
+        {
+            obj.set_inactive()?;
+        }
+    }
+
+    // Form widgets are drawn separately via FPDF_FFLDraw. Disable forms
+    // as well as annotations and match the rounded full-page dimensions
+    // on both axes, even on fractional or rotated pages.
+    let sx = g.unrot_full_w as f32 / page.width().value;
+    let sy = g.unrot_full_h as f32 / page.height().value;
+
+    // Bound scratch space on large exports. Keep only alpha between strips.
+    const MASK_STRIP_PIXELS: u32 = 4 * 1024 * 1024;
+    let mut mask = GrayImage::new(g.uw, g.uh);
+    let rows = (MASK_STRIP_PIXELS / g.uw).clamp(1, g.uh);
+    let mut y = 0;
+    while y < g.uh {
+        let h = rows.min(g.uh - y);
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(g.uw as Pixels, h as Pixels)
+            .render_form_data(false)
+            .render_annotations(false)
+            .use_lcd_text_rendering(false)
+            .set_clear_color(PdfColor::new(0, 0, 0, 0))
+            .reset_matrix(PdfMatrix::new(
+                sx,
+                0.0,
+                0.0,
+                sy,
+                -(g.ux as f32),
+                -((g.uy + y) as f32),
+            ))?;
+        let band = page.render_with_config(&config)?;
+        let start = y as usize * g.uw as usize;
+        for (out, pixel) in mask.as_mut()[start..]
+            .iter_mut()
+            .zip(band.as_raw_bytes().chunks_exact(4))
+        {
+            *out = pixel[3];
+        }
+        y += h;
+    }
+    Ok(match rotation {
+        PageRotation::Deg0 => mask,
+        PageRotation::Deg90 => image::imageops::rotate90(&mask),
+        PageRotation::Deg180 => image::imageops::rotate180(&mask),
+        PageRotation::Deg270 => image::imageops::rotate270(&mask),
+    })
 }
 
 /// Group consecutive non-whitespace characters on the same visual line into word `TextRect`s.
