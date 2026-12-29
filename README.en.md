@@ -10,9 +10,9 @@
 
 Read books, search papers and mark up pages on a computer or iPad. Open PDFs, EPUBs, Word documents and Markdown locally.
 
-[**Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.0/Yejian-PDF-2.8.0-win-x64.zip) &nbsp; · &nbsp; [**macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.0/Yejian-PDF-2.8.0-mac-arm64.zip) &nbsp; · &nbsp; [**Open in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
+[**Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.1/Yejian-PDF-2.8.1-win-x64.zip) &nbsp; · &nbsp; [**macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.1/Yejian-PDF-2.8.1-mac-arm64.zip) &nbsp; · &nbsp; [**Open in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
-[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) · [Release notes & checksums](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.0)
+[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) · [Release notes & checksums](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.1)
 
 </div>
 
@@ -21,7 +21,11 @@ Read books, search papers and mark up pages on a computer or iPad. Open PDFs, EP
   <img src="media/v2.8/search.webp" width="100%" alt="Yejian PDF finding a passage in Call to Arms, with each occurrence highlighted separately">
 </picture>
 
-## 2.8.0 · Find a passage in a long book
+## 2.8.1 · Read illustrated PDFs in dark mode
+
+On desktop, Smart Image Preservation follows image clipping paths and transparency. In Night and Pure Black, text next to a cropped photo keeps its normal contrast. Filled PDF form fields also stay visible when you zoom into a tiled page.
+
+### Find a passage in a long book
 
 | Task | How it works |
 | --- | --- |

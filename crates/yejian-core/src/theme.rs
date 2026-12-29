@@ -11,7 +11,7 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
-use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba, RgbaImage};
+use image::{DynamicImage, GrayImage, ImageBuffer, ImageFormat, Rgba, RgbaImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -49,8 +49,7 @@ impl PixelRect {
 #[serde(rename_all = "camelCase")]
 pub struct ThemeRenderOptions {
     pub paper_ink: ResolvedPaperInk,
-    /// When `true`, embedded raster images (from PDFium `image_rects`) stay vivid and natural
-    /// with feathered mask edges, and colored vector graphics preserve hue & saturation.
+    /// Preserve embedded photos and the hue and saturation of colored vector graphics.
     #[serde(default = "default_true")]
     pub preserve_images: bool,
     /// When `true` alongside `preserve_images`, near-white low-chroma plot margins inside image
@@ -81,8 +80,17 @@ impl ThemeRenderOptions {
         (self.contrast - 1.0).abs() > 1e-4 || (self.gamma - 1.0).abs() > 1e-4
     }
 
+    pub(crate) fn needs_image_mask(&self) -> bool {
+        self.preserve_images && self.paper_ink.mode != PaperInkMode::Original
+    }
+
     /// Renderers already own an RGBA buffer. Reuse it when no pixels need changing.
-    pub(crate) fn apply_owned(&self, image: RgbaImage, rects: &[PixelRect]) -> RgbaImage {
+    pub(crate) fn apply_owned(
+        &self,
+        image: RgbaImage,
+        rects: &[PixelRect],
+        coverage: Option<GrayImage>,
+    ) -> RgbaImage {
         if self.paper_ink.mode == PaperInkMode::Original && !self.needs_tone() {
             // Original + sharpen only needs the source once, too.
             if self.sharpen > 1e-3 {
@@ -90,7 +98,7 @@ impl ThemeRenderOptions {
             }
             return image;
         }
-        apply_theme_to_image(&image, self, rects)
+        apply_theme_with_coverage(&image, self, rects, coverage)
     }
 
     pub fn new(paper_ink: ResolvedPaperInk) -> Self {
@@ -777,6 +785,15 @@ pub fn apply_theme_to_image(
     options: &ThemeRenderOptions,
     image_rects: &[PixelRect],
 ) -> RgbaImage {
+    apply_theme_with_coverage(src, options, image_rects, None)
+}
+
+fn apply_theme_with_coverage(
+    src: &RgbaImage,
+    options: &ThemeRenderOptions,
+    image_rects: &[PixelRect],
+    coverage: Option<GrayImage>,
+) -> RgbaImage {
     let opts = options.clamped();
     let w = src.width();
     let h = src.height();
@@ -831,12 +848,20 @@ pub fn apply_theme_to_image(
         let paper_l = 0.2126 * paper_lin[0] + 0.7152 * paper_lin[1] + 0.0722 * paper_lin[2];
         let is_dark = paper_l < 0.22 || opts.paper_ink.polarity == Polarity::Dark;
 
-        let use_mask = opts.preserve_images && !image_rects.is_empty();
-        let img_mask = if use_mask {
-            build_feathered_image_mask(w, h, image_rects)
+        // The composited page no longer contains the original image alpha. Use
+        // PDFium's coverage as-is: feathering a rectangle back over it would
+        // bleed into text in transparent margins and across clipping paths.
+        let img_mask = if opts.preserve_images && !image_rects.is_empty() {
+            coverage
+                .filter(|mask| mask.dimensions() == (w, h))
+                .map_or_else(
+                    || build_feathered_image_mask(w, h, image_rects),
+                    GrayImage::into_raw,
+                )
         } else {
             Vec::new()
         };
+        let use_mask = !img_mask.is_empty();
 
         let mut buf = ImageBuffer::new(w, h);
         let src_raw = src.as_raw();
@@ -2227,7 +2252,7 @@ mod tests {
         );
         let source = image.clone();
         let ptr = source.as_ptr();
-        let returned = original.apply_owned(source, &rects);
+        let returned = original.apply_owned(source, &rects, None);
         assert_eq!(returned.as_ptr(), ptr);
         assert_eq!(returned, image);
         for preset in crate::PAPER_INKS {
@@ -2246,7 +2271,7 @@ mod tests {
                     ..ThemeRenderOptions::new(ink.clone())
                 };
                 assert_eq!(
-                    opts.apply_owned(image.clone(), &rects),
+                    opts.apply_owned(image.clone(), &rects, None),
                     apply_theme_to_image(&image, &opts, &rects),
                     "theme {}: {contrast}, {gamma}, {sharpen}",
                     preset.id,

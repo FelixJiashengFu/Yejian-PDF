@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use image::RgbaImage;
+use image::{GrayImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YejianError};
@@ -431,6 +431,10 @@ pub struct RenderedBitmap {
     pub backend: BackendKind,
 }
 
+/// Keep optional per-pixel image coverage local to a render. It must never
+/// survive in the bitmap cache or hold the PDFium lock during theme processing.
+pub(crate) type Raster = (RenderedBitmap, Option<GrayImage>);
+
 /// Trait implemented by concrete PDF document backends (`Pdfium` and `HayroFallback`).
 pub(crate) trait PdfBackendImpl: Send + Sync {
     fn backend_kind(&self) -> BackendKind;
@@ -450,6 +454,14 @@ pub(crate) trait PdfBackendImpl: Send + Sync {
     ) -> Result<Vec<PixelRect>>;
     fn render_page(&self, req: &RenderPageRequest) -> Result<RenderedBitmap>;
     fn render_tile(&self, req: &RenderTileRequest) -> Result<RenderedBitmap>;
+
+    fn raster_page(&self, req: &RenderPageRequest, _coverage: bool) -> Result<Raster> {
+        Ok((self.render_page(req)?, None))
+    }
+
+    fn raster_tile(&self, req: &RenderTileRequest, _coverage: bool) -> Result<Raster> {
+        Ok((self.render_tile(req)?, None))
+    }
 }
 
 /// Pluggable PDF engine factory that auto-discovers `libpdfium` and gracefully falls back
@@ -753,8 +765,9 @@ impl YejianDocument {
         req: &RenderPageRequest,
         theme: &ThemeRenderOptions,
     ) -> Result<RenderedBitmap> {
-        let mut rendered = self.render_page(req)?;
-        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects);
+        self.validate_page(req.page)?;
+        let (mut rendered, coverage) = self.inner.raster_page(req, theme.needs_image_mask())?;
+        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects, coverage);
         Ok(rendered)
     }
 
@@ -764,8 +777,9 @@ impl YejianDocument {
         req: &RenderTileRequest,
         theme: &ThemeRenderOptions,
     ) -> Result<RenderedBitmap> {
-        let mut rendered = self.render_tile(req)?;
-        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects);
+        self.validate_page(req.page)?;
+        let (mut rendered, coverage) = self.inner.raster_tile(req, theme.needs_image_mask())?;
+        rendered.image = theme.apply_owned(rendered.image, &rendered.image_rects, coverage);
         Ok(rendered)
     }
 
