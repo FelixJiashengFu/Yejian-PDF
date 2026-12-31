@@ -42,6 +42,7 @@ use crate::panels::{
         PasswordModalAction, StorageBannerAction, UndoToastAction, show_password_modal,
         show_storage_error_banner, show_toast_overlay, show_undo_toast,
     },
+    print::{PrintDocContext, PrintModalAction, PrintModalState, show_print_modal},
     search::{SearchAction, show_floating_search_bar},
     sidebar::{SidebarAction, show_sidebar_drawer},
     toolkit::{ToolkitUiAction, show_toolkit_modal},
@@ -112,6 +113,7 @@ pub struct YejianDesktopApp {
     next_doc_id: u64,
     next_search_req_id: u64,
     next_toolkit_req_id: u64,
+    next_print_req_id: u64,
     next_custom_bg_rev: u64,
 
     default_appearance: AppearanceState,
@@ -141,6 +143,10 @@ pub struct YejianDesktopApp {
 
     password_modal: Option<PasswordModalState>,
     toolkit_modal: ToolkitModalState,
+    print_modal: PrintModalState,
+    print_cancel: Option<Arc<AtomicBool>>,
+    active_print_req_id: u64,
+    active_print_preview_req_id: u64,
     toast: Option<ToastNotice>,
     opening_started_at: Option<Instant>,
     pending_annotation_undos: Vec<PendingAnnotationUndo>,
@@ -371,6 +377,7 @@ impl YejianDesktopApp {
             next_doc_id: 1,
             next_search_req_id: 1,
             next_toolkit_req_id: 1,
+            next_print_req_id: 1,
             next_custom_bg_rev,
             default_appearance,
             interface,
@@ -403,6 +410,10 @@ impl YejianDesktopApp {
             page_jump_focus_requested: false,
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
+            print_modal: PrintModalState::default(),
+            print_cancel: None,
+            active_print_req_id: 0,
+            active_print_preview_req_id: 0,
             toast: None,
             opening_started_at: None,
             pending_annotation_undos: Vec::new(),
@@ -954,8 +965,148 @@ impl YejianDesktopApp {
         if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
             self.active_tab = self.tabs.len() - 1;
         }
+        self.print_modal.clear_preview();
+        if self.tabs.is_empty() {
+            if let Some(cancel) = self.print_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.print_modal.open = false;
+            self.print_modal.busy = false;
+            self.print_modal.progress = None;
+        }
         self.invalidate_background();
         self.refresh_welcome_shelf();
+    }
+
+    fn open_print_modal(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let current_page = tab.current_page;
+        self.focus_popover_open = false;
+        self.more_tools_popover_open = false;
+        #[cfg(target_os = "linux")]
+        {
+            let (printers, default_printer) = crate::print::list_system_printers();
+            self.print_modal.available_printers = printers;
+            if self.print_modal.selected_printer.is_none() {
+                self.print_modal.selected_printer = default_printer;
+            }
+        }
+        self.print_modal.open_for_document(current_page);
+    }
+
+    fn cancel_active_print_job(&mut self) {
+        if let Some(cancel) = self.print_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.print_modal.status_message = Some(
+            crate::i18n::tr("正在取消打印…", "Cancelling print…").to_string(),
+        );
+    }
+
+    fn start_desktop_print(&mut self, options: yejian_core::PrintOptions) {
+        if self.print_modal.busy {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let req_id = self.next_print_req_id;
+        self.next_print_req_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.print_cancel = Some(Arc::clone(&cancel));
+        self.active_print_req_id = req_id;
+        self.print_modal.busy = true;
+        self.print_modal.progress = None;
+        self.print_modal.error_message = None;
+        self.print_modal.status_message = None;
+
+        let theme = if options.color_mode == yejian_core::PrintColorMode::CurrentTheme {
+            Some(tab.appearance.theme_render_options())
+        } else {
+            None
+        };
+        let annotations = if options.include_annotations {
+            Some(tab.annotations.clone())
+        } else {
+            None
+        };
+        let source_pdf_path = (tab.doc.source_format() == yejian_core::SourceFormat::Pdf)
+            .then(|| tab.file_path.clone())
+            .flatten();
+        let job_title = tab.doc.title();
+        let printer = self.print_modal.selected_printer.clone();
+        let copies = self.print_modal.copies;
+
+        self.worker.spawn_print_document(
+            req_id,
+            tab.doc.clone(),
+            source_pdf_path,
+            annotations,
+            theme,
+            options,
+            job_title,
+            printer,
+            copies,
+            cancel,
+        );
+    }
+
+    fn start_save_print_pdf(&mut self, options: yejian_core::PrintOptions) {
+        if self.print_modal.busy {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let default_name = format!("{}-print.pdf", tab.doc.title());
+        let Some(output_path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+
+        let req_id = self.next_print_req_id;
+        self.next_print_req_id += 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.print_cancel = Some(Arc::clone(&cancel));
+        self.active_print_req_id = req_id;
+        self.print_modal.busy = true;
+        self.print_modal.progress = Some((0, 0));
+        self.print_modal.error_message = None;
+        self.print_modal.status_message = Some(
+            crate::i18n::tr("正在生成打印 PDF…", "Generating print PDF…").to_string(),
+        );
+
+        let theme = if options.color_mode == yejian_core::PrintColorMode::CurrentTheme {
+            Some(tab.appearance.theme_render_options())
+        } else {
+            None
+        };
+        let annotations = if options.include_annotations {
+            Some(tab.annotations.clone())
+        } else {
+            None
+        };
+        let source_pdf_path = (tab.doc.source_format() == yejian_core::SourceFormat::Pdf)
+            .then(|| tab.file_path.clone())
+            .flatten();
+        let job_title = tab.doc.title();
+
+        self.worker.spawn_export_print_pdf(
+            req_id,
+            tab.doc.clone(),
+            source_pdf_path,
+            annotations,
+            theme,
+            options,
+            job_title,
+            output_path,
+            cancel,
+        );
     }
 
     fn record_tab_session_and_memory(&mut self, idx: usize) {
@@ -1685,6 +1836,127 @@ impl YejianDesktopApp {
                         }
                     }
                 }
+                WorkerEvent::PrintPreviewReady {
+                    request_id,
+                    key,
+                    image,
+                    page_size_pt,
+                } => {
+                    if request_id == self.active_print_preview_req_id {
+                        self.print_modal
+                            .set_preview_image(ctx, key, &image, page_size_pt);
+                    }
+                }
+                WorkerEvent::PrintPreviewFailed { request_id, error } => {
+                    if request_id == self.active_print_preview_req_id {
+                        self.print_modal.error_message = Some(error);
+                    }
+                }
+                WorkerEvent::PrintProgress {
+                    request_id,
+                    current,
+                    total,
+                } => {
+                    if request_id == self.active_print_req_id {
+                        self.print_modal.progress = Some((current, total));
+                    }
+                }
+                WorkerEvent::PrintDone {
+                    request_id,
+                    outcome,
+                } => {
+                    if request_id == self.active_print_req_id {
+                        self.print_cancel = None;
+                        self.print_modal.busy = false;
+                        self.print_modal.progress = None;
+                        self.print_modal.status_message = None;
+                        match outcome {
+                            crate::print::NativePrintOutcome::Completed { pages } => {
+                                self.print_modal.open = false;
+                                self.push_toast(
+                                    crate::trf!(
+                                        "已发送 {pages} 页到打印机",
+                                        "Sent {pages} pages to the printer"
+                                    ),
+                                    false,
+                                );
+                            }
+                            crate::print::NativePrintOutcome::Cancelled => {
+                                self.print_modal.error_message = None;
+                            }
+                            crate::print::NativePrintOutcome::Error(err) => {
+                                self.print_modal.error_message = Some(err.clone());
+                                self.push_toast(err, true);
+                            }
+                        }
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                WorkerEvent::PrintReadyForMacOs {
+                    request_id,
+                    pdf_bytes,
+                    page_count,
+                    job_title,
+                    scale_mode,
+                    auto_orientation,
+                } => {
+                    if request_id == self.active_print_req_id {
+                        let outcome = crate::print::macos::present_native_print_dialog(
+                            &pdf_bytes,
+                            page_count,
+                            &job_title,
+                            scale_mode,
+                            auto_orientation,
+                        );
+                        self.print_cancel = None;
+                        self.print_modal.busy = false;
+                        self.print_modal.progress = None;
+                        self.print_modal.status_message = None;
+                        match outcome {
+                            crate::print::NativePrintOutcome::Completed { pages } => {
+                                self.print_modal.open = false;
+                                self.push_toast(
+                                    crate::trf!(
+                                        "已发送 {pages} 页到打印机",
+                                        "Sent {pages} pages to the printer"
+                                    ),
+                                    false,
+                                );
+                            }
+                            crate::print::NativePrintOutcome::Cancelled => {
+                                self.print_modal.error_message = None;
+                            }
+                            crate::print::NativePrintOutcome::Error(err) => {
+                                self.print_modal.error_message = Some(err.clone());
+                                self.push_toast(err, true);
+                            }
+                        }
+                    }
+                }
+                WorkerEvent::PrintPdfSaved {
+                    request_id,
+                    output_path,
+                    page_count,
+                } => {
+                    if request_id == self.active_print_req_id {
+                        self.print_cancel = None;
+                        self.print_modal.busy = false;
+                        self.print_modal.progress = None;
+                        self.print_modal.status_message = None;
+                        self.print_modal.open = false;
+                        let name = output_path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| output_path.display().to_string());
+                        self.push_toast(
+                            crate::trf!(
+                                "已保存 {page_count} 页打印 PDF：{name}",
+                                "Saved {page_count}-page print PDF: {name}"
+                            ),
+                            false,
+                        );
+                    }
+                }
                 WorkerEvent::DocumentOpened(bundle) => {
                     self.finish_opened_document(*bundle, false);
                 }
@@ -1714,7 +1986,7 @@ impl YejianDesktopApp {
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
         let wants_kb = ctx.egui_wants_keyboard_input();
 
-        let (cmd_o, cmd_f, cmd_d, cmd_k, cmd_w, esc) = ctx.input(|i| {
+        let (cmd_o, cmd_f, cmd_d, cmd_k, cmd_w, cmd_p, esc) = ctx.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
             (
                 cmd && i.key_pressed(egui::Key::O),
@@ -1722,12 +1994,23 @@ impl YejianDesktopApp {
                 cmd && i.key_pressed(egui::Key::D),
                 cmd && i.key_pressed(egui::Key::K),
                 cmd && i.key_pressed(egui::Key::W),
+                cmd && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(egui::Key::P),
                 i.key_pressed(egui::Key::Escape),
             )
         });
 
         if cmd_o {
             self.open_file_dialog();
+            return;
+        }
+        if cmd_p && !self.tabs.is_empty() && self.password_modal.is_none() {
+            if self.print_modal.open {
+                if !self.print_modal.busy {
+                    self.print_modal.open = false;
+                }
+            } else {
+                self.open_print_modal();
+            }
             return;
         }
         if cmd_k {
@@ -1794,6 +2077,7 @@ impl YejianDesktopApp {
             && !wants_kb
             && self.password_modal.is_none()
             && !self.toolkit_modal.open
+            && !self.print_modal.open
             && !self.focus_flight.open
             && let Some(tab) = self.tabs.get_mut(self.active_tab)
         {
@@ -1814,6 +2098,12 @@ impl YejianDesktopApp {
                 self.more_tools_popover_open = false;
             } else if self.focus_flight.open {
                 self.focus_flight.open = false;
+            } else if self.print_modal.open {
+                if self.print_modal.busy {
+                    self.cancel_active_print_job();
+                } else {
+                    self.print_modal.open = false;
+                }
             } else if self.toolkit_modal.open {
                 self.toolkit_modal.open = false;
             } else if self.page_jump_editing {
@@ -1853,6 +2143,7 @@ impl YejianDesktopApp {
         if wants_kb
             || self.password_modal.is_some()
             || self.toolkit_modal.open
+            || self.print_modal.open
             || self.focus_flight.open
         {
             return;
@@ -2045,6 +2336,7 @@ impl YejianDesktopApp {
         for act in actions {
             match act {
                 ChromeAction::OpenFileDialog => self.open_file_dialog(),
+                ChromeAction::OpenPrint => self.open_print_modal(),
                 ChromeAction::SelectTab(i) => {
                     if i < self.tabs.len() && self.active_tab != i {
                         self.active_tab = i;
@@ -3311,6 +3603,62 @@ impl eframe::App for YejianDesktopApp {
             }
         }
 
+        if self.print_modal.open
+            && let Some(tab) = self.tabs.get(self.active_tab)
+        {
+            let theme_opts = tab.appearance.theme_render_options();
+            let doc_ctx = PrintDocContext {
+                doc_instance_id: tab.doc.instance_id(),
+                title: &tab.doc.title(),
+                current_page: tab.current_page,
+                total_pages: tab.page_count(),
+                rotation: tab.rotation,
+                theme_sig: theme_signature(&theme_opts),
+                highlight_count: tab.annotations.highlights.len(),
+                ink_count: tab.annotations.ink.len(),
+            };
+            let print_actions =
+                show_print_modal(&ctx, &mut self.print_modal, &doc_ctx, &palette);
+            for pa in print_actions {
+                match pa {
+                    PrintModalAction::Close => {}
+                    PrintModalAction::PrintNow(opts) => self.start_desktop_print(opts),
+                    PrintModalAction::SaveAsPdf(opts) => self.start_save_print_pdf(opts),
+                    PrintModalAction::CancelJob => self.cancel_active_print_job(),
+                    PrintModalAction::RefreshPreview(req) => {
+                        if let Some(t) = self.tabs.get(self.active_tab) {
+                            let req_id = self.next_print_req_id;
+                            self.next_print_req_id += 1;
+                            self.active_print_preview_req_id = req_id;
+                            let theme = if req.color_mode
+                                == yejian_core::PrintColorMode::CurrentTheme
+                            {
+                                Some(t.appearance.theme_render_options())
+                            } else {
+                                None
+                            };
+                            let anns = if req.include_annotations {
+                                Some(t.annotations.clone())
+                            } else {
+                                None
+                            };
+                            self.worker.submit_print_preview(
+                                req_id,
+                                req.key,
+                                t.doc.clone(),
+                                req.page,
+                                req.color_mode,
+                                theme,
+                                anns,
+                                req.include_annotations,
+                                req.rotation,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(mut modal) = self.password_modal.take() {
             let act = show_password_modal(&ctx, &mut modal, &palette);
             match act {
@@ -3341,7 +3689,11 @@ impl eframe::App for YejianDesktopApp {
             }
         });
         self.garden.reading(&ctx, pages);
-        if self.password_modal.is_none() && !self.toolkit_modal.open && !self.focus_flight.open {
+        if self.password_modal.is_none()
+            && !self.toolkit_modal.open
+            && !self.print_modal.open
+            && !self.focus_flight.open
+        {
             let allow_buddy = !self.fullscreen
                 && !self.appearance_open
                 && !self.focus_flight.is_flying()
@@ -3672,6 +4024,7 @@ mod tests {
             next_doc_id: 1,
             next_search_req_id: 1,
             next_toolkit_req_id: 1,
+            next_print_req_id: 1,
             next_custom_bg_rev: 1,
             default_appearance,
             interface,
@@ -3696,6 +4049,10 @@ mod tests {
             page_jump_focus_requested: false,
             password_modal: None,
             toolkit_modal: ToolkitModalState::default(),
+            print_modal: PrintModalState::default(),
+            print_cancel: None,
+            active_print_req_id: 0,
+            active_print_preview_req_id: 0,
             toast: None,
             opening_started_at: None,
             storage_error: None,
@@ -4847,6 +5204,54 @@ mod tests {
             "opening_started_at must clear when pending opens finish"
         );
         assert_eq!(after_finish.kind, ToastKind::Error);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_p_opens_print_modal_and_blocks_single_key_ink() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian-print-shortcut-{}",
+            yejian_core::new_annotation_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("sample.pdf");
+        std::fs::write(&pdf_path, SAMPLE_PDF_BYTES).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.open_pdf_path(&pdf_path, None, false);
+        let start = Instant::now();
+        while app.tabs.is_empty() {
+            app.drain_worker_events(&ctx);
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+
+        // Ctrl+P opens Print modal without toggling handwriting ink mode.
+        dispatch_key(&mut app, &ctx, egui::Key::P, ctrl);
+        assert!(app.print_modal.open);
+        assert!(!app.tabs[0].ink.active());
+
+        // Bare P is suppressed while Print modal is open.
+        dispatch_key(&mut app, &ctx, egui::Key::P, egui::Modifiers::NONE);
+        assert!(app.print_modal.open);
+        assert!(!app.tabs[0].ink.active());
+
+        // Escape closes Print modal without toggling ink.
+        dispatch_key(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.print_modal.open);
+        assert!(!app.tabs[0].ink.active());
+
+        // Once closed, bare P toggles handwriting ink mode as before.
+        dispatch_key(&mut app, &ctx, egui::Key::P, egui::Modifiers::NONE);
+        assert!(app.tabs[0].ink.active());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

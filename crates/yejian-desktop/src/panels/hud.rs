@@ -25,6 +25,7 @@ pub struct TopBarAnchors {
 #[derive(Debug, Clone)]
 pub enum ChromeAction {
     OpenFileDialog,
+    OpenPrint,
     /// Fold the brand capsule down to the seal, or unfold it.
     ToggleBrandCollapsed,
     /// Enter or leave handwriting mode.
@@ -135,7 +136,7 @@ pub fn show_top_bar(
                 ui.add_space(6.0);
                 glass_ui::vdivider(ui, palette, 18.0);
                 ui.add_space(6.0);
-                let room = display_width - if script_subtitle { 846.0 } else { 780.0 };
+                let room = display_width - if script_subtitle { 882.0 } else { 816.0 };
                 crate::icons::document_label(
                     ui,
                     palette,
@@ -289,9 +290,18 @@ pub fn show_top_bar(
                 }
             });
 
-            // Navigation capsule (leftmost of right group): Open PDF, Sidebar, Search, Bookmark
+            // Navigation capsule (leftmost of right group): Open PDF, Sidebar, Search, Bookmark, Print
             glass_ui::capsule(ui, palette, true, |ui| {
                 if active_tab.is_some() {
+                    let print_tip = crate::trf!(
+                        "打印文档 ({})",
+                        "Print document ({})",
+                        crate::i18n::shortcut("P")
+                    );
+                    if icon_button(ui, IconKind::Print, &print_tip, false, palette).clicked() {
+                        actions.push(ChromeAction::OpenPrint);
+                    }
+
                     let is_bm = active_tab.is_some_and(|t| t.is_page_bookmarked(t.current_page));
                     let bm_tip = crate::trf!(
                         "收藏/取消当前页书签 ({})",

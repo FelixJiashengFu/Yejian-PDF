@@ -14,6 +14,7 @@ mod icons;
 mod ink;
 mod panels;
 mod pet;
+mod print;
 mod shared_ui;
 mod sound;
 mod state;

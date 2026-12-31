@@ -200,6 +200,17 @@ pub enum WorkerJob {
         request_id: u64,
         request: ToolkitRequest,
     },
+    RenderPrintPreview {
+        request_id: u64,
+        key: crate::panels::print::PrintPreviewKey,
+        doc: YejianDocument,
+        page: u32,
+        color_mode: yejian_core::PrintColorMode,
+        theme: Option<ThemeRenderOptions>,
+        annotations: Option<yejian_core::DocumentAnnotations>,
+        include_annotations: bool,
+        rotation: yejian_core::PageRotation,
+    },
     OpenDocument {
         normalized_path: PathBuf,
         path: PathBuf,
@@ -279,6 +290,39 @@ pub enum WorkerEvent {
         request_id: u64,
         outcome: ToolkitOutcome,
     },
+    PrintPreviewReady {
+        request_id: u64,
+        key: crate::panels::print::PrintPreviewKey,
+        image: RgbaImage,
+        page_size_pt: yejian_core::PageSizePt,
+    },
+    PrintPreviewFailed {
+        request_id: u64,
+        error: String,
+    },
+    PrintProgress {
+        request_id: u64,
+        current: usize,
+        total: usize,
+    },
+    PrintDone {
+        request_id: u64,
+        outcome: crate::print::NativePrintOutcome,
+    },
+    #[cfg(target_os = "macos")]
+    PrintReadyForMacOs {
+        request_id: u64,
+        pdf_bytes: Vec<u8>,
+        page_count: usize,
+        job_title: String,
+        scale_mode: yejian_core::PrintScaleMode,
+        auto_orientation: bool,
+    },
+    PrintPdfSaved {
+        request_id: u64,
+        output_path: PathBuf,
+        page_count: usize,
+    },
     DocumentOpened(Box<OpenedDocumentBundle>),
     DocumentOpenFailed {
         normalized_path: PathBuf,
@@ -339,6 +383,8 @@ pub struct RenderWorkerPool {
     interactive_queue: Arc<(Mutex<SharedQueue>, Condvar)>,
     batch_queue: Arc<(Mutex<SharedQueue>, Condvar)>,
     annotation_persist_done: Arc<Condvar>,
+    tx: mpsc::Sender<WorkerEvent>,
+    ctx: egui::Context,
     rx: Receiver<WorkerEvent>,
     buffered_events: VecDeque<WorkerEvent>,
     render_generation: Arc<AtomicU64>,
@@ -409,8 +455,8 @@ impl RenderWorkerPool {
         {
             let q = Arc::clone(&batch_queue);
             let apd = Arc::clone(&annotation_persist_done);
-            let tx_c = tx;
-            let ctx_c = ctx;
+            let tx_c = tx.clone();
+            let ctx_c = ctx.clone();
             let rgen = Arc::clone(&render_generation);
             let tgen = Arc::clone(&thumb_generation);
             let bgen = Arc::clone(&bg_generation);
@@ -433,6 +479,8 @@ impl RenderWorkerPool {
             interactive_queue,
             batch_queue,
             annotation_persist_done,
+            tx,
+            ctx,
             rx,
             buffered_events: VecDeque::new(),
             render_generation,
@@ -697,6 +745,321 @@ impl RenderWorkerPool {
         );
     }
 
+    /// Submit a non-blocking print preview render onto the interactive worker lane.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_print_preview(
+        &mut self,
+        request_id: u64,
+        key: crate::panels::print::PrintPreviewKey,
+        doc: YejianDocument,
+        page: u32,
+        color_mode: yejian_core::PrintColorMode,
+        theme: Option<ThemeRenderOptions>,
+        annotations: Option<yejian_core::DocumentAnnotations>,
+        include_annotations: bool,
+        rotation: yejian_core::PageRotation,
+    ) {
+        self.enqueue_interactive(
+            JobPriority::High,
+            WorkerJob::RenderPrintPreview {
+                request_id,
+                key,
+                doc,
+                page,
+                color_mode,
+                theme,
+                annotations,
+                include_annotations,
+                rotation,
+            },
+        );
+    }
+
+    /// Spawn a dedicated short-lived print thread so native OS print dialogs (e.g. Windows
+    /// `PrintDlgW`) and heavy print PDF assembly never stall render or toolkit worker lanes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_print_document(
+        &self,
+        request_id: u64,
+        doc: YejianDocument,
+        source_pdf_path: Option<PathBuf>,
+        annotations: Option<yejian_core::DocumentAnnotations>,
+        theme: Option<ThemeRenderOptions>,
+        options: yejian_core::PrintOptions,
+        job_title: String,
+        printer: Option<String>,
+        copies: u16,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let _ = thread::Builder::new()
+            .name("yejian-print".to_string())
+            .spawn(move || {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = (&source_pdf_path, &printer, copies);
+                    let outcome = crate::print::windows::print_document_native(
+                        &doc,
+                        annotations.as_ref(),
+                        theme.as_ref(),
+                        &options,
+                        &job_title,
+                        &cancel,
+                        |current, total| {
+                            let _ = tx.send(WorkerEvent::PrintProgress {
+                                request_id,
+                                current,
+                                total,
+                            });
+                            ctx.request_repaint();
+                        },
+                    );
+                    let _ = tx.send(WorkerEvent::PrintDone {
+                        request_id,
+                        outcome,
+                    });
+                    ctx.request_repaint();
+                }
+
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = (&printer, copies);
+                    let pages = match yejian_core::resolve_print_pages(
+                        &options.page_range,
+                        doc.page_count(),
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::PrintDone {
+                                request_id,
+                                outcome: crate::print::NativePrintOutcome::Error(e.to_string()),
+                            });
+                            ctx.request_repaint();
+                            return;
+                        }
+                    };
+                    let page_count = pages.len();
+                    match yejian_core::build_print_pdf(
+                        &doc,
+                        None,
+                        source_pdf_path.as_deref(),
+                        &options,
+                        300,
+                        yejian_core::DESKTOP_MAX_PRINT_DIM,
+                        theme.as_ref(),
+                        annotations.as_ref(),
+                        Some(&job_title),
+                        &cancel,
+                        |current, total| {
+                            let _ = tx.send(WorkerEvent::PrintProgress {
+                                request_id,
+                                current,
+                                total,
+                            });
+                            ctx.request_repaint();
+                        },
+                    ) {
+                        Ok(pdf_bytes) => {
+                            let _ = tx.send(WorkerEvent::PrintReadyForMacOs {
+                                request_id,
+                                pdf_bytes,
+                                page_count,
+                                job_title,
+                                scale_mode: options.scale_mode,
+                                auto_orientation: options.auto_orientation,
+                            });
+                        }
+                        Err(e) if yejian_core::is_print_cancelled(&e) => {
+                            let _ = tx.send(WorkerEvent::PrintDone {
+                                request_id,
+                                outcome: crate::print::NativePrintOutcome::Cancelled,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::PrintDone {
+                                request_id,
+                                outcome: crate::print::NativePrintOutcome::Error(e.to_string()),
+                            });
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+
+                #[cfg(target_os = "linux")]
+                {
+                    let pages = match yejian_core::resolve_print_pages(
+                        &options.page_range,
+                        doc.page_count(),
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::PrintDone {
+                                request_id,
+                                outcome: crate::print::NativePrintOutcome::Error(e.to_string()),
+                            });
+                            ctx.request_repaint();
+                            return;
+                        }
+                    };
+                    let page_count = pages.len();
+                    let outcome = match yejian_core::build_print_pdf(
+                        &doc,
+                        None,
+                        source_pdf_path.as_deref(),
+                        &options,
+                        300,
+                        yejian_core::DESKTOP_MAX_PRINT_DIM,
+                        theme.as_ref(),
+                        annotations.as_ref(),
+                        Some(&job_title),
+                        &cancel,
+                        |current, total| {
+                            let _ = tx.send(WorkerEvent::PrintProgress {
+                                request_id,
+                                current,
+                                total,
+                            });
+                            ctx.request_repaint();
+                        },
+                    ) {
+                        Ok(pdf_bytes) => {
+                            if cancel.load(Ordering::Relaxed) {
+                                crate::print::NativePrintOutcome::Cancelled
+                            } else {
+                                crate::print::linux::print_pdf_bytes(
+                                    &pdf_bytes,
+                                    page_count,
+                                    &job_title,
+                                    printer.as_deref(),
+                                    copies,
+                                )
+                            }
+                        }
+                        Err(e) if yejian_core::is_print_cancelled(&e) => {
+                            crate::print::NativePrintOutcome::Cancelled
+                        }
+                        Err(e) => crate::print::NativePrintOutcome::Error(e.to_string()),
+                    };
+                    let _ = tx.send(WorkerEvent::PrintDone {
+                        request_id,
+                        outcome,
+                    });
+                    ctx.request_repaint();
+                }
+
+                #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+                {
+                    let _ = (
+                        &doc,
+                        &source_pdf_path,
+                        &annotations,
+                        &theme,
+                        &options,
+                        &job_title,
+                        &printer,
+                        copies,
+                        &cancel,
+                    );
+                    let _ = tx.send(WorkerEvent::PrintDone {
+                        request_id,
+                        outcome: crate::print::NativePrintOutcome::Error(
+                            crate::i18n::tr(
+                                "当前平台暂不支持直接打印，请使用“另存为打印 PDF”。",
+                                "Direct printing is not available on this platform. Use Save as PDF.",
+                            )
+                            .to_string(),
+                        ),
+                    });
+                    ctx.request_repaint();
+                }
+            });
+    }
+
+    /// Spawn a dedicated short-lived thread to assemble and save a print-ready PDF atomically.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_export_print_pdf(
+        &self,
+        request_id: u64,
+        doc: YejianDocument,
+        source_pdf_path: Option<PathBuf>,
+        annotations: Option<yejian_core::DocumentAnnotations>,
+        theme: Option<ThemeRenderOptions>,
+        options: yejian_core::PrintOptions,
+        job_title: String,
+        output_path: PathBuf,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let _ = thread::Builder::new()
+            .name("yejian-print-pdf".to_string())
+            .spawn(move || {
+                let page_count = match yejian_core::resolve_print_pages(
+                    &options.page_range,
+                    doc.page_count(),
+                ) {
+                    Ok(p) => p.len(),
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::PrintDone {
+                            request_id,
+                            outcome: crate::print::NativePrintOutcome::Error(e.to_string()),
+                        });
+                        ctx.request_repaint();
+                        return;
+                    }
+                };
+                match yejian_core::build_print_pdf(
+                    &doc,
+                    None,
+                    source_pdf_path.as_deref(),
+                    &options,
+                    300,
+                    yejian_core::DESKTOP_MAX_PRINT_DIM,
+                    theme.as_ref(),
+                    annotations.as_ref(),
+                    Some(&job_title),
+                    &cancel,
+                    |current, total| {
+                        let _ = tx.send(WorkerEvent::PrintProgress {
+                            request_id,
+                            current,
+                            total,
+                        });
+                        ctx.request_repaint();
+                    },
+                ) {
+                    Ok(pdf_bytes) => {
+                        if let Err(e) = yejian_core::atomic_write_file(&output_path, &pdf_bytes) {
+                            let _ = tx.send(WorkerEvent::PrintDone {
+                                request_id,
+                                outcome: crate::print::NativePrintOutcome::Error(e.to_string()),
+                            });
+                        } else {
+                            let _ = tx.send(WorkerEvent::PrintPdfSaved {
+                                request_id,
+                                output_path,
+                                page_count,
+                            });
+                        }
+                    }
+                    Err(e) if yejian_core::is_print_cancelled(&e) => {
+                        let _ = tx.send(WorkerEvent::PrintDone {
+                            request_id,
+                            outcome: crate::print::NativePrintOutcome::Cancelled,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::PrintDone {
+                            request_id,
+                            outcome: crate::print::NativePrintOutcome::Error(e.to_string()),
+                        });
+                    }
+                }
+                ctx.request_repaint();
+            });
+    }
+
     /// Submit a non-blocking document open request deduplicated by normalized file path.
     /// Returns `true` if queued, or `false` if an open for the same path is already in flight.
     #[allow(clippy::too_many_arguments)]
@@ -957,6 +1320,13 @@ impl RenderWorkerPool {
                 WorkerEvent::ToolkitDone { .. } => {
                     self.in_flight_toolkit = false;
                 }
+                WorkerEvent::PrintPreviewReady { .. }
+                | WorkerEvent::PrintPreviewFailed { .. }
+                | WorkerEvent::PrintProgress { .. }
+                | WorkerEvent::PrintDone { .. }
+                | WorkerEvent::PrintPdfSaved { .. } => {}
+                #[cfg(target_os = "macos")]
+                WorkerEvent::PrintReadyForMacOs { .. } => {}
                 WorkerEvent::DocumentOpened(bundle) => {
                     self.in_flight_opens.remove(&bundle.normalized_path);
                 }
@@ -1429,6 +1799,38 @@ fn worker_loop(
                     outcome,
                 })
             }
+            WorkerJob::RenderPrintPreview {
+                request_id,
+                key,
+                doc,
+                page,
+                color_mode,
+                theme,
+                annotations,
+                include_annotations,
+                rotation,
+            } => match yejian_core::render_print_page(
+                &doc,
+                page,
+                144,
+                yejian_core::PREVIEW_MAX_PRINT_DIM,
+                color_mode,
+                theme.as_ref(),
+                annotations.as_ref(),
+                include_annotations,
+                rotation,
+            ) {
+                Ok(rendered) => Some(WorkerEvent::PrintPreviewReady {
+                    request_id,
+                    key,
+                    image: rendered.image,
+                    page_size_pt: rendered.page_size_pt,
+                }),
+                Err(e) => Some(WorkerEvent::PrintPreviewFailed {
+                    request_id,
+                    error: e.to_string(),
+                }),
+            },
             WorkerJob::OpenDocument {
                 normalized_path,
                 path,

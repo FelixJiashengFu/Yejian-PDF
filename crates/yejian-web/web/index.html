@@ -81,6 +81,30 @@
     @media (prefers-reduced-motion: reduce) {
       .bar::after { animation: none; width: 100%; }
     }
+    #yejian_print_stage { display: none; }
+    @media print {
+      @page { margin: 0; }
+      html, body {
+        width: auto !important; height: auto !important; overflow: visible !important;
+        background: #fff !important; margin: 0 !important; padding: 0 !important;
+      }
+      #yejian_canvas, #yejian_a11y_root, #yejian_loading { display: none !important; }
+      #yejian_print_stage { display: block !important; width: 100%; margin: 0; padding: 0; }
+      .yejian-print-page {
+        display: flex; align-items: center; justify-content: center;
+        width: 100%; margin: 0; padding: 0;
+        break-after: page; page-break-after: always;
+      }
+      .yejian-print-page:last-child {
+        break-after: auto; page-break-after: auto;
+      }
+      .yejian-print-page img {
+        display: block; max-width: 100%; max-height: 100vh; object-fit: contain;
+      }
+      #yejian_print_stage[data-scale="actual"] .yejian-print-page img {
+        max-width: none; max-height: none;
+      }
+    }
   </style>
 </head>
 <body>
@@ -97,6 +121,7 @@
     <div id="yejian_a11y_status" class="a11y-sr" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="yejian_a11y_alert" class="a11y-sr" role="alert" aria-live="assertive" aria-atomic="true"></div>
   </div>
+  <div id="yejian_print_stage" aria-hidden="true"></div>
   <div id="yejian_loading" role="status" aria-live="polite">
     <img src="icons/icon-192.png" alt="">
     <div>正在载入页间 PDF · Loading</div>
@@ -132,11 +157,12 @@
       const isOpen = !e.shiftKey && (key === "o" || e.code === "KeyO");
       const isFind = !e.shiftKey && (key === "f" || e.code === "KeyF");
       const isBookmark = !e.shiftKey && (key === "d" || e.code === "KeyD");
+      const isPrint = !e.shiftKey && (key === "p" || e.code === "KeyP");
       const isZoom =
         key === "+" || key === "=" || key === "-" || key === "_" || key === "0" ||
         e.code === "Equal" || e.code === "Minus" || e.code === "Digit0" ||
         e.code === "NumpadAdd" || e.code === "NumpadSubtract" || e.code === "Numpad0";
-      if (isOpen || isFind || isBookmark || isZoom) e.preventDefault();
+      if (isOpen || isFind || isBookmark || isPrint || isZoom) e.preventDefault();
     });
     import init from "./yejian-web.js";
     init().catch((e) => {

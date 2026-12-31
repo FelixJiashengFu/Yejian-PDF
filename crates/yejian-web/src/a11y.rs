@@ -254,6 +254,7 @@ pub enum A11yFlightTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum A11yModalKind {
     Password,
+    Print,
     ClearPage,
     Flight,
     Garden,
@@ -286,6 +287,7 @@ pub fn modal_focus_transition(
 pub fn fallback_focus_target(closed: A11yModalKind, ink_active: bool) -> &'static str {
     match closed {
         A11yModalKind::Password => "yejian_a11y_open_btn",
+        A11yModalKind::Print => "yejian_a11y_print_btn",
         A11yModalKind::ClearPage => {
             if ink_active {
                 "yejian_a11y_ink_clear"
@@ -303,6 +305,7 @@ pub fn fallback_focus_target(closed: A11yModalKind, ink_active: bool) -> &'stati
 pub fn dialog_initial_focus_target(kind: A11yModalKind) -> &'static str {
     match kind {
         A11yModalKind::Password => "yejian_a11y_password_input",
+        A11yModalKind::Print => "yejian_a11y_print_now",
         A11yModalKind::ClearPage => "yejian_a11y_clear_page_cancel",
         A11yModalKind::Flight => "yejian_a11y_flight_close",
         A11yModalKind::Garden => "yejian_pet_close",
@@ -336,6 +339,11 @@ pub enum A11yAction {
     Pet(PetControl),
     ToggleBrandCollapsed,
     OpenPdf,
+    OpenPrint,
+    ClosePrint,
+    PrintNow,
+    ExportPrintPdf,
+    CancelPrint,
     CloseDocument,
     OpenSample,
     ToggleFlight,
@@ -863,6 +871,8 @@ pub struct A11ySnapshot {
     pub flight_flying: bool,
     pub flight_modal: FlightModalSnapshot,
     pub password_modal: Option<PasswordModalSnapshot>,
+    pub print_open: bool,
+    pub print_busy: bool,
     pub storage_error: Option<StorageErrorSnapshot>,
     pub failed_pages: Vec<FailedPageSnapshot>,
     pub loading: bool,
@@ -876,6 +886,8 @@ impl A11ySnapshot {
     pub fn active_modal(&self) -> Option<A11yModalKind> {
         if self.password_modal.is_some() {
             Some(A11yModalKind::Password)
+        } else if self.print_open {
+            Some(A11yModalKind::Print)
         } else if self.clear_page_confirm.is_some() {
             Some(A11yModalKind::ClearPage)
         } else if self.flight_open {
@@ -1364,6 +1376,13 @@ impl A11yBridge {
             self.sync_password_modal(snapshot);
         }
         if prev.is_none_or(|p| {
+            p.lang != snapshot.lang
+                || p.print_open != snapshot.print_open
+                || p.print_busy != snapshot.print_busy
+        }) {
+            self.sync_print_dialog(snapshot);
+        }
+        if prev.is_none_or(|p| {
             p.lang != snapshot.lang || p.clear_page_confirm != snapshot.clear_page_confirm
         }) {
             self.sync_clear_page_dialog(snapshot);
@@ -1441,6 +1460,7 @@ impl A11yBridge {
                 let _ = btn.set_attribute("aria-controls", "yejian_a11y_search");
             }
             let _ = self.ensure_button(&header, "yejian_a11y_bookmark_btn", A11yAction::ToggleBookmark);
+            let _ = self.ensure_button(&header, "yejian_a11y_print_btn", A11yAction::OpenPrint);
             let _ = self.ensure_button(&header, "yejian_a11y_open_btn", A11yAction::OpenPdf);
             let _ = self.ensure_button(&header, "yejian_a11y_close_doc", A11yAction::CloseDocument);
             let _ = self.ensure_button(&header, "yejian_a11y_flight_btn", A11yAction::ToggleFlight);
@@ -1881,6 +1901,20 @@ impl A11yBridge {
         }
 
         if let Some(dialogs) = self.el("yejian_a11y_dialogs") {
+            // Print modal
+            if let Some(dlg) = self.ensure_dialog(
+                &dialogs,
+                "yejian_a11y_print_dialog",
+                "yejian_a11y_print_title",
+                A11yAction::ClosePrint,
+            ) {
+                let _ = self.ensure_el(&dlg, "h2", "yejian_a11y_print_title", Some("a11y-sr"));
+                let _ = self.ensure_button(&dlg, "yejian_a11y_print_now", A11yAction::PrintNow);
+                let _ = self.ensure_button(&dlg, "yejian_a11y_print_save_pdf", A11yAction::ExportPrintPdf);
+                let _ = self.ensure_button(&dlg, "yejian_a11y_print_cancel", A11yAction::CancelPrint);
+                let _ = self.ensure_button(&dlg, "yejian_a11y_print_close", A11yAction::ClosePrint);
+            }
+
             // Password unlock modal
             if let Some(dlg) = self.ensure_dialog(
                 &dialogs,
@@ -2606,6 +2640,10 @@ impl A11yBridge {
             };
             btn.set_text_content(Some(label));
             let _ = btn.set_attribute("aria-pressed", bool_str(s.current_page_bookmarked));
+            set_hidden(&btn, !s.has_doc);
+        }
+        if let Some(btn) = self.el("yejian_a11y_print_btn") {
+            btn.set_text_content(Some(pick(l, "打印文档", "Print document")));
             set_hidden(&btn, !s.has_doc);
         }
         if let Some(btn) = self.el("yejian_a11y_open_btn") {
@@ -4378,6 +4416,36 @@ impl A11yBridge {
         set_dialog_open(&dlg, true);
     }
 
+    fn sync_print_dialog(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let Some(dlg) = self.el("yejian_a11y_print_dialog") else {
+            return;
+        };
+        if !s.print_open {
+            set_dialog_open(&dlg, false);
+            return;
+        }
+        if let Some(title) = self.el("yejian_a11y_print_title") {
+            title.set_text_content(Some(pick(l, "打印文档", "Print document")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_print_now") {
+            btn.set_text_content(Some(pick(l, "打印", "Print")));
+            set_hidden(&btn, s.print_busy);
+        }
+        if let Some(btn) = self.el("yejian_a11y_print_save_pdf") {
+            btn.set_text_content(Some(pick(l, "另存为打印 PDF", "Save as PDF")));
+            set_hidden(&btn, s.print_busy);
+        }
+        if let Some(btn) = self.el("yejian_a11y_print_cancel") {
+            btn.set_text_content(Some(pick(l, "取消打印", "Cancel print")));
+            set_hidden(&btn, !s.print_busy);
+        }
+        if let Some(btn) = self.el("yejian_a11y_print_close") {
+            btn.set_text_content(Some(pick(l, "关闭打印窗口", "Close print dialog")));
+        }
+        set_dialog_open(&dlg, true);
+    }
+
     fn sync_clear_page_dialog(&self, s: &A11ySnapshot) {
         let l = s.lang;
         let Some(dlg) = self.el("yejian_a11y_clear_page_dialog") else {
@@ -5102,6 +5170,8 @@ mod tests {
             flight_flying: false,
             flight_modal: FlightModalSnapshot::default(),
             password_modal: None,
+            print_open: false,
+            print_busy: false,
             storage_error: None,
             failed_pages: Vec::new(),
             loading: false,
@@ -5384,6 +5454,17 @@ mod tests {
             fallback_focus_target(A11yModalKind::Flight, false),
             "yejian_a11y_flight_btn"
         );
+        assert_eq!(
+            fallback_focus_target(A11yModalKind::Print, false),
+            "yejian_a11y_print_btn"
+        );
+        assert_eq!(
+            dialog_initial_focus_target(A11yModalKind::Print),
+            "yejian_a11y_print_now"
+        );
+        snap.print_open = true;
+        assert_eq!(snap.active_modal(), Some(A11yModalKind::Print));
+        snap.print_open = false;
     }
 
     #[test]

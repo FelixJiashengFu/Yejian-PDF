@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
-#[cfg(target_arch = "wasm32")]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
@@ -279,6 +277,25 @@ struct OpenDoc {
     layout: crate::layout::PageIndex,
     /// Extracted PDF outline (table of contents).
     outline: Vec<OutlineNode>,
+    /// Shared original file bytes (same `Arc` passed to `HayroDocument`) for fast vector PDF export.
+    raw_bytes: Arc<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebPrintTarget {
+    BrowserPrint,
+    SavePdf,
+}
+
+/// Incremental per-frame print / print-PDF preparation state so WASM never freezes the UI.
+struct WebPrintJob {
+    target: WebPrintTarget,
+    options: yejian_core::PrintOptions,
+    pages: Vec<u32>,
+    next_idx: usize,
+    dpi: u32,
+    rendered_pngs: Vec<(Vec<u8>, f32, f32)>,
+    rendered_pages: Vec<yejian_core::RenderedPrintPage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -561,6 +578,9 @@ pub struct WebReaderApp {
     page_jump_focus_requested: bool,
     toast: Option<(String, f64, bool)>,
     password_modal: Option<WebPasswordModal>,
+    print_modal: crate::print_ui::PrintModalState,
+    print_job: Option<WebPrintJob>,
+    print_error: Arc<Mutex<Option<String>>>,
     loading: bool,
     loading_status: Option<String>,
     pending_open: VecDeque<(String, Vec<u8>)>,
@@ -765,6 +785,9 @@ impl WebReaderApp {
             page_jump_focus_requested: false,
             toast: None,
             password_modal: None,
+            print_modal: crate::print_ui::PrintModalState::default(),
+            print_job: None,
+            print_error: Arc::new(Mutex::new(None)),
             loading: false,
             loading_status: None,
             pending_open: VecDeque::new(),
@@ -985,10 +1008,16 @@ impl WebReaderApp {
                 self.page_jump_focus_requested = false;
                 let missing = doc.missing_glyphs();
                 let skipped_images = doc.skipped_local_images();
+                self.print_modal.clear_preview();
+                self.print_modal.open = false;
+                self.print_modal.busy = false;
+                self.print_modal.progress = None;
+                self.print_job = None;
                 self.doc = Some(OpenDoc {
                     doc,
                     layout,
                     outline,
+                    raw_bytes: bytes,
                 });
                 self.invalidate_ink_index();
                 if let Some(warning) =
@@ -1075,7 +1104,371 @@ impl WebReaderApp {
         self.ink.mode = InkMode::Off;
         self.ink.live = None;
         self.ink.confirm_clear_page = None;
+        self.print_modal.open = false;
+        self.print_modal.busy = false;
+        self.print_modal.progress = None;
+        self.print_modal.clear_preview();
+        self.print_job = None;
         self.invalidate_ink_index();
+    }
+
+    fn web_theme_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let k = self.theme_render_key();
+        k.ink_id.hash(&mut h);
+        k.paper_hex.hash(&mut h);
+        k.ink_hex.hash(&mut h);
+        k.preserve_images.hash(&mut h);
+        k.smart_diagram_adaptive.hash(&mut h);
+        k.contrast_bits.hash(&mut h);
+        k.gamma_bits.hash(&mut h);
+        k.sharpen_bits.hash(&mut h);
+        h.finish()
+    }
+
+    fn current_doc_annotations(&self) -> Option<yejian_core::DocumentAnnotations> {
+        let doc = self.doc.as_ref()?;
+        let key = doc.doc.doc_key();
+        let ink = self.strokes.get(key).cloned().unwrap_or_default();
+        if ink.is_empty() {
+            return None;
+        }
+        Some(yejian_core::DocumentAnnotations {
+            doc_key: key.to_string(),
+            bookmarks: Vec::new(),
+            highlights: Vec::new(),
+            notes: Vec::new(),
+            ink,
+        })
+    }
+
+    fn open_print_modal(&mut self) {
+        if self.doc.is_none() {
+            return;
+        }
+        let page = self.current_page;
+        self.print_modal.open_for_document(page);
+    }
+
+    fn cancel_print_job(&mut self) {
+        self.print_job = None;
+        self.print_modal.busy = false;
+        self.print_modal.progress = None;
+        self.print_modal.status_message = None;
+    }
+
+    fn start_web_print_job(
+        &mut self,
+        ctx: &egui::Context,
+        target: WebPrintTarget,
+        options: yejian_core::PrintOptions,
+    ) {
+        if self.print_modal.busy {
+            return;
+        }
+        let Some(open_doc) = self.doc.as_ref() else {
+            return;
+        };
+        let pages = match yejian_core::resolve_print_pages(
+            &options.page_range,
+            open_doc.doc.page_count(),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.print_modal.error_message = Some(e.to_string());
+                return;
+            }
+        };
+
+        let annotations = if options.include_annotations {
+            self.current_doc_annotations()
+        } else {
+            None
+        };
+
+        // Fast vector passthrough for Save as PDF on unmodified PDF sources.
+        if target == WebPrintTarget::SavePdf
+            && open_doc.doc.source_format() == yejian_core::SourceFormat::Pdf
+            && yejian_core::can_use_vector_passthrough(&pages, &options, annotations.as_ref())
+        {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let title = open_doc.doc.title();
+            if let Ok(pdf_bytes) = yejian_core::build_print_pdf(
+                &open_doc.doc,
+                Some(&open_doc.raw_bytes),
+                None,
+                &options,
+                150,
+                yejian_core::WEB_MAX_PRINT_DIM,
+                None,
+                annotations.as_ref(),
+                Some(&title),
+                &cancel,
+                |_, _| {},
+            ) {
+                self.finish_web_pdf_download(ctx, &title, pages.len(), &pdf_bytes);
+                return;
+            }
+        }
+
+        let total = pages.len();
+        let dpi = if total <= 20 { 200 } else { 150 };
+        self.print_modal.busy = true;
+        self.print_modal.error_message = None;
+        self.print_modal.progress = Some((0, total));
+        self.print_modal.status_message = Some(
+            tr("正在准备打印页面…", "Preparing pages for printing…").to_string(),
+        );
+        self.print_job = Some(WebPrintJob {
+            target,
+            options,
+            pages,
+            next_idx: 0,
+            dpi,
+            rendered_pngs: Vec::new(),
+            rendered_pages: Vec::new(),
+        });
+        ctx.request_repaint();
+    }
+
+    fn finish_web_pdf_download(
+        &mut self,
+        ctx: &egui::Context,
+        title: &str,
+        page_count: usize,
+        pdf_bytes: &[u8],
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let filename = format!("{title}-print.pdf");
+            match platform::download(&filename, pdf_bytes, "application/pdf") {
+                Ok(()) => {
+                    self.print_modal.open = false;
+                    let msg = crate::trf!(
+                        "已导出 {page_count} 页打印 PDF：{filename}",
+                        "Saved {page_count}-page print PDF: {filename}"
+                    );
+                    self.toast(ctx, msg);
+                }
+                Err(err) => {
+                    let msg = format!("{err:?}");
+                    self.print_modal.error_message = Some(msg.clone());
+                    self.toast_error(ctx, msg);
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (title, pdf_bytes);
+            self.print_modal.open = false;
+            let msg = crate::trf!(
+                "已生成 {page_count} 页打印 PDF（开发模式已跳过浏览器下载）",
+                "Prepared {page_count}-page print PDF (download skipped in native dev build)"
+            );
+            self.toast(ctx, msg);
+        }
+    }
+
+    fn step_print_job(&mut self, ctx: &egui::Context) {
+        let maybe_err = self
+            .print_error
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
+        if let Some(err) = maybe_err {
+            self.print_modal.error_message = Some(err.clone());
+            self.toast_error(ctx, err);
+        }
+
+        let Some(mut job) = self.print_job.take() else {
+            return;
+        };
+        let Some(open_doc) = self.doc.as_ref() else {
+            self.cancel_print_job();
+            return;
+        };
+        let doc_handle = open_doc.doc.clone();
+        let doc_title = open_doc.doc.title();
+        let theme = (job.options.color_mode == yejian_core::PrintColorMode::CurrentTheme)
+            .then(|| self.theme_render_options());
+        let annotations = job
+            .options
+            .include_annotations
+            .then(|| self.current_doc_annotations())
+            .flatten();
+
+        if job.next_idx < job.pages.len() {
+            let page_num = job.pages[job.next_idx];
+            match yejian_core::render_print_page(
+                &doc_handle,
+                page_num,
+                job.dpi,
+                yejian_core::WEB_MAX_PRINT_DIM,
+                job.options.color_mode,
+                theme.as_ref(),
+                annotations.as_ref(),
+                job.options.include_annotations,
+                job.options.rotation,
+            ) {
+                Ok(rp) => {
+                    match job.target {
+                        WebPrintTarget::BrowserPrint => {
+                            match yejian_core::encode_image(
+                                &rp.image,
+                                yejian_core::ImageOutputFormat::Png,
+                            ) {
+                                Ok(enc) => {
+                                    job.rendered_pngs.push((
+                                        enc.bytes,
+                                        rp.page_size_pt.width,
+                                        rp.page_size_pt.height,
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.cancel_print_job();
+                                    let msg = e.to_string();
+                                    self.print_modal.error_message = Some(msg.clone());
+                                    self.toast_error(ctx, msg);
+                                    return;
+                                }
+                            }
+                        }
+                        WebPrintTarget::SavePdf => {
+                            job.rendered_pages.push(rp);
+                        }
+                    }
+                    job.next_idx += 1;
+                    self.print_modal.progress = Some((job.next_idx, job.pages.len()));
+                    self.print_modal.status_message = Some(crate::trf!(
+                        "正在准备打印页面… ({}/{})",
+                        "Preparing pages for printing… ({}/{})",
+                        job.next_idx,
+                        job.pages.len()
+                    ));
+                    self.print_job = Some(job);
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    self.cancel_print_job();
+                    let msg = e.to_string();
+                    self.print_modal.error_message = Some(msg.clone());
+                    self.toast_error(ctx, msg);
+                }
+            }
+            return;
+        }
+
+        // All pages finished rendering.
+        let page_count = job.pages.len();
+        self.print_modal.busy = false;
+        self.print_modal.progress = None;
+        self.print_modal.status_message = None;
+        match job.target {
+            WebPrintTarget::BrowserPrint => {
+                let scale_mode = match job.options.scale_mode {
+                    yejian_core::PrintScaleMode::FitToPage => "fit",
+                    yejian_core::PrintScaleMode::ActualSize => "actual",
+                };
+                platform::print_pages(
+                    doc_title,
+                    job.rendered_pngs,
+                    scale_mode,
+                    ctx.clone(),
+                    Arc::clone(&self.print_error),
+                );
+                self.print_modal.open = false;
+                let msg = crate::trf!(
+                    "已打开系统打印（共 {page_count} 页）",
+                    "Opened system print ({page_count} pages)"
+                );
+                self.toast(ctx, msg);
+            }
+            WebPrintTarget::SavePdf => {
+                match yejian_core::build_print_pdf_from_pages(&job.rendered_pages, Some(&doc_title))
+                {
+                    Ok(pdf_bytes) => {
+                        self.finish_web_pdf_download(ctx, &doc_title, page_count, &pdf_bytes);
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        self.print_modal.error_message = Some(msg.clone());
+                        self.toast_error(ctx, msg);
+                    }
+                }
+            }
+        }
+    }
+
+    fn show_print_modal(&mut self, ctx: &egui::Context, palette: &YejianPalette) {
+        if !self.print_modal.open {
+            return;
+        }
+        let Some(open_doc) = self.doc.as_ref() else {
+            self.print_modal.open = false;
+            return;
+        };
+        let doc_handle = open_doc.doc.clone();
+        let doc_instance_id = doc_handle.instance_id();
+        let doc_title = doc_handle.title();
+        let total_pages = doc_handle.page_count();
+        let rotation = self.current_rotation();
+        let theme_sig = self.web_theme_sig();
+        let doc_key = doc_handle.doc_key().to_string();
+        let ink_count = self.strokes.get(&doc_key).map_or(0, Vec::len);
+
+        let doc_ctx = crate::print_ui::PrintDocContext {
+            doc_instance_id,
+            title: &doc_title,
+            current_page: self.current_page,
+            total_pages,
+            rotation,
+            theme_sig,
+            highlight_count: 0,
+            ink_count,
+        };
+        let actions = crate::print_ui::show_print_modal(ctx, &mut self.print_modal, &doc_ctx, palette);
+        for act in actions {
+            match act {
+                crate::print_ui::PrintModalAction::Close => {}
+                crate::print_ui::PrintModalAction::PrintNow(opts) => {
+                    self.start_web_print_job(ctx, WebPrintTarget::BrowserPrint, opts);
+                }
+                crate::print_ui::PrintModalAction::SaveAsPdf(opts) => {
+                    self.start_web_print_job(ctx, WebPrintTarget::SavePdf, opts);
+                }
+                crate::print_ui::PrintModalAction::CancelJob => {
+                    self.cancel_print_job();
+                }
+                crate::print_ui::PrintModalAction::RefreshPreview(req) => {
+                    let theme = (req.color_mode == yejian_core::PrintColorMode::CurrentTheme)
+                        .then(|| self.theme_render_options());
+                    let anns = req
+                        .include_annotations
+                        .then(|| self.current_doc_annotations())
+                        .flatten();
+                    match yejian_core::render_print_page(
+                        &doc_handle,
+                        req.page,
+                        108,
+                        yejian_core::PREVIEW_MAX_PRINT_DIM,
+                        req.color_mode,
+                        theme.as_ref(),
+                        anns.as_ref(),
+                        req.include_annotations,
+                        req.rotation,
+                    ) {
+                        Ok(rp) => {
+                            self.print_modal
+                                .set_preview_image(ctx, req.key, &rp.image, rp.page_size_pt);
+                        }
+                        Err(e) => {
+                            self.print_modal.error_message = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn invalidate_ink_index(&mut self) {
@@ -2122,6 +2515,30 @@ impl WebReaderApp {
                     self.start_loading(tr("正在打开…", "Opening…"));
                     platform::pick_file(&self.inbox, ctx);
                 }
+                A11yAction::OpenPrint => {
+                    self.open_print_modal();
+                }
+                A11yAction::ClosePrint => {
+                    if self.print_modal.busy {
+                        self.cancel_print_job();
+                    }
+                    self.print_modal.open = false;
+                }
+                A11yAction::PrintNow => {
+                    let opts = self
+                        .print_modal
+                        .build_options(self.current_page, self.current_rotation());
+                    self.start_web_print_job(ctx, WebPrintTarget::BrowserPrint, opts);
+                }
+                A11yAction::ExportPrintPdf => {
+                    let opts = self
+                        .print_modal
+                        .build_options(self.current_page, self.current_rotation());
+                    self.start_web_print_job(ctx, WebPrintTarget::SavePdf, opts);
+                }
+                A11yAction::CancelPrint => {
+                    self.cancel_print_job();
+                }
                 A11yAction::CloseDocument => {
                     self.close_document();
                 }
@@ -3151,6 +3568,8 @@ impl WebReaderApp {
             flight_flying: self.focus_flight.is_flying(),
             flight_modal,
             password_modal,
+            print_open: self.print_modal.open,
+            print_busy: self.print_modal.busy,
             storage_error,
             failed_pages,
             loading: self.loading,
@@ -3330,6 +3749,18 @@ impl WebReaderApp {
                         .clicked()
                         {
                             self.close_document();
+                        }
+                        if glass_ui::icon_button(
+                            ui,
+                            IconKind::Print,
+                            tr("打印文档 (⌘P / Ctrl+P)", "Print document (⌘P / Ctrl+P)"),
+                            self.print_modal.open,
+                            palette,
+                            btn_size,
+                        )
+                        .clicked()
+                        {
+                            self.open_print_modal();
                         }
                         let is_bm = self.is_page_bookmarked(self.current_page);
                         if glass_ui::icon_button(
@@ -5127,6 +5558,7 @@ impl eframe::App for WebReaderApp {
         self.handle_incoming(&ctx);
         self.flush_due_ink(&ctx, ctx.input(|i| i.time));
         self.step_search(&ctx);
+        self.step_print_job(&ctx);
         let previous_page = self.current_page;
         let palette = self.palette();
         apply_palette_to_context(&ctx, &palette);
@@ -5217,6 +5649,7 @@ impl eframe::App for WebReaderApp {
         self.show_nav_drawer(&ctx, &palette);
         self.show_search_overlay(&ctx, drawer_rect, &palette);
         self.show_password_modal(&ctx, &palette);
+        self.show_print_modal(&ctx, &palette);
         self.show_storage_error_banner(&ctx, drawer_rect, &palette);
         let hud_chrome = ActiveHudChrome {
             screen,
@@ -5239,7 +5672,7 @@ impl eframe::App for WebReaderApp {
         });
         self.garden.reading(&ctx, pages);
         let mut garden_input = false;
-        if self.password_modal.is_none() && !self.focus_flight.open {
+        if self.password_modal.is_none() && !self.print_modal.open && !self.focus_flight.open {
             garden_input = self.garden.handles_keyboard(&ctx);
             let allow_buddy = should_allow_buddy(
                 self.drawer_open,
@@ -5273,6 +5706,7 @@ impl eframe::App for WebReaderApp {
             k_undo,
             k_redo,
             k_open,
+            k_print,
             k_find,
             k_bookmark,
             k_rotate,
@@ -5305,6 +5739,7 @@ impl eframe::App for WebReaderApp {
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 redo,
                 cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::O),
+                cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::P),
                 cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::F),
                 cmd && no_alt && !i.modifiers.shift && i.key_pressed(egui::Key::D),
                 allow_single_key
@@ -5322,7 +5757,15 @@ impl eframe::App for WebReaderApp {
             // The garden handles Escape and owns keyboard input while editing a name.
         } else if k_esc {
             self.handle_escape_key();
-        } else if !self.focus_flight.open && self.password_modal.is_none() {
+        } else if k_print && self.doc.is_some() && !self.focus_flight.open && self.password_modal.is_none() {
+            if self.print_modal.open {
+                if !self.print_modal.busy {
+                    self.print_modal.open = false;
+                }
+            } else {
+                self.open_print_modal();
+            }
+        } else if !self.focus_flight.open && self.password_modal.is_none() && !self.print_modal.open {
             if k_find && self.doc.is_some() {
                 self.search.open = true;
                 self.search.focus_requested = true;
@@ -5408,6 +5851,12 @@ impl WebReaderApp {
     fn handle_escape_key(&mut self) {
         if self.password_modal.is_some() {
             self.password_modal = None;
+        } else if self.print_modal.open {
+            if self.print_modal.busy {
+                self.cancel_print_job();
+            } else {
+                self.print_modal.open = false;
+            }
         } else if self.ink.confirm_clear_page.is_some() {
             self.ink.confirm_clear_page = None;
         } else if self.page_jump_editing {
@@ -6023,6 +6472,9 @@ mod tests {
             page_jump_focus_requested: false,
             toast: None,
             password_modal: None,
+            print_modal: crate::print_ui::PrintModalState::default(),
+            print_job: None,
+            print_error: Arc::new(Mutex::new(None)),
             loading: false,
             loading_status: None,
             pending_open: VecDeque::new(),
@@ -7803,5 +8255,25 @@ mod tests {
         // Escape with no active game closes Pet Garden.
         app.handle_a11y_actions(&ctx, vec![A11yAction::Pet(PetControl::Escape)]);
         assert!(!app.garden.open);
+    }
+
+    #[test]
+    fn print_modal_actions_and_escape_priority() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample.pdf".into(), TEST_PDF.to_vec(), None);
+
+        app.handle_a11y_actions(&ctx, vec![A11yAction::OpenPrint]);
+        assert!(app.print_modal.open);
+        assert!(!app.ink.active());
+
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert!(snap.print_open);
+        assert_eq!(snap.active_modal(), Some(crate::a11y::A11yModalKind::Print));
+
+        app.handle_escape_key();
+        assert!(!app.print_modal.open);
+        assert!(!app.ink.active());
     }
 }

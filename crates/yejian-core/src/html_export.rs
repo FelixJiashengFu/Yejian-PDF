@@ -297,6 +297,30 @@ button, input, select {{
 .list-item:hover {{ background: rgba(128,128,128,0.12); }}
 .note-box {{ width: 100%; min-height: 68px; border-radius: 8px; border: 1px solid var(--ui-border);
   background: rgba(128,128,128,0.08); padding: 7px; resize: vertical; font-size: 12.5px; }}
+@media print {{
+  @page {{ margin: 0; }}
+  html, body {{
+    width: auto !important; height: auto !important; overflow: visible !important;
+    background: #fff !important;
+  }}
+  #bgLayer, #dimLayer, .topbar, .bottom-pill, .drawer, .search-bar, .page-badge {{
+    display: none !important;
+  }}
+  #stage {{
+    position: static !important; inset: auto !important; overflow: visible !important;
+    padding: 0 !important; margin: 0 !important; text-align: center !important;
+  }}
+  .page-wrap {{
+    box-shadow: none !important; border-radius: 0 !important; margin: 0 auto !important;
+    padding: 0 !important; break-after: page; page-break-after: always;
+  }}
+  .page-wrap:last-child {{
+    break-after: auto; page-break-after: auto;
+  }}
+  .page-canvas {{
+    width: 100% !important; height: auto !important;
+  }}
+}}
 </style>
 </head>
 <body>
@@ -312,6 +336,7 @@ button, input, select {{
     <button class="btn" id="btnSearch" title="搜索 (Ctrl/Cmd+F)">搜索</button>
     <button class="btn" id="btnLeft" title="目录与笔记 (T)">目录</button>
     <button class="btn" id="btnRight" title="外观与保图 (B)">外观</button>
+    <button class="btn" id="btnPrint" title="打印 (Ctrl/Cmd+P)">打印</button>
     <button class="btn" id="btnFs" title="全屏 (F)">全屏</button>
   </div>
 </header>
@@ -699,6 +724,7 @@ document.getElementById('searchClose').onclick = () => document.getElementById('
 document.getElementById('searchInput').oninput = runSearch;
 document.getElementById('searchNext').onclick = () => {{ if (!state.searchHits.length) return; state.searchPos = (state.searchPos+1)%state.searchHits.length; document.getElementById('searchCount').textContent = `${{state.searchPos+1}}/${{state.searchHits.length}}`; scrollToPageIdx(state.searchHits[state.searchPos]); }};
 document.getElementById('searchPrev').onclick = () => {{ if (!state.searchHits.length) return; state.searchPos = (state.searchPos-1+state.searchHits.length)%state.searchHits.length; document.getElementById('searchCount').textContent = `${{state.searchPos+1}}/${{state.searchHits.length}}`; scrollToPageIdx(state.searchHits[state.searchPos]); }};
+document.getElementById('btnPrint').onclick = () => window.print();
 document.getElementById('btnFs').onclick = () => {{ document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.(); }};
 document.getElementById('prevPage').onclick = () => scrollToPageIdx(state.currentPageIdx - 1);
 document.getElementById('nextPage').onclick = () => scrollToPageIdx(state.currentPageIdx + 1);
@@ -715,6 +741,9 @@ window.addEventListener('keydown', (e) => {{
   const tag = (e.target && e.target.tagName) || '';
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {{
     e.preventDefault(); document.getElementById('searchBar').classList.add('open'); document.getElementById('searchInput').focus(); return;
+  }}
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {{
+    e.preventDefault(); window.print(); return;
   }}
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {{
     if (e.key === 'Escape') document.getElementById('searchBar').classList.remove('open');

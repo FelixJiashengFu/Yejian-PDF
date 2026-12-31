@@ -190,6 +190,97 @@ pub fn sync_document_lang(lang: crate::i18n::Lang) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_document_lang(_lang: crate::i18n::Lang) {}
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = r#"
+export async function printPageBlobs(title, items, scaleMode) {
+  const stage = document.getElementById("yejian_print_stage");
+  if (!stage) throw new Error("Missing print stage element");
+  const prevTitle = document.title;
+  const urls = [];
+  const cleanup = () => {
+    window.removeEventListener("afterprint", cleanup);
+    document.title = prevTitle;
+    stage.textContent = "";
+    stage.removeAttribute("data-scale");
+    for (const u of urls) URL.revokeObjectURL(u);
+  };
+  stage.textContent = "";
+  stage.setAttribute("data-scale", scaleMode === "actual" ? "actual" : "fit");
+  const imgs = [];
+  for (let i = 0; i < items.length; i++) {
+    const entry = items[i];
+    const bytes = entry[0];
+    const wPt = entry[1];
+    const hPt = entry[2];
+    const blob = new Blob([bytes], { type: "image/png" });
+    const url = URL.createObjectURL(blob);
+    urls.push(url);
+    const wrap = document.createElement("div");
+    wrap.className = "yejian-print-page";
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    if (scaleMode === "actual") {
+      img.style.width = `${wPt}pt`;
+      img.style.height = `${hPt}pt`;
+    }
+    wrap.appendChild(img);
+    stage.appendChild(wrap);
+    imgs.push(img);
+  }
+  await Promise.all(imgs.map((img) => (img.decode ? img.decode().catch(() => {}) : Promise.resolve())));
+  if (title) document.title = title;
+  window.addEventListener("afterprint", cleanup, { once: true });
+  setTimeout(cleanup, 120000);
+  window.print();
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(catch)]
+    async fn printPageBlobs(
+        title: &str,
+        items: &js_sys::Array,
+        scale_mode: &str,
+    ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>;
+}
+
+/// Stage PNG-encoded pages into `#yejian_print_stage`, decode them, and invoke `window.print()`.
+#[cfg(target_arch = "wasm32")]
+pub fn print_pages(
+    title: String,
+    pages: Vec<(Vec<u8>, f32, f32)>,
+    scale_mode: &'static str,
+    ctx: egui::Context,
+    error_slot: Arc<Mutex<Option<String>>>,
+) {
+    let items = js_sys::Array::new();
+    for (bytes, w_pt, h_pt) in pages {
+        let entry = js_sys::Array::new();
+        entry.push(&js_sys::Uint8Array::from(bytes.as_slice()));
+        entry.push(&wasm_bindgen::JsValue::from_f64(f64::from(w_pt)));
+        entry.push(&wasm_bindgen::JsValue::from_f64(f64::from(h_pt)));
+        items.push(&entry);
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(err) = printPageBlobs(&title, &items, scale_mode).await
+            && let Ok(mut slot) = error_slot.lock()
+        {
+            *slot = Some(format!("{err:?}"));
+        }
+        ctx.request_repaint();
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn print_pages(
+    _title: String,
+    _pages: Vec<(Vec<u8>, f32, f32)>,
+    _scale_mode: &'static str,
+    _ctx: egui::Context,
+    _error_slot: Arc<Mutex<Option<String>>>,
+) {
+}
+
 // Share one download path for GLB mascots and handwriting backups. Blob copies
 // the bytes synchronously before wasm-bindgen releases the borrowed slice.
 #[cfg(target_arch = "wasm32")]

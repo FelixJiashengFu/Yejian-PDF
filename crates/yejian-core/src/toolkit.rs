@@ -493,14 +493,15 @@ fn clone_doc_for_pages(doc: &Document, deleted_page_ids: &BTreeSet<ObjectId>) ->
     cloned
 }
 
-fn extract_pages_from_doc(
+fn build_extracted_pdf(
     doc: &Document,
     all_pages: &BTreeMap<u32, ObjectId>,
-    output: &Path,
-    page_spec: &str,
-) -> Result<ToolkitOutputSummary> {
+    selected: &[u32],
+) -> Result<Document> {
     let total_pages = all_pages.len() as u32;
-    let selected = parse_page_ranges(page_spec, total_pages)?;
+    if selected.is_empty() {
+        return Err(YejianError::Toolkit("No pages selected".to_string()));
+    }
 
     // Check if strictly ascending unique subset -> use fast delete_pages + prune_objects
     let is_strictly_ascending = selected.windows(2).all(|w| w[0] < w[1]);
@@ -512,7 +513,7 @@ fn extract_pages_from_doc(
         .filter_map(|p| all_pages.get(p).copied())
         .collect();
 
-    let mut out_doc = if is_strictly_ascending {
+    let out_doc = if is_strictly_ascending {
         let mut cloned = clone_doc_for_pages(doc, &deleted_page_ids);
         if !to_delete.is_empty() {
             cloned.delete_pages(&to_delete);
@@ -536,7 +537,7 @@ fn extract_pages_from_doc(
             .map_err(|e| YejianError::Toolkit(format!("Missing PDF Pages root: {e}")))?;
 
         let mut seen_ids = BTreeSet::new();
-        for p in &selected {
+        for p in selected {
             let orig_id = *all_pages
                 .get(p)
                 .ok_or_else(|| YejianError::Toolkit(format!("Page {p} missing from page tree")))?;
@@ -570,6 +571,37 @@ fn extract_pages_from_doc(
         cloned.renumber_objects();
         cloned
     };
+
+    Ok(out_doc)
+}
+
+/// Extract the selected 1-based pages from unencrypted PDF bytes into an in-memory PDF.
+/// Returns an error if the PDF is encrypted or cannot be parsed cleanly by `lopdf`.
+pub(crate) fn extract_pages_to_vec(bytes: &[u8], selected: &[u32]) -> Result<Vec<u8>> {
+    let doc = Document::load_mem(bytes).map_err(|e| YejianError::Toolkit(e.to_string()))?;
+    if doc.is_encrypted() {
+        return Err(YejianError::Toolkit(
+            "Encrypted PDF requires rasterized print path".to_string(),
+        ));
+    }
+    let all_pages = doc.get_pages();
+    let mut out_doc = build_extracted_pdf(&doc, &all_pages, selected)?;
+    let mut buf = Vec::new();
+    out_doc
+        .save_to(&mut buf)
+        .map_err(|e| YejianError::Toolkit(format!("Failed to serialize extracted PDF: {e}")))?;
+    Ok(buf)
+}
+
+fn extract_pages_from_doc(
+    doc: &Document,
+    all_pages: &BTreeMap<u32, ObjectId>,
+    output: &Path,
+    page_spec: &str,
+) -> Result<ToolkitOutputSummary> {
+    let total_pages = all_pages.len() as u32;
+    let selected = parse_page_ranges(page_spec, total_pages)?;
+    let mut out_doc = build_extracted_pdf(doc, all_pages, &selected)?;
 
     let (size_bytes, sha256) = save_pdf_atomically(&mut out_doc, output, "extracted")?;
 

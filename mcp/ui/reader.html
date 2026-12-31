@@ -3106,6 +3106,54 @@
         opacity: 0.75;
       }
     }
+    #printStage { display: none; }
+    .print-option-group { display: flex; flex-direction: column; gap: 6px; }
+    .print-option-label { font-size: 11.5px; font-weight: 600; color: var(--ui-fg-muted); }
+    .print-radio-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .print-radio-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 5px 10px; border-radius: 999px; cursor: pointer;
+      font-size: 12px; border: 1px solid var(--ui-border);
+      background: color-mix(in srgb, var(--glass-well) 60%, transparent);
+    }
+    .print-radio-pill input { margin: 0; accent-color: var(--accent); }
+    .print-progress-wrap { display: none; flex-direction: column; gap: 6px; }
+    .print-progress-wrap.active { display: flex; }
+    .print-progress-track {
+      width: 100%; height: 6px; border-radius: 999px;
+      background: color-mix(in srgb, var(--ui-fg) 12%, transparent);
+      overflow: hidden;
+    }
+    .print-progress-bar {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: var(--accent); transition: width 0.15s ease;
+    }
+    .print-status-text { font-size: 11.5px; color: var(--ui-fg-muted); margin: 0; }
+    .print-error-text { font-size: 11.5px; color: #c8463a; margin: 0; display: none; }
+    .print-error-text.active { display: block; }
+    @media print {
+      @page { margin: 0; }
+      html, body {
+        width: auto !important; height: auto !important; overflow: visible !important;
+        background: #fff !important; margin: 0 !important; padding: 0 !important;
+      }
+      .yejian-root { display: none !important; }
+      #printStage { display: block !important; width: 100%; margin: 0; padding: 0; }
+      .print-page-sheet {
+        display: flex; align-items: center; justify-content: center;
+        width: 100%; margin: 0; padding: 0;
+        break-after: page; page-break-after: always;
+      }
+      .print-page-sheet:last-child {
+        break-after: auto; page-break-after: auto;
+      }
+      .print-page-sheet img {
+        display: block; max-width: 100%; max-height: 100vh; object-fit: contain;
+      }
+      #printStage[data-scale="actual"] .print-page-sheet img {
+        max-width: none; max-height: none;
+      }
+    }
   </style>
 </head>
 <body>
@@ -3200,6 +3248,14 @@
             <circle cx="16.5" cy="13.5" r="1"></circle>
           </svg>
           <span class="btn-label" data-i18n="toolbar.appearance">外观</span>
+        </button>
+
+        <button class="btn icon-only" id="printBtn" data-i18n-title="toolbar.printTitle" data-i18n-aria="toolbar.printAria" title="打印文档 (Ctrl/⌘+P)" aria-label="打印文档">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
         </button>
 
         <button class="btn icon-only" id="toggleFullscreenBtn" data-i18n-title="toolbar.fullscreenTitle" data-i18n-aria="toolbar.fullscreenAria" title="禅定全屏 (F)" aria-label="全屏阅读" aria-pressed="false">
@@ -3307,6 +3363,15 @@
             <polyline points="9 15 12 12 15 15"></polyline>
           </svg>
           <span data-i18n="bottom.fitPageAria">适合整页</span>
+        </button>
+        <button class="btn more-action-item" id="morePrintBtn">
+          <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
+          <span data-i18n="toolbar.printAria">打印文档</span>
+          <span class="more-action-kbd" aria-hidden="true">Ctrl/⌘+P</span>
         </button>
       </div>
     </div>
@@ -3691,6 +3756,7 @@
                 </select>
               </div>
               <span class="switch-desc" data-i18n="shortcuts.rulerHint">开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺</span>
+              <span class="switch-desc" data-i18n="shortcuts.printHint">按 Ctrl/⌘+P 可打开打印对话框</span>
             </div>
           </div>
         </div>
@@ -3789,7 +3855,91 @@
         </div>
       </div>
     </dialog>
+
+    <!-- Print Document Modal -->
+    <dialog class="modal-backdrop" id="printModal" aria-labelledby="printModalTitle">
+      <div class="modal-card">
+        <div class="row-flex" style="gap:8px;justify-content:space-between;">
+          <div class="row-flex" style="gap:8px;">
+            <svg class="icon-svg" aria-hidden="true" focusable="false" style="color:var(--accent);" viewBox="0 0 24 24">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+            <h2 id="printModalTitle" style="margin:0;font-size:14px;font-weight:700;" data-i18n="print.title">打印文档</h2>
+          </div>
+          <button class="btn icon-only btn-sm" id="printCloseBtn" type="button" data-i18n-aria="print.closeAria" aria-label="关闭打印窗口">
+            <svg class="icon-svg" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+
+        <div class="print-option-group">
+          <span class="print-option-label" data-i18n="print.rangeLabel">页面范围</span>
+          <div class="print-radio-row">
+            <label class="print-radio-pill">
+              <input type="radio" name="printRange" value="all" checked />
+              <span data-i18n="print.rangeAll">全部页面</span>
+            </label>
+            <label class="print-radio-pill">
+              <input type="radio" name="printRange" value="current" />
+              <span data-i18n="print.rangeCurrent">当前页</span>
+            </label>
+            <label class="print-radio-pill">
+              <input type="radio" name="printRange" value="custom" />
+              <span data-i18n="print.rangeCustom">自定义</span>
+            </label>
+          </div>
+          <input type="text" id="printRangeInput" class="input-field hidden" data-i18n-placeholder="print.rangePlaceholder" data-i18n-aria="print.rangeInputAria" placeholder="1-3, 5, 8-10" aria-label="自定义页码范围" autocomplete="off" />
+        </div>
+
+        <div class="print-option-group">
+          <span class="print-option-label" data-i18n="print.colorLabel">色彩模式</span>
+          <div class="print-radio-row">
+            <label class="print-radio-pill">
+              <input type="radio" name="printColor" value="original" checked />
+              <span data-i18n="print.colorOriginal">原色</span>
+            </label>
+            <label class="print-radio-pill">
+              <input type="radio" name="printColor" value="grayscale" />
+              <span data-i18n="print.colorGrayscale">黑白</span>
+            </label>
+            <label class="print-radio-pill">
+              <input type="radio" name="printColor" value="theme" />
+              <span data-i18n="print.colorTheme">当前主题</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="print-option-group">
+          <span class="print-option-label" data-i18n="print.scaleLabel">页面缩放</span>
+          <div class="print-radio-row">
+            <label class="print-radio-pill">
+              <input type="radio" name="printScale" value="fit" checked />
+              <span data-i18n="print.scaleFit">适应纸张</span>
+            </label>
+            <label class="print-radio-pill">
+              <input type="radio" name="printScale" value="actual" />
+              <span data-i18n="print.scaleActual">实际大小</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="print-progress-wrap" id="printProgressWrap">
+          <p class="print-status-text" id="printStatusText"></p>
+          <div class="print-progress-track">
+            <div class="print-progress-bar" id="printProgressBar"></div>
+          </div>
+        </div>
+        <p class="print-error-text" id="printErrorText" role="alert"></p>
+
+        <div class="row-flex" style="justify-content:flex-end;gap:8px;">
+          <button class="btn outlined" id="printCancelBtn" type="button" data-i18n="common.cancel">取消</button>
+          <button class="btn btn-accent" id="printSubmitBtn" type="button" data-i18n="print.submit">打印</button>
+        </div>
+      </div>
+    </dialog>
   </div>
+  <div id="printStage" aria-hidden="true"></div>
 
   <script>
     (() => {
@@ -3886,6 +4036,28 @@
           'toolbar.appearance': '外观',
           'toolbar.fullscreenTitle': '禅定全屏 (F)',
           'toolbar.fullscreenAria': '全屏阅读',
+          'toolbar.printTitle': '打印文档 (Ctrl/⌘+P)',
+          'toolbar.printAria': '打印文档',
+          'print.title': '打印文档',
+          'print.closeAria': '关闭打印窗口',
+          'print.rangeLabel': '页面范围',
+          'print.rangeAll': '全部页面',
+          'print.rangeCurrent': '当前页',
+          'print.rangeCustom': '自定义',
+          'print.rangePlaceholder': '例如 1-3, 5, 8-10',
+          'print.rangeInputAria': '自定义页码范围',
+          'print.colorLabel': '色彩模式',
+          'print.colorOriginal': '原色',
+          'print.colorGrayscale': '黑白',
+          'print.colorTheme': '当前主题',
+          'print.scaleLabel': '页面缩放',
+          'print.scaleFit': '适应纸张',
+          'print.scaleActual': '实际大小',
+          'print.submit': '打印',
+          'print.preparing': '正在准备第 {current} / {total} 页…',
+          'print.noDocument': '请先打开文档后再打印。',
+          'print.invalidRange': '请输入有效的页码范围（1–{max}）。',
+          'print.renderFailed': '渲染打印页面失败：{error}',
           'toolbar.moreTitle': '更多操作（双页 / 标尺 / 适合整页）',
           'toolbar.moreAria': '更多操作',
           'toolbar.askAi': 'AI 总结',
@@ -4120,6 +4292,7 @@
           'shortcuts.modeModifier': '组合键 (需按 Alt+Shift)',
           'shortcuts.modeOff': '全部关闭',
           'shortcuts.rulerHint': '开启阅读专注标尺后可用 Shift+↑ / Shift+↓ 移动标尺',
+          'shortcuts.printHint': '按 Ctrl/⌘+P 可打开打印对话框',
           'shortcuts.base.drawer': '目录 / 缩略图 / 笔记',
           'shortcuts.base.dual': '单页 / 双页对开模式',
           'shortcuts.base.ruler': '阅读专注标尺',
@@ -4242,6 +4415,28 @@
           'toolbar.appearance': 'Style',
           'toolbar.fullscreenTitle': 'Zen fullscreen (F)',
           'toolbar.fullscreenAria': 'Fullscreen',
+          'toolbar.printTitle': 'Print document (Ctrl/⌘+P)',
+          'toolbar.printAria': 'Print document',
+          'print.title': 'Print Document',
+          'print.closeAria': 'Close print dialog',
+          'print.rangeLabel': 'Page range',
+          'print.rangeAll': 'All pages',
+          'print.rangeCurrent': 'Current page',
+          'print.rangeCustom': 'Custom',
+          'print.rangePlaceholder': 'e.g. 1-3, 5, 8-10',
+          'print.rangeInputAria': 'Custom page range',
+          'print.colorLabel': 'Appearance',
+          'print.colorOriginal': 'Original',
+          'print.colorGrayscale': 'Grayscale',
+          'print.colorTheme': 'Current theme',
+          'print.scaleLabel': 'Scale',
+          'print.scaleFit': 'Fit to page',
+          'print.scaleActual': 'Actual size',
+          'print.submit': 'Print',
+          'print.preparing': 'Preparing page {current} / {total}…',
+          'print.noDocument': 'Open a document before printing.',
+          'print.invalidRange': 'Enter a valid page range (1–{max}).',
+          'print.renderFailed': 'Failed to render print page: {error}',
           'toolbar.moreTitle': 'More actions (Spread / Ruler / Fit page)',
           'toolbar.moreAria': 'More actions',
           'toolbar.askAi': 'Ask AI',
@@ -4476,6 +4671,7 @@
           'shortcuts.modeModifier': 'Modifier (Alt+Shift)',
           'shortcuts.modeOff': 'Disabled',
           'shortcuts.rulerHint': 'When the reading focus ruler is active, use Shift+↑ / Shift+↓ to move it',
+          'shortcuts.printHint': 'Press Ctrl/⌘+P to open the print dialog',
           'shortcuts.base.drawer': 'Outline / Thumbnails / Notes',
           'shortcuts.base.dual': 'Single / Two-page spread',
           'shortcuts.base.ruler': 'Reading focus ruler',
@@ -9447,6 +9643,11 @@
         initialFocusSelectors: ['#passwordInput'],
         isModal: true,
       });
+      overlayFocusManager.register('printModal', {
+        triggerId: 'printBtn',
+        initialFocusSelectors: ['#printSubmitBtn', '#printCloseBtn'],
+        isModal: true,
+      });
 
       function closeOverlay(id, options = {}) {
         overlayFocusManager.close(id, options);
@@ -9620,6 +9821,236 @@
           $('fitPageBtn').click();
           closeMoreActions(true);
         };
+        $('morePrintBtn').onclick = () => {
+          closeMoreActions(false);
+          openPrintModal();
+        };
+
+        let printJobAbort = false;
+        let printJobRunning = false;
+
+        function setPrintError(msg) {
+          const el = $('printErrorText');
+          if (!el) return;
+          if (msg) {
+            el.textContent = msg;
+            el.classList.add('active');
+          } else {
+            el.textContent = '';
+            el.classList.remove('active');
+          }
+        }
+
+        function setPrintProgress(active, current, total) {
+          const wrap = $('printProgressWrap');
+          const bar = $('printProgressBar');
+          const text = $('printStatusText');
+          if (!wrap || !bar || !text) return;
+          wrap.classList.toggle('active', active);
+          if (active) {
+            const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+            bar.style.width = `${pct}%`;
+            text.textContent = t('print.preparing', { current, total });
+          } else {
+            bar.style.width = '0%';
+            text.textContent = '';
+          }
+        }
+
+        function updatePrintRangeVisibility() {
+          const checked = document.querySelector('input[name="printRange"]:checked');
+          const isCustom = checked && checked.value === 'custom';
+          $('printRangeInput').classList.toggle('hidden', !isCustom);
+        }
+
+        function parsePrintRangeSpec(spec, total) {
+          const trimmed = (spec || '').trim();
+          if (!trimmed) return null;
+          const pages = [];
+          for (const part of trimmed.split(',')) {
+            const tok = part.trim();
+            if (!tok) continue;
+            if (tok.includes('-')) {
+              const bits = tok.split('-');
+              if (bits.length !== 2) return null;
+              const a = Number.parseInt(bits[0].trim(), 10);
+              const b = Number.parseInt(bits[1].trim(), 10);
+              if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < 1 || a > total || b > total) {
+                return null;
+              }
+              const step = a <= b ? 1 : -1;
+              for (let p = a; step > 0 ? p <= b : p >= b; p += step) {
+                pages.push(p);
+                if (pages.length > 500) return null;
+              }
+            } else {
+              const p = Number.parseInt(tok, 10);
+              if (!Number.isInteger(p) || p < 1 || p > total) return null;
+              pages.push(p);
+              if (pages.length > 500) return null;
+            }
+          }
+          return pages.length ? pages : null;
+        }
+
+        function grayscaleDataUrl(dataUrl) {
+          return new Promise((resolve) => {
+            const im = new Image();
+            im.onload = () => {
+              const c = document.createElement('canvas');
+              c.width = im.naturalWidth || im.width;
+              c.height = im.naturalHeight || im.height;
+              const g = c.getContext('2d');
+              if (!g) {
+                resolve(dataUrl);
+                return;
+              }
+              g.drawImage(im, 0, 0);
+              const imgData = g.getImageData(0, 0, c.width, c.height);
+              const d = imgData.data;
+              for (let i = 0; i < d.length; i += 4) {
+                const luma = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2] + 128) >> 8;
+                d[i] = luma;
+                d[i + 1] = luma;
+                d[i + 2] = luma;
+              }
+              g.putImageData(imgData, 0, 0);
+              resolve(c.toDataURL('image/png'));
+            };
+            im.onerror = () => resolve(dataUrl);
+            im.src = dataUrl;
+          });
+        }
+
+        function openPrintModal() {
+          if (!state.totalPages || (!state.docId && !state.filePath && !state.useSample)) {
+            showToast(t('print.noDocument'));
+            return;
+          }
+          setPrintError('');
+          setPrintProgress(false, 0, 0);
+          $('printSubmitBtn').disabled = false;
+          if (!$('printRangeInput').value.trim()) {
+            $('printRangeInput').value = String(state.page || 1);
+          }
+          updatePrintRangeVisibility();
+          overlayFocusManager.open('printModal');
+        }
+
+        async function runPrintJob() {
+          if (printJobRunning) return;
+          if (!state.totalPages) {
+            setPrintError(t('print.noDocument'));
+            return;
+          }
+          const rangeKind = (document.querySelector('input[name="printRange"]:checked') || {}).value || 'all';
+          const colorKind = (document.querySelector('input[name="printColor"]:checked') || {}).value || 'original';
+          const scaleKind = (document.querySelector('input[name="printScale"]:checked') || {}).value || 'fit';
+
+          let pages;
+          if (rangeKind === 'current') {
+            pages = [clamp(state.page || 1, 1, state.totalPages)];
+          } else if (rangeKind === 'custom') {
+            pages = parsePrintRangeSpec($('printRangeInput').value, state.totalPages);
+            if (!pages) {
+              setPrintError(t('print.invalidRange', { max: state.totalPages }));
+              return;
+            }
+          } else {
+            pages = Array.from({ length: state.totalPages }, (_, i) => i + 1);
+          }
+
+          setPrintError('');
+          printJobAbort = false;
+          printJobRunning = true;
+          $('printSubmitBtn').disabled = true;
+          setPrintProgress(true, 0, pages.length);
+
+          const stage = $('printStage');
+          const cleanupPrintStage = () => {
+            window.removeEventListener('afterprint', cleanupPrintStage);
+            if (stage) {
+              stage.textContent = '';
+              stage.removeAttribute('data-scale');
+            }
+          };
+
+          try {
+            if (stage) {
+              stage.textContent = '';
+              stage.setAttribute('data-scale', scaleKind === 'actual' ? 'actual' : 'fit');
+            }
+            const imgs = [];
+            for (let i = 0; i < pages.length; i++) {
+              if (printJobAbort) break;
+              const pageNum = pages[i];
+              setPrintProgress(true, i + 1, pages.length);
+              const reqArgs = {
+                doc_id: state.docId || undefined,
+                file_path: state.filePath || undefined,
+                use_sample: state.useSample ? true : undefined,
+                password: state.password || undefined,
+                page: pageNum,
+                format: 'png',
+                target_width: 1654,
+                rotation: state.rotation,
+                paper_ink: colorKind === 'theme' ? state.paperInk : 'original',
+                custom_paper_color: colorKind === 'theme' && state.paperInk === 'custom' ? state.customPaperColor : undefined,
+                custom_ink_color: colorKind === 'theme' && state.paperInk === 'custom' ? state.customInkColor : undefined,
+                preserve_images: colorKind === 'theme' ? state.preserveImages : true,
+                smart_diagram_adaptive: colorKind === 'theme' ? state.smartDiagramAdaptive : false,
+              };
+              const res = await invokeRawTool('yejian_app_render_page', reqArgs);
+              if (printJobAbort) break;
+              if (!res || !res.dataUrl) throw new Error('Empty render response');
+              const srcUrl = colorKind === 'grayscale' ? await grayscaleDataUrl(res.dataUrl) : res.dataUrl;
+              const sheet = document.createElement('div');
+              sheet.className = 'print-page-sheet';
+              const img = document.createElement('img');
+              img.src = srcUrl;
+              img.alt = '';
+              sheet.appendChild(img);
+              if (stage) stage.appendChild(sheet);
+              imgs.push(img);
+            }
+
+            if (printJobAbort) {
+              cleanupPrintStage();
+              return;
+            }
+
+            await Promise.all(imgs.map((img) => (img.decode ? img.decode().catch(() => {}) : Promise.resolve())));
+            overlayFocusManager.close('printModal');
+            window.addEventListener('afterprint', cleanupPrintStage, { once: true });
+            window.setTimeout(cleanupPrintStage, 120000);
+            window.print();
+          } catch (err) {
+            cleanupPrintStage();
+            const message = err && err.message ? err.message : String(err);
+            setPrintError(t('print.renderFailed', { error: message }));
+          } finally {
+            printJobRunning = false;
+            $('printSubmitBtn').disabled = false;
+            setPrintProgress(false, 0, 0);
+          }
+        }
+
+        $('printBtn').onclick = () => openPrintModal();
+        $('printCloseBtn').onclick = () => {
+          printJobAbort = true;
+          overlayFocusManager.close('printModal');
+        };
+        $('printCancelBtn').onclick = () => {
+          if (printJobRunning) {
+            printJobAbort = true;
+          } else {
+            overlayFocusManager.close('printModal');
+          }
+        };
+        $('printSubmitBtn').onclick = () => void runPrintJob();
+        document.querySelectorAll('input[name="printRange"]').forEach((el) => {
+          el.onchange = () => updatePrintRangeVisibility();
+        });
 
         $('openFileBtn').onclick = () => {
           if (state.mode === 'demo') return;
@@ -10203,6 +10634,13 @@
             }
             return;
           }
+          if (overlayFocusManager.isOpen('printModal')) {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              $('printCancelBtn').click();
+            }
+            return;
+          }
 
           const mod = e.ctrlKey || e.metaKey;
           const activeEl = document.activeElement;
@@ -10212,6 +10650,12 @@
               activeEl.tagName === 'TEXTAREA' ||
               activeEl.tagName === 'SELECT' ||
               activeEl.isContentEditable);
+
+          if (mod && !e.shiftKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
+            e.preventDefault();
+            openPrintModal();
+            return;
+          }
 
           if (mod && (e.key === 'f' || e.key === 'F')) {
             e.preventDefault();

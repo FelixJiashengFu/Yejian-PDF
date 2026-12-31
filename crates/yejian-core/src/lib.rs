@@ -10,6 +10,7 @@ pub mod import;
 pub mod ink_history;
 pub mod pet;
 pub mod presets;
+pub mod print;
 pub mod product;
 pub mod search;
 pub mod security;
@@ -45,6 +46,13 @@ pub use presets::{
     PAPER_INKS, PRESET_COMBINATIONS_COUNT, PaperInkMode, PaperInkPreset, Polarity,
     ResolvedPaperInk, TextureKind, ThemeRecommendation, UiTone, filter_backgrounds,
     filter_paper_inks, recommend_themes, resolve_background, resolve_paper_ink,
+};
+pub use print::{
+    DESKTOP_MAX_PRINT_DIM, PREVIEW_MAX_PRINT_DIM, PRINT_CANCELLED_MARKER, PrintColorMode,
+    PrintDestRect, PrintOptions, PrintPageRange, PrintScaleMode, RenderedPrintPage,
+    WEB_MAX_PRINT_DIM, apply_grayscale_inplace, build_print_pdf, build_print_pdf_from_pages,
+    can_use_vector_passthrough, composite_annotations, compute_print_dest_rect,
+    is_print_cancelled, pages_have_annotations, render_print_page, resolve_print_pages,
 };
 pub use product::{
     DocKey, KEYBOARD_SHORTCUTS, KeyboardShortcutInfo, LoadedProductDoc, PRODUCT_SCOPE,

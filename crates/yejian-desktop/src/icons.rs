@@ -38,6 +38,7 @@ pub enum IconKind {
     Sound,
     Muted,
     Toolkit,
+    Print,
     ChevronLeft,
     ChevronRight,
     ChevronUp,
@@ -497,6 +498,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
                 vec![pt(2.2, 11.0), pt(8.0, 14.0), pt(13.8, 11.0)],
                 thin,
             ));
+        }
+        IconKind::Print => {
+            // Top paper sheet feeding into the printer body.
+            let top_sheet = Rect::from_min_max(pt(4.6, 2.2), pt(11.4, 5.4));
+            painter.rect_stroke(top_sheet, CornerRadius::same(1), thin, StrokeKind::Middle);
+            // Main printer housing.
+            let body = Rect::from_min_max(pt(2.2, 5.4), pt(13.8, 10.6));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Middle);
+            // Small status LED on upper-right corner.
+            painter.circle_filled(pt(11.6, 7.6), 0.9 * u, color);
+            // Lower printed sheet emerging from the slot.
+            let out_sheet = Rect::from_min_max(pt(4.6, 9.2), pt(11.4, 13.8));
+            painter.rect_filled(out_sheet, CornerRadius::same(1), Color32::TRANSPARENT);
+            painter.rect_stroke(out_sheet, CornerRadius::same(1), thin, StrokeKind::Middle);
+            painter.line_segment([pt(6.0, 11.1), pt(10.0, 11.1)], thin);
+            painter.line_segment([pt(6.0, 12.6), pt(8.8, 12.6)], thin);
         }
         IconKind::ChevronLeft => {
             painter.add(egui::Shape::line(

@@ -4,6 +4,7 @@ pub mod appearance;
 pub mod flight;
 pub mod hud;
 pub mod modals;
+pub mod print;
 pub mod search;
 pub mod sidebar;
 pub mod toolkit;
