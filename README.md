@@ -10,9 +10,9 @@
 
 在电脑或 iPad 上读书、查论文、做批注。PDF、EPUB、Word 和 Markdown 在本机打开。
 
-[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.1/Yejian-PDF-2.8.1-win-x64.zip) &nbsp; · &nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.1/Yejian-PDF-2.8.1-mac-arm64.zip) &nbsp; · &nbsp; [**打开网页版**](https://felixjiashengfu.github.io/Yejian-PDF/)
+[**下载 Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.9.0/Yejian-PDF-2.9.0-win-x64.zip) &nbsp; · &nbsp; [**下载 macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.9.0/Yejian-PDF-2.9.0-mac-arm64.zip) &nbsp; · &nbsp; [**打开网页版**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
-[安装与构建](docs/INSTALL.zh-CN.md) · [功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md) · [发布说明与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.1)
+[安装与构建](docs/INSTALL.zh-CN.md) · [功能与快捷键](docs/FEATURES.zh-CN.md) · [MCP 接入](mcp/README.md) · [发布说明与校验值](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.9.0)
 
 </div>
 
@@ -21,9 +21,9 @@
   <img src="media/v2.8/search.webp" width="100%" alt="页间 PDF 在《呐喊》中逐条定位搜索结果，当前命中与其他匹配分别高亮">
 </picture>
 
-## 2.8.1 · 夜读图文混排的 PDF
+## 2.9.0 · 跨平台文档打印
 
-桌面版的「智能保图」会按图片的裁剪范围和透明度保留颜色。切到纯黑或夜间纸墨，图片旁的标题、价格和说明仍与正文同色。放大进入分块渲染时，PDF 表单中已填写的文字也会保留。
+桌面版（Windows 原生打印对话框、macOS `PDFKit` 打印面板、Linux CUPS）、网页 / iPad 版（AirPrint）以及 MCP 阅读器均已支持直接打印。按 `Ctrl+P` / `⌘P` 或点击顶栏打印图标，即可在实时预览中调整页码范围、原色 / 黑白 / 当前阅读主题、缩放与自动匹配方向，选择是否包含高亮与手写批注，并支持直接另存为可打印的 PDF（未修改的原版 PDF 自动无损保留矢量页）。
 
 ### 读长文，找原句
 
@@ -41,6 +41,8 @@
 
 <details>
 <summary>往期更新与访达打开方式</summary>
+
+**[2.8.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.1)** · 桌面版的「智能保图」按图片裁剪范围与透明度保留颜色，纯黑或夜间纸墨下图片旁文字保持正常对比度，放大分块渲染时保留已填写的 PDF 表单文字。
 
 **[2.7.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.1)** · 修复首次打开宠物花园时书本反复闪现、叶片抖动的问题。拖动转身时伙伴会保持朝向，「接露珠」在画面边缘也能准确接住露珠。
 

@@ -177,6 +177,11 @@ pub const KEYBOARD_SHORTCUTS: &[KeyboardShortcutInfo] = &[
         action_en: "Open full-text search (literal/regex + highlights)",
     },
     KeyboardShortcutInfo {
+        shortcut: "Ctrl + P / Cmd + P",
+        action_zh: "打开打印对话框（支持实时预览、范围、色彩与批注）",
+        action_en: "Open print dialog (live preview, range, color & annotations)",
+    },
+    KeyboardShortcutInfo {
         shortcut: "D",
         action_zh: "切换单页 / 双页对开模式",
         action_en: "Toggle single / dual-page spread mode",

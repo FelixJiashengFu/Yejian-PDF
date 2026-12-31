@@ -10,9 +10,9 @@
 
 Read books, search papers and mark up pages on a computer or iPad. Open PDFs, EPUBs, Word documents and Markdown locally.
 
-[**Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.1/Yejian-PDF-2.8.1-win-x64.zip) &nbsp; · &nbsp; [**macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.8.1/Yejian-PDF-2.8.1-mac-arm64.zip) &nbsp; · &nbsp; [**Open in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
+[**Windows x64**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.9.0/Yejian-PDF-2.9.0-win-x64.zip) &nbsp; · &nbsp; [**macOS Apple Silicon**](https://github.com/FelixJiashengFu/Yejian-PDF/releases/download/v2.9.0/Yejian-PDF-2.9.0-mac-arm64.zip) &nbsp; · &nbsp; [**Open in the browser**](https://felixjiashengfu.github.io/Yejian-PDF/)
 
-[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) · [Release notes & checksums](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.1)
+[Install & build](docs/INSTALL.zh-CN.md) · [Reading features & shortcuts](docs/FEATURES.zh-CN.md) · [MCP setup](mcp/README.md) · [Release notes & checksums](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.9.0)
 
 </div>
 
@@ -21,9 +21,9 @@ Read books, search papers and mark up pages on a computer or iPad. Open PDFs, EP
   <img src="media/v2.8/search.webp" width="100%" alt="Yejian PDF finding a passage in Call to Arms, with each occurrence highlighted separately">
 </picture>
 
-## 2.8.1 · Read illustrated PDFs in dark mode
+## 2.9.0 · Cross-platform document printing
 
-On desktop, Smart Image Preservation follows image clipping paths and transparency. In Night and Pure Black, text next to a cropped photo keeps its normal contrast. Filled PDF form fields also stay visible when you zoom into a tiled page.
+Print directly from desktop (native Windows print dialog, macOS `PDFKit` print panel, Linux CUPS), the browser / iPad reader (AirPrint), and the MCP reader UI. Press `Ctrl+P` / `⌘P` or click the toolbar print icon for a live preview with page ranges, Original / Grayscale / Current theme modes, fit-to-page with auto-rotate or actual size, optional highlight & ink compositing, and Save as Print PDF (preserving unmodified vector PDF pages losslessly).
 
 ### Find a passage in a long book
 
@@ -41,6 +41,8 @@ On desktop, Smart Image Preservation follows image clipping paths and transparen
 
 <details>
 <summary>Earlier releases and Finder integration</summary>
+
+**[2.8.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.8.1)** · Desktop Smart Image Preservation respects image clipping paths and transparency so text next to photos keeps normal contrast in dark themes, and filled PDF form text stays visible during tiled zoom.
 
 **[2.7.1](https://github.com/FelixJiashengFu/Yejian-PDF/releases/tag/v2.7.1)** · Fixes flickering books and jittery leaves in the adoption preview. Your pet now holds still while you drag to turn it, and the leaf catches dew correctly at both edges of the garden.
 
