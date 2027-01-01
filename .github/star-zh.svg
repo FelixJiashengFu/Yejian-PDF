@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="182" height="36" viewBox="0 0 182 36" role="img" aria-labelledby="title">
+  <title id="title">在 GitHub 点星 · Yejian-PDF</title>
+  <rect x=".5" y=".5" width="181" height="35" rx="10" fill="#943727" stroke="#fcf7ee" stroke-opacity=".64"/>
+  <path d="M20 9.2 22.8 14.8 29 15.7 24.5 20.1 25.6 26.3 20 23.4 14.4 26.3 15.5 20.1 11 15.7 17.2 14.8Z" fill="#ffda75" stroke="#ffda75" stroke-linejoin="round"/>
+  <text x="89.5" y="23" text-anchor="middle" fill="#fff" font-family="system-ui, -apple-system, Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">在 GitHub 点星</text>
+  <path d="M145 9v18" stroke="#fcf7ee" stroke-opacity=".4"/>
+  <g transform="translate(154 8) scale(.83)" fill="none" stroke="#fcf7ee" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M2 5Q7 3 12 6Q17 3 22 5V19Q17 17 12 20Q7 17 2 19Z M12 6V20 M5 9L9 10 M15 10L19 9"/></g>
+</svg>

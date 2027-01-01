@@ -6,6 +6,8 @@
 
 [简体中文](README.md) · **English**
 
+<p align="center"><a href="https://github.com/FelixJiashengFu/Yejian-PDF#start-of-content" title="Open the repository and select Star at the top right"><img src=".github/star.svg" width="192" height="36" alt="Star on GitHub · Yejian-PDF"></a></p>
+
 **Time for the written word.**
 
 Read books, search papers and mark up pages on a computer or iPad. Open PDFs, EPUBs, Word documents and Markdown locally.

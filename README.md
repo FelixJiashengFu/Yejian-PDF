@@ -6,6 +6,8 @@
 
 **简体中文** · [English](README.en.md)
 
+<p align="center"><a href="https://github.com/FelixJiashengFu/Yejian-PDF#start-of-content" title="打开仓库后，点击右上角的 Star"><img src=".github/star-zh.svg" width="182" height="36" alt="在 GitHub 点星 · Yejian-PDF"></a></p>
+
 **把时间还给文字。**
 
 在电脑或 iPad 上读书、查论文、做批注。PDF、EPUB、Word 和 Markdown 在本机打开。
