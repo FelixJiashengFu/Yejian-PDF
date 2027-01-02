@@ -12,10 +12,11 @@ use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
     BACKGROUNDS, BookmarkEntry, DocumentNavState, FlightLogState, InkBackupBundle, InkHistory,
-    InkStroke, OutlineNode, PAPER_INKS, PageRotation, PdfEngine, Polarity,
-    RenderPageRequest, SearchOptions, ThemeRenderOptions, UiTone, YejianDocument, YejianError,
-    clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id, now_iso8601,
-    remove_strokes_by_ids, render_background, resolve_paper_ink,
+    InkStroke, LinkTarget, NormRect, OutlineNode, PAPER_INKS, PageLink, PageRotation, PdfEngine,
+    Polarity, RenderPageRequest, SearchOptions, ThemeRenderOptions, UiTone, YejianDocument,
+    YejianError, clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id,
+    now_iso8601, remove_strokes_by_ids, render_background, resolve_paper_ink,
+    sanitize_pdf_link_uri,
 };
 
 use crate::a11y::{
@@ -26,6 +27,7 @@ use crate::a11y::{
     OutlineItemSnapshot, PageTextSection, PasswordModalSnapshot, PetControl, PetSnapshot,
     SearchHitSnapshot, SearchSnapshot, StatusAnnouncement, StorageErrorSnapshot,
     format_search_completed_announcement, format_search_hit_announcement, normalize_page_text,
+    sanitize_page_links_for_a11y,
 };
 use crate::flight::{
     FlightDocContext, FlightModalTab, FlightUiAction, FocusFlightController, show_flight_mini_hud,
@@ -548,6 +550,7 @@ pub struct WebReaderApp {
     doc: Option<OpenDoc>,
     pages: HashMap<u32, PageRenderState>,
     page_texts: HashMap<u32, String>,
+    page_links: HashMap<u32, Vec<PageLink>>,
     visible_pages: (u32, u32),
     inbox: Inbox,
     a11y: A11yBridge,
@@ -755,6 +758,7 @@ impl WebReaderApp {
             doc: None,
             pages: HashMap::new(),
             page_texts: HashMap::new(),
+            page_links: HashMap::new(),
             visible_pages: (1, 1),
             inbox: Inbox::default(),
             a11y,
@@ -996,6 +1000,7 @@ impl WebReaderApp {
                 let start = self.dev.page.unwrap_or(resume).clamp(1, count.max(1));
                 self.pages.clear();
                 self.page_texts.clear();
+                self.page_links.clear();
                 self.outline_expanded.clear();
                 self.search.clear_results();
                 self.current_page = start;
@@ -1087,6 +1092,7 @@ impl WebReaderApp {
         }
         self.pages.clear();
         self.page_texts.clear();
+        self.page_links.clear();
         self.outline_expanded.clear();
         self.nav_drawer_open = false;
         self.search.open = false;
@@ -2209,6 +2215,14 @@ impl WebReaderApp {
         let ink_index = &self.ink_index;
         let ink_state = &mut self.ink;
         let pages = &self.pages;
+        let page_links = &self.page_links;
+        let links_interactive = page_links_interactive(
+            self.garden.open,
+            ink_state.active(),
+            self.settings.pencil_writes,
+            platform::pencil_down(),
+        );
+        let mut clicked_link: Option<LinkTarget> = None;
 
         let garden_open = self.garden.open;
         let out = scroll.show_viewport(ui, |ui, vis| {
@@ -2221,7 +2235,7 @@ impl WebReaderApp {
             let sense = if drawing {
                 Sense::click_and_drag()
             } else {
-                Sense::hover()
+                Sense::click()
             };
             let (resp, painter) = ui.allocate_painter(content, sense);
             let origin = resp.rect.min;
@@ -2324,6 +2338,51 @@ impl WebReaderApp {
                             ink_index,
                             erase,
                         ));
+                    } else if links_interactive
+                        && ui.is_enabled()
+                        && let Some(links) = page_links.get(&page)
+                    {
+                        if resp.hovered()
+                            && let Some(hover_pos) = ui.ctx().pointer_hover_pos()
+                            && let Some((lrect, target)) =
+                                hit_test_page_link(links, rotation, rect, hover_pos)
+                        {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            painter.line_segment(
+                                [
+                                    pos2(lrect.left(), lrect.bottom()),
+                                    pos2(lrect.right(), lrect.bottom()),
+                                ],
+                                Stroke::new(1.3, palette.accent_warm),
+                            );
+                            let tip = match &target {
+                                LinkTarget::InternalPage(p) => {
+                                    crate::trf!("跳转至第 {p} 页", "Go to page {p}")
+                                }
+                                LinkTarget::Uri(u) => {
+                                    crate::trf!("打开链接: {u}", "Open link: {u}")
+                                }
+                            };
+                            egui::Tooltip::always_open(
+                                ui.ctx().clone(),
+                                ui.layer_id(),
+                                egui::Id::unique(("pdf_link_tip", page)),
+                                egui::PopupAnchor::Pointer,
+                            )
+                            .show(|ui| {
+                                ui.small(tip);
+                            });
+                        }
+                        if clicked_link.is_none()
+                            && resp.clicked()
+                            && let Some(click_pos) = resp
+                                .interact_pointer_pos()
+                                .or_else(|| ui.ctx().pointer_hover_pos())
+                            && let Some((_, target)) =
+                                hit_test_page_link(links, rotation, rect, click_pos)
+                        {
+                            clicked_link = Some(target);
+                        }
                     }
                 }
             }
@@ -2333,6 +2392,9 @@ impl WebReaderApp {
         }
         self.last_offset = out.state.clamped_offset();
         self.current_page = center_page;
+        if let Some(target) = clicked_link {
+            self.activate_page_link(ui.ctx(), target);
+        }
 
         if !retry_pages.is_empty() {
             for page in retry_pages {
@@ -2360,6 +2422,8 @@ impl WebReaderApp {
             self.trim_page_textures(visible, center_page);
             self.page_texts.retain(|p, _| *p >= lo && *p <= hi);
             self.extract_next_page_text(ui.ctx(), visible, lo..=hi, center_page);
+            self.page_links.retain(|p, _| *p >= lo && *p <= hi);
+            self.extract_next_page_links(ui.ctx(), visible, lo..=hi, center_page);
         }
         if !settled {
             ui.ctx().request_repaint();
@@ -2410,6 +2474,57 @@ impl WebReaderApp {
             self.page_texts.insert(page, text);
             if page >= visible.0 && page <= visible.1 {
                 ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Extract links for at most one uncached visible/adjacent page per frame so scrolling stays smooth.
+    fn extract_next_page_links(
+        &mut self,
+        ctx: &egui::Context,
+        visible: (u32, u32),
+        window: std::ops::RangeInclusive<u32>,
+        center_page: u32,
+    ) {
+        let Some(doc) = &self.doc else { return };
+        let candidate = window
+            .filter(|p| !self.page_links.contains_key(p))
+            .min_by_key(|&p| {
+                let in_view = p >= visible.0 && p <= visible.1;
+                (if in_view { 0u8 } else { 1u8 }, p.abs_diff(center_page))
+            });
+        if let Some(page) = candidate {
+            let links = doc.doc.page_links(page).unwrap_or_default();
+            self.page_links.insert(page, links);
+            if page >= visible.0 && page <= visible.1 {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Execute a clicked PDF link when handwriting is inactive, re-sanitizing external URIs.
+    fn activate_page_link(&mut self, ctx: &egui::Context, target: LinkTarget) {
+        if !page_links_interactive(
+            self.garden.open,
+            self.ink.active(),
+            self.settings.pencil_writes,
+            platform::pencil_down(),
+        ) {
+            return;
+        }
+        match target {
+            LinkTarget::InternalPage(dest) => {
+                let total = self.doc.as_ref().map_or(0, |d| d.doc.page_count());
+                if total > 0 {
+                    let page = dest.clamp(1, total);
+                    self.current_page = page;
+                    self.jump_to_page_and_announce(page, total);
+                }
+            }
+            LinkTarget::Uri(raw_uri) => {
+                if let Some(safe_uri) = sanitize_pdf_link_uri(&raw_uri) {
+                    ctx.open_url(egui::OpenUrl::new_tab(safe_uri));
+                }
             }
         }
     }
@@ -2881,7 +2996,7 @@ impl WebReaderApp {
                         let target = page.clamp(1, total);
                         self.page_jump_editing = false;
                         self.current_page = target;
-                        self.jump_to = Some(target);
+                        self.jump_to_page_and_announce(target, total);
                     }
                 }
                 A11yAction::ToggleInk => {
@@ -3121,6 +3236,23 @@ impl WebReaderApp {
                     .get(&page)
                     .map(String::as_str)
                     .hash(&mut h);
+                if let Some(links) = self.page_links.get(&page) {
+                    links.len().hash(&mut h);
+                    for link in links {
+                        match &link.target {
+                            LinkTarget::InternalPage(dest) => {
+                                0u8.hash(&mut h);
+                                dest.hash(&mut h);
+                            }
+                            LinkTarget::Uri(uri) => {
+                                1u8.hash(&mut h);
+                                uri.hash(&mut h);
+                            }
+                        }
+                    }
+                } else {
+                    usize::MAX.hash(&mut h);
+                }
             }
         }
 
@@ -3154,6 +3286,11 @@ impl WebReaderApp {
                 .map(|page| PageTextSection {
                     page,
                     text: self.page_texts.get(&page).cloned().unwrap_or_default(),
+                    links: self
+                        .page_links
+                        .get(&page)
+                        .map(|links| sanitize_page_links_for_a11y(links))
+                        .unwrap_or_default(),
                 })
                 .collect()
         } else {
@@ -6119,6 +6256,50 @@ fn compute_toast_anchor_offset(chrome: &ActiveHudChrome, toast_width: f32) -> Ve
     vec2(x_offset, -bottom_offset)
 }
 
+fn norm_rect_to_screen(r: NormRect, rotation: PageRotation, page_rect: Rect) -> Rect {
+    let rr = r.rotated(rotation);
+    Rect::from_min_size(
+        pos2(
+            page_rect.left() + rr.x * page_rect.width(),
+            page_rect.top() + rr.y * page_rect.height(),
+        ),
+        vec2(rr.width * page_rect.width(), rr.height * page_rect.height()),
+    )
+}
+
+fn page_links_interactive(
+    garden_open: bool,
+    ink_active: bool,
+    pencil_writes: bool,
+    pencil_down: bool,
+) -> bool {
+    !garden_open && !ink_active && !(pencil_writes && pencil_down)
+}
+
+fn hit_test_page_link(
+    links: &[PageLink],
+    rotation: PageRotation,
+    page_rect: Rect,
+    pos: Pos2,
+) -> Option<(Rect, LinkTarget)> {
+    for link in links {
+        let lrect = norm_rect_to_screen(link.rect_norm, rotation, page_rect);
+        if lrect.contains(pos) {
+            let safe_target = match &link.target {
+                LinkTarget::InternalPage(dest) => LinkTarget::InternalPage(*dest),
+                LinkTarget::Uri(u) => {
+                    let Some(safe) = sanitize_pdf_link_uri(u) else {
+                        continue;
+                    };
+                    LinkTarget::Uri(safe)
+                }
+            };
+            return Some((lrect, safe_target));
+        }
+    }
+    None
+}
+
 const STORAGE_BANNER_MARGIN: f32 = 16.0;
 const STORAGE_BANNER_DRAWER_GAP: f32 = 18.0;
 const STORAGE_BANNER_MIN_SIDE_WIDTH: f32 = 220.0;
@@ -6446,6 +6627,7 @@ mod tests {
             doc: None,
             pages: HashMap::new(),
             page_texts: HashMap::new(),
+            page_links: HashMap::new(),
             visible_pages: (1, 1),
             inbox: Inbox::default(),
             a11y: A11yBridge::noop(),
@@ -8275,5 +8457,143 @@ mod tests {
         app.handle_escape_key();
         assert!(!app.print_modal.open);
         assert!(!app.ink.active());
+    }
+
+    #[test]
+    fn page_links_lazy_extracts_one_page_per_frame_prunes_and_clears() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample.pdf".into(), TEST_PDF.to_vec(), None);
+        assert!(app.page_links.is_empty());
+
+        // Visible page 1 is extracted first, at most one page per call.
+        app.extract_next_page_links(&ctx, (1, 1), 1..=3, 1);
+        assert_eq!(app.page_links.len(), 1);
+        assert!(app.page_links.contains_key(&1));
+        assert!(
+            app.page_links[&1]
+                .iter()
+                .any(|l| l.target == LinkTarget::InternalPage(3)),
+            "sample PDF page 1 should expose its internal link to page 3"
+        );
+
+        // Next call extracts adjacent page 2.
+        app.extract_next_page_links(&ctx, (1, 1), 1..=3, 1);
+        assert_eq!(app.page_links.len(), 2);
+        assert!(app.page_links.contains_key(&2));
+
+        // Next call extracts page 3.
+        app.extract_next_page_links(&ctx, (1, 1), 1..=3, 1);
+        assert_eq!(app.page_links.len(), 3);
+
+        // Pruning outside KEEP_AROUND removes far pages.
+        app.page_links.insert(20, Vec::new());
+        let lo = 1u32;
+        let hi = 3u32;
+        app.page_links.retain(|p, _| *p >= lo && *p <= hi);
+        assert!(!app.page_links.contains_key(&20));
+        assert_eq!(app.page_links.len(), 3);
+
+        // Closing the document clears cached page_links.
+        app.close_document();
+        assert!(app.page_links.is_empty());
+    }
+
+    #[test]
+    fn hit_test_page_link_respects_rotation_and_sanitizes_uris() {
+        let page_rect = Rect::from_min_size(pos2(100.0, 200.0), vec2(400.0, 800.0));
+        // Unrotated top-left corner: x=0.0..0.25, y=0.0..0.125
+        let rect_norm = NormRect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.25,
+            height: 0.125,
+        };
+        let rect_pt = yejian_core::PdfRect {
+            left: 0.0,
+            bottom: 700.0,
+            right: 100.0,
+            top: 800.0,
+        };
+        let links = vec![
+            PageLink {
+                rect_norm,
+                rect_pt,
+                target: LinkTarget::Uri("javascript:alert(1)".into()),
+            },
+            PageLink {
+                rect_norm,
+                rect_pt,
+                target: LinkTarget::Uri("https://example.com/safe".into()),
+            },
+        ];
+
+        // Deg0: hit at top-left of page_rect (120, 220), unsafe JS link skipped, safe HTTPS returned.
+        let hit0 = hit_test_page_link(&links, PageRotation::Deg0, page_rect, pos2(120.0, 220.0));
+        assert_eq!(
+            hit0.map(|(_, t)| t),
+            Some(LinkTarget::Uri("https://example.com/safe".into()))
+        );
+
+        // Deg90: top-left rotates 90° CW to top-right (x in 0.875..1.0 -> 450..500, y in 0..0.25 -> 200..400).
+        assert!(
+            hit_test_page_link(&links, PageRotation::Deg90, page_rect, pos2(120.0, 220.0)).is_none()
+        );
+        let hit90 = hit_test_page_link(&links, PageRotation::Deg90, page_rect, pos2(475.0, 250.0));
+        assert_eq!(
+            hit90.map(|(_, t)| t),
+            Some(LinkTarget::Uri("https://example.com/safe".into()))
+        );
+
+        // Deg180: top-left rotates to bottom-right (x in 0.75..1.0 -> 400..500, y in 0.875..1.0 -> 900..1000).
+        let hit180 = hit_test_page_link(&links, PageRotation::Deg180, page_rect, pos2(450.0, 950.0));
+        assert_eq!(
+            hit180.map(|(_, t)| t),
+            Some(LinkTarget::Uri("https://example.com/safe".into()))
+        );
+
+        // Deg270: top-left rotates to bottom-left (x in 0..0.125 -> 100..150, y in 0.75..1.0 -> 800..1000).
+        let hit270 = hit_test_page_link(&links, PageRotation::Deg270, page_rect, pos2(125.0, 900.0));
+        assert_eq!(
+            hit270.map(|(_, t)| t),
+            Some(LinkTarget::Uri("https://example.com/safe".into()))
+        );
+    }
+
+    #[test]
+    fn activate_page_link_jumps_announces_and_suppresses_while_handwriting() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample.pdf".into(), TEST_PDF.to_vec(), None);
+        app.current_page = 1;
+        app.jump_to = None;
+
+        // Handwriting active suppresses link activation.
+        app.ink.mode = InkMode::Draw;
+        assert!(!page_links_interactive(false, app.ink.active(), true, false));
+        assert!(!page_links_interactive(false, false, true, true));
+        app.activate_page_link(&ctx, LinkTarget::InternalPage(3));
+        assert_eq!(app.current_page, 1);
+        assert_eq!(app.jump_to, None);
+
+        // Disabling handwriting allows internal link jump + announcement.
+        app.ink.mode = InkMode::Off;
+        let seq_before = app.status_announcement.seq;
+        app.activate_page_link(&ctx, LinkTarget::InternalPage(3));
+        assert_eq!(app.current_page, 3);
+        assert_eq!(app.jump_to, Some(3));
+        assert!(app.status_announcement.seq > seq_before);
+
+        // Syncing a11y reflects newly extracted page_links for visible pages.
+        app.visible_pages = (1, 1);
+        app.sync_a11y();
+        assert!(app.a11y.last_snapshot().unwrap().visible_pages[0].links.is_empty());
+        app.extract_next_page_links(&ctx, (1, 1), 1..=3, 1);
+        assert!(app.sync_a11y(), "arriving page_links must invalidate a11y fingerprint");
+        assert!(
+            app.a11y.last_snapshot().unwrap().visible_pages[0]
+                .links
+                .contains(&crate::a11y::PageLinkSnapshot::InternalPage(3))
+        );
     }
 }

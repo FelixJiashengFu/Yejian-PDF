@@ -21,11 +21,12 @@ use image::RgbaImage;
 use self_cell::self_cell;
 
 use crate::backend::{
-    BackendKind, OutlineNode, PageLink, PageRotation, PageSizePt, PageTextData, PdfBackendImpl,
-    PdfMetadata, RenderPageRequest, RenderTileRequest, RenderedBitmap, compute_render_dimensions,
-    compute_tile_geometry, rotate_rgba_image,
+    BackendKind, LinkTarget, NormRect, OutlineNode, PageLink, PageRotation, PageSizePt,
+    PageTextData, PdfBackendImpl, PdfMetadata, PdfRect, RenderPageRequest, RenderTileRequest,
+    RenderedBitmap, compute_render_dimensions, compute_tile_geometry, rotate_rgba_image,
 };
 use crate::error::{Result, YejianError};
+use crate::security::sanitize_pdf_link_uri;
 use crate::theme::PixelRect;
 
 #[cfg(test)]
@@ -181,6 +182,13 @@ thread_local! {
     static THREAD_RENDER_CACHE: RefCell<ThreadRenderCache> = RefCell::new(ThreadRenderCache::new());
 }
 
+/// Cached page-object-ID maps and named-destination table built once per document.
+struct CachedDestIndex {
+    page_id_to_num: HashMap<lopdf::ObjectId, u32>,
+    page_num_to_id: HashMap<u32, lopdf::ObjectId>,
+    named_dests: HashMap<Vec<u8>, lopdf::Object>,
+}
+
 /// Pure-Rust fallback document backed by `hayro 0.9.0`.
 pub(crate) struct HayroDocument {
     doc_id: u64,
@@ -190,8 +198,11 @@ pub(crate) struct HayroDocument {
     password: Option<String>,
     page_count: u32,
     lopdf_doc: OnceLock<Option<lopdf::Document>>,
+    dest_index: OnceLock<CachedDestIndex>,
     #[cfg(test)]
     lopdf_load_count: AtomicUsize,
+    #[cfg(test)]
+    dest_index_build_count: AtomicUsize,
 }
 
 impl HayroDocument {
@@ -224,8 +235,11 @@ impl HayroDocument {
             password: password.map(ToOwned::to_owned),
             page_count,
             lopdf_doc: OnceLock::new(),
+            dest_index: OnceLock::new(),
             #[cfg(test)]
             lopdf_load_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            dest_index_build_count: AtomicUsize::new(0),
         })
     }
 
@@ -257,6 +271,29 @@ impl HayroDocument {
                     })
             })
             .as_ref()
+    }
+
+    /// Lazily builds the page-ID lookup maps and named-destination table at most once.
+    fn dest_index(&self, doc: &lopdf::Document) -> &CachedDestIndex {
+        self.dest_index.get_or_init(|| {
+            #[cfg(test)]
+            {
+                self.dest_index_build_count.fetch_add(1, Ordering::Relaxed);
+            }
+            let pages = doc.get_pages();
+            let mut page_id_to_num = HashMap::with_capacity(pages.len());
+            let mut page_num_to_id = HashMap::with_capacity(pages.len());
+            for (page_num, obj_id) in pages {
+                page_id_to_num.insert(obj_id, page_num);
+                page_num_to_id.insert(page_num, obj_id);
+            }
+            let named_dests = build_named_dests(doc);
+            CachedDestIndex {
+                page_id_to_num,
+                page_num_to_id,
+                named_dests,
+            }
+        })
     }
 }
 
@@ -319,10 +356,10 @@ fn resolve_dict<'a>(
     }
 }
 
-fn collect_name_tree_dests<'a>(
-    doc: &'a lopdf::Document,
-    node_obj: &'a lopdf::Object,
-    out: &mut HashMap<Vec<u8>, &'a lopdf::Object>,
+fn collect_name_tree_dests(
+    doc: &lopdf::Document,
+    node_obj: &lopdf::Object,
+    out: &mut HashMap<Vec<u8>, lopdf::Object>,
     visited: &mut HashSet<lopdf::ObjectId>,
     depth: usize,
 ) {
@@ -342,7 +379,7 @@ fn collect_name_tree_dests<'a>(
     {
         for pair in entries.as_chunks::<2>().0 {
             if let Some(lopdf::Object::String(key, _)) = resolve_object(doc, &pair[0]) {
-                out.insert(key.clone(), &pair[1]);
+                out.insert(key.clone(), pair[1].clone());
             }
         }
     }
@@ -355,7 +392,7 @@ fn collect_name_tree_dests<'a>(
     }
 }
 
-fn build_named_dests(doc: &lopdf::Document) -> HashMap<Vec<u8>, &lopdf::Object> {
+fn build_named_dests(doc: &lopdf::Document) -> HashMap<Vec<u8>, lopdf::Object> {
     let mut map = HashMap::new();
     let Ok(catalog) = doc.catalog() else {
         return map;
@@ -365,7 +402,7 @@ fn build_named_dests(doc: &lopdf::Document) -> HashMap<Vec<u8>, &lopdf::Object> 
         && let Some(dests_dict) = resolve_dict(doc, dests_obj)
     {
         for (k, v) in dests_dict.iter() {
-            map.insert(k.clone(), v);
+            map.insert(k.clone(), v.clone());
         }
     }
     // Standard PDF 1.2+ /Catalog /Names /Dests name tree
@@ -398,7 +435,7 @@ fn resolve_dest_page(
     doc: &lopdf::Document,
     dest_obj: &lopdf::Object,
     page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
-    named_dests: &HashMap<Vec<u8>, &lopdf::Object>,
+    named_dests: &HashMap<Vec<u8>, lopdf::Object>,
     page_count: u32,
     depth: usize,
 ) -> Option<u32> {
@@ -430,7 +467,7 @@ fn resolve_outline_item_page(
     doc: &lopdf::Document,
     dict: &lopdf::Dictionary,
     page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
-    named_dests: &HashMap<Vec<u8>, &lopdf::Object>,
+    named_dests: &HashMap<Vec<u8>, lopdf::Object>,
     page_count: u32,
 ) -> Option<u32> {
     if let Ok(dest_obj) = dict.get(b"Dest")
@@ -452,13 +489,174 @@ fn resolve_outline_item_page(
     None
 }
 
+fn parse_pdf_number(doc: &lopdf::Document, obj: &lopdf::Object) -> Option<f32> {
+    match resolve_object(doc, obj)? {
+        lopdf::Object::Integer(i) => Some(*i as f32),
+        lopdf::Object::Real(r) if r.is_finite() => Some(*r as f32),
+        _ => None,
+    }
+}
+
+fn parse_pdf_rect(doc: &lopdf::Document, obj: &lopdf::Object) -> Option<PdfRect> {
+    let lopdf::Object::Array(arr) = resolve_object(doc, obj)? else {
+        return None;
+    };
+    if arr.len() != 4 {
+        return None;
+    }
+    let x0 = parse_pdf_number(doc, &arr[0])?;
+    let y0 = parse_pdf_number(doc, &arr[1])?;
+    let x1 = parse_pdf_number(doc, &arr[2])?;
+    let y1 = parse_pdf_number(doc, &arr[3])?;
+    Some(PdfRect {
+        left: x0.min(x1),
+        bottom: y0.min(y1),
+        right: x0.max(x1),
+        top: y0.max(y1),
+    })
+}
+
+fn intersect_pdf_rects(a: PdfRect, b: PdfRect) -> Option<PdfRect> {
+    let left = a.left.max(b.left);
+    let bottom = a.bottom.max(b.bottom);
+    let right = a.right.min(b.right);
+    let top = a.top.min(b.top);
+    (right > left && top > bottom).then_some(PdfRect {
+        left,
+        bottom,
+        right,
+        top,
+    })
+}
+
+fn rotation_from_pdf_degrees(deg: i64) -> PageRotation {
+    match deg.rem_euclid(360) {
+        90 => PageRotation::Deg90,
+        180 => PageRotation::Deg180,
+        270 => PageRotation::Deg270,
+        _ => PageRotation::Deg0,
+    }
+}
+
+/// Resolve a page's visible box (`/CropBox` intersected with `/MediaBox`) and intrinsic `/Rotate`,
+/// walking `/Parent` nodes for inherited attributes per ISO 32000-1 §7.7.3.4.
+fn resolve_page_box_and_rotation(
+    doc: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+    fallback_size: PageSizePt,
+) -> (PdfRect, PageRotation) {
+    let mut media_box: Option<PdfRect> = None;
+    let mut crop_box: Option<PdfRect> = None;
+    let mut rotate: Option<PageRotation> = None;
+
+    let mut visited = HashSet::new();
+    let mut current = Some(page_id);
+    for _ in 0..32 {
+        let Some(id) = current else { break };
+        if !visited.insert(id) {
+            break;
+        }
+        let Ok(dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        if crop_box.is_none()
+            && let Ok(obj) = dict.get(b"CropBox")
+        {
+            crop_box = parse_pdf_rect(doc, obj);
+        }
+        if media_box.is_none()
+            && let Ok(obj) = dict.get(b"MediaBox")
+        {
+            media_box = parse_pdf_rect(doc, obj);
+        }
+        if rotate.is_none()
+            && let Ok(obj) = dict.get(b"Rotate")
+            && let Some(lopdf::Object::Integer(deg)) = resolve_object(doc, obj)
+        {
+            rotate = Some(rotation_from_pdf_degrees(*deg));
+        }
+        if crop_box.is_some() && media_box.is_some() && rotate.is_some() {
+            break;
+        }
+        current = dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|p| p.as_reference().ok());
+    }
+
+    let visible_box = match (crop_box, media_box) {
+        (Some(crop), Some(media)) => intersect_pdf_rects(crop, media).unwrap_or(media),
+        (Some(crop), None) => crop,
+        (None, Some(media)) => media,
+        (None, None) => PdfRect {
+            left: 0.0,
+            bottom: 0.0,
+            right: fallback_size.width.max(1.0),
+            top: fallback_size.height.max(1.0),
+        },
+    };
+    (visible_box, rotate.unwrap_or(PageRotation::Deg0))
+}
+
+fn resolve_link_target(
+    doc: &lopdf::Document,
+    annot: &lopdf::Dictionary,
+    index: &CachedDestIndex,
+    page_count: u32,
+) -> Option<LinkTarget> {
+    if let Ok(action_obj) = annot.get(b"A") {
+        let action_dict = resolve_dict(doc, action_obj)?;
+        let subtype = action_dict
+            .get(b"S")
+            .ok()
+            .and_then(|s| resolve_object(doc, s));
+        return match subtype {
+            Some(lopdf::Object::Name(name)) if name.as_slice() == b"URI" => {
+                let uri_obj = action_dict.get(b"URI").ok()?;
+                let lopdf::Object::String(bytes, _) = resolve_object(doc, uri_obj)? else {
+                    return None;
+                };
+                let raw_uri = crate::toolkit::decode_pdf_bytes(bytes)?;
+                sanitize_pdf_link_uri(&raw_uri).map(LinkTarget::Uri)
+            }
+            Some(lopdf::Object::Name(name)) if name.as_slice() == b"GoTo" => {
+                let dest_obj = action_dict.get(b"D").ok()?;
+                resolve_dest_page(
+                    doc,
+                    dest_obj,
+                    &index.page_id_to_num,
+                    &index.named_dests,
+                    page_count,
+                    0,
+                )
+                .map(LinkTarget::InternalPage)
+            }
+            _ => None,
+        };
+    }
+
+    if let Ok(dest_obj) = annot.get(b"Dest") {
+        return resolve_dest_page(
+            doc,
+            dest_obj,
+            &index.page_id_to_num,
+            &index.named_dests,
+            page_count,
+            0,
+        )
+        .map(LinkTarget::InternalPage);
+    }
+
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_lopdf_outline(
     doc: &lopdf::Document,
     first_obj: &lopdf::Object,
     level: usize,
     page_id_to_num: &HashMap<lopdf::ObjectId, u32>,
-    named_dests: &HashMap<Vec<u8>, &lopdf::Object>,
+    named_dests: &HashMap<Vec<u8>, lopdf::Object>,
     page_count: u32,
     visited: &mut HashSet<lopdf::ObjectId>,
     total_nodes: &mut usize,
@@ -606,27 +804,97 @@ impl PdfBackendImpl for HayroDocument {
         let Ok(first_obj) = outlines_dict.get(b"First") else {
             return Ok(Vec::new());
         };
-        let page_id_to_num: HashMap<lopdf::ObjectId, u32> = doc
-            .get_pages()
-            .into_iter()
-            .map(|(page_num, obj_id)| (obj_id, page_num))
-            .collect();
-        let named_dests = build_named_dests(doc);
+        let index = self.dest_index(doc);
         let mut total_nodes = 0usize;
         Ok(walk_lopdf_outline(
             doc,
             first_obj,
             0,
-            &page_id_to_num,
-            &named_dests,
+            &index.page_id_to_num,
+            &index.named_dests,
             self.page_count,
             &mut visited,
             &mut total_nodes,
         ))
     }
 
-    fn page_links(&self, _page: u32) -> Result<Vec<PageLink>> {
-        Ok(Vec::new())
+    fn page_links(&self, page: u32) -> Result<Vec<PageLink>> {
+        if page == 0 || page > self.page_count {
+            return Err(YejianError::PageOutOfRange {
+                page,
+                total_pages: self.page_count,
+            });
+        }
+        let Some(doc) = self.lopdf_document() else {
+            return Ok(Vec::new());
+        };
+        let index = self.dest_index(doc);
+        let Some(&page_id) = index.page_num_to_id.get(&page) else {
+            return Ok(Vec::new());
+        };
+        let Ok(page_dict) = doc.get_dictionary(page_id) else {
+            return Ok(Vec::new());
+        };
+        let Ok(annots_obj) = page_dict.get(b"Annots") else {
+            return Ok(Vec::new());
+        };
+        let Some(lopdf::Object::Array(annots)) = resolve_object(doc, annots_obj) else {
+            return Ok(Vec::new());
+        };
+
+        let fallback_size = self.page_size_pt(page).unwrap_or(PageSizePt {
+            width: 612.0,
+            height: 792.0,
+        });
+        let (visible_box, intrinsic_rotation) =
+            resolve_page_box_and_rotation(doc, page_id, fallback_size);
+        let box_w = (visible_box.right - visible_box.left).max(1.0);
+        let box_h = (visible_box.top - visible_box.bottom).max(1.0);
+
+        let mut out = Vec::new();
+        for annot_obj in annots {
+            let Some(annot) = resolve_dict(doc, annot_obj) else {
+                continue;
+            };
+            let is_link = annot
+                .get(b"Subtype")
+                .ok()
+                .and_then(|o| resolve_object(doc, o))
+                .is_some_and(|o| matches!(o, lopdf::Object::Name(n) if n.as_slice() == b"Link"));
+            if !is_link {
+                continue;
+            }
+            let Some(rect_pt) = annot
+                .get(b"Rect")
+                .ok()
+                .and_then(|o| parse_pdf_rect(doc, o))
+            else {
+                continue;
+            };
+            if rect_pt.right <= rect_pt.left || rect_pt.top <= rect_pt.bottom {
+                continue;
+            }
+            let Some(target) = resolve_link_target(doc, annot, index, self.page_count) else {
+                continue;
+            };
+            let shifted = PdfRect {
+                left: rect_pt.left - visible_box.left,
+                bottom: rect_pt.bottom - visible_box.bottom,
+                right: rect_pt.right - visible_box.left,
+                top: rect_pt.top - visible_box.bottom,
+            };
+            let rect_norm =
+                NormRect::from_pdf_rect(shifted, box_w, box_h).rotated(intrinsic_rotation);
+            if rect_norm.width <= 0.0 || rect_norm.height <= 0.0 {
+                continue;
+            }
+            out.push(PageLink {
+                rect_norm,
+                rect_pt,
+                target,
+            });
+        }
+        Ok(out)
     }
 
     fn extract_page_text(&self, page: u32) -> Result<PageTextData> {
@@ -1558,5 +1826,278 @@ mod tests {
         assert!(outline[0].children.is_empty());
         assert_eq!(outline[1].title, "Node B");
         assert!(outline[1].children.is_empty());
+    }
+
+    fn approx_eq(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn page_links_extracts_sample_pdf_internal_link() {
+        let hayro = HayroDocument::open(sample_pdf_bytes(), None).unwrap();
+        let links = hayro.page_links(1).unwrap();
+        assert!(
+            links
+                .iter()
+                .any(|link| link.target == LinkTarget::InternalPage(3)),
+            "expected sample PDF page 1 to contain an internal link to page 3, got {links:?}"
+        );
+    }
+
+    #[test]
+    fn page_links_extracts_goto_named_dest_and_sanitized_uri_and_caches_index() {
+        let (mut doc, pages) = base_three_page_doc();
+
+        // /Catalog /Names /Dests with named destination -> page 3
+        let dest_leaf_id = doc.add_object(lopdf::dictionary! {
+            "Names" => lopdf::Object::Array(vec![
+                lopdf::Object::String(b"target-p3".to_vec(), lopdf::StringFormat::Literal),
+                lopdf::Object::Array(vec![
+                    lopdf::Object::Reference(pages[2]),
+                    lopdf::Object::Name(b"Fit".to_vec()),
+                ]),
+            ]),
+        });
+        let names_id = doc.add_object(lopdf::dictionary! {
+            "Dests" => lopdf::Object::Reference(dest_leaf_id),
+        });
+        // Legacy PDF 1.1 /Catalog /Dests -> page 2
+        let legacy_dests_id = doc.add_object(lopdf::dictionary! {
+            "legacy-p2" => lopdf::Object::Array(vec![
+                lopdf::Object::Reference(pages[1]),
+                lopdf::Object::Name(b"Fit".to_vec()),
+            ]),
+        });
+        let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        {
+            let catalog = doc.get_dictionary_mut(catalog_id).unwrap();
+            catalog.set("Names", lopdf::Object::Reference(names_id));
+            catalog.set("Dests", lopdf::Object::Reference(legacy_dests_id));
+        }
+
+        let rect = |l: i64, b: i64, r: i64, t: i64| {
+            lopdf::Object::Array(vec![l.into(), b.into(), r.into(), t.into()])
+        };
+
+        let a_goto = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 700, 150, 720),
+            "A" => lopdf::dictionary! {
+                "S" => "GoTo",
+                "D" => lopdf::Object::Array(vec![
+                    lopdf::Object::Reference(pages[1]),
+                    lopdf::Object::Name(b"Fit".to_vec()),
+                ]),
+            },
+        });
+        let a_named_dest = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 660, 150, 680),
+            "Dest" => lopdf::Object::String(b"target-p3".to_vec(), lopdf::StringFormat::Literal),
+        });
+        let a_legacy_named = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 620, 150, 640),
+            "A" => lopdf::dictionary! {
+                "S" => "GoTo",
+                "D" => lopdf::Object::Name(b"legacy-p2".to_vec()),
+            },
+        });
+        let a_https = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 580, 200, 600),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"https://example.com/docs".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let a_mailto = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 540, 200, 560),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"mailto:reader@example.com".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        // Disallowed URI schemes and unsupported actions must be dropped.
+        let a_js_uri = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 500, 200, 520),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"javascript:alert(1)".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let a_file_uri = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 460, 200, 480),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"file:///etc/passwd".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let a_data_uri = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 420, 200, 440),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"data:text/html,<h1>x</h1>".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let a_js_action = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 380, 200, 400),
+            "A" => lopdf::dictionary! {
+                "S" => "JavaScript",
+                "JS" => lopdf::Object::String(b"app.alert(1)".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let a_gotor = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Link",
+            "Rect" => rect(50, 340, 200, 360),
+            "A" => lopdf::dictionary! {
+                "S" => "GoToR",
+                "F" => lopdf::Object::String(b"other.pdf".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        let a_non_link = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => rect(50, 300, 200, 320),
+        });
+
+        doc.get_dictionary_mut(pages[0]).unwrap().set(
+            "Annots",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Reference(a_goto),
+                lopdf::Object::Reference(a_named_dest),
+                lopdf::Object::Reference(a_legacy_named),
+                lopdf::Object::Reference(a_https),
+                lopdf::Object::Reference(a_mailto),
+                lopdf::Object::Reference(a_js_uri),
+                lopdf::Object::Reference(a_file_uri),
+                lopdf::Object::Reference(a_data_uri),
+                lopdf::Object::Reference(a_js_action),
+                lopdf::Object::Reference(a_gotor),
+                lopdf::Object::Reference(a_non_link),
+            ]),
+        );
+
+        let hayro = HayroDocument::open(save_lopdf(&mut doc), None).unwrap();
+        let links = hayro.page_links(1).unwrap();
+        let targets: Vec<LinkTarget> = links.into_iter().map(|l| l.target).collect();
+        assert_eq!(
+            targets,
+            vec![
+                LinkTarget::InternalPage(2),
+                LinkTarget::InternalPage(3),
+                LinkTarget::InternalPage(2),
+                LinkTarget::Uri("https://example.com/docs".into()),
+                LinkTarget::Uri("mailto:reader@example.com".into()),
+            ]
+        );
+
+        // Calling page_links and outline again must reuse the single cached lopdf & dest_index.
+        let _ = hayro.page_links(2).unwrap();
+        let _ = hayro.outline().unwrap();
+        assert_eq!(hayro.lopdf_load_count.load(Ordering::Relaxed), 1);
+        assert_eq!(hayro.dest_index_build_count.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn page_links_normalizes_standard_cropped_and_rotated_pages() {
+        let (mut doc, pages) = base_three_page_doc();
+
+        // Page 1: standard [0, 0, 400, 800], link at [100, 600, 200, 700]
+        // Expected unrotated NormRect: x=0.25, y=(800-700)/800=0.125, w=0.25, h=0.125
+        let link1 = doc.add_object(lopdf::dictionary! {
+            "Subtype" => "Link",
+            "Rect" => lopdf::Object::Array(vec![100.into(), 600.into(), 200.into(), 700.into()]),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"https://example.com/p1".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        {
+            let p1 = doc.get_dictionary_mut(pages[0]).unwrap();
+            p1.set("MediaBox", lopdf::Object::Array(vec![0.into(), 0.into(), 400.into(), 800.into()]));
+            p1.remove(b"CropBox");
+            p1.remove(b"Rotate");
+            p1.set("Annots", lopdf::Object::Array(vec![lopdf::Object::Reference(link1)]));
+        }
+
+        // Page 2: MediaBox [0, 0, 600, 800], CropBox [100, 100, 500, 700] (400x600),
+        // link at [100, 600, 200, 700] -> local [0, 500, 100, 600] -> top-left x=0.0, y=0.0, w=0.25, h=1/6
+        let link2 = doc.add_object(lopdf::dictionary! {
+            "Subtype" => "Link",
+            "Rect" => lopdf::Object::Array(vec![100.into(), 600.into(), 200.into(), 700.into()]),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"https://example.com/p2".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        {
+            let p2 = doc.get_dictionary_mut(pages[1]).unwrap();
+            p2.set("MediaBox", lopdf::Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+            p2.set("CropBox", lopdf::Object::Array(vec![100.into(), 100.into(), 500.into(), 700.into()]));
+            p2.remove(b"Rotate");
+            p2.set("Annots", lopdf::Object::Array(vec![lopdf::Object::Reference(link2)]));
+        }
+
+        // Page 3: same CropBox [100, 100, 500, 700] with intrinsic /Rotate 90 (clockwise).
+        // Unrotated top-left (x=0..0.25, y=0..1/6) rotates 90° CW to top-right:
+        // x = 1 - 1/6 = 5/6, y = 0.0, w = 1/6, h = 0.25.
+        let link3 = doc.add_object(lopdf::dictionary! {
+            "Subtype" => "Link",
+            "Rect" => lopdf::Object::Array(vec![100.into(), 600.into(), 200.into(), 700.into()]),
+            "A" => lopdf::dictionary! {
+                "S" => "URI",
+                "URI" => lopdf::Object::String(b"https://example.com/p3".to_vec(), lopdf::StringFormat::Literal),
+            },
+        });
+        {
+            let p3 = doc.get_dictionary_mut(pages[2]).unwrap();
+            p3.set("MediaBox", lopdf::Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+            p3.set("CropBox", lopdf::Object::Array(vec![100.into(), 100.into(), 500.into(), 700.into()]));
+            p3.set("Rotate", lopdf::Object::Integer(90));
+            p3.set("Annots", lopdf::Object::Array(vec![lopdf::Object::Reference(link3)]));
+        }
+
+        let hayro = HayroDocument::open(save_lopdf(&mut doc), None).unwrap();
+
+        let l1 = &hayro.page_links(1).unwrap()[0].rect_norm;
+        assert!(approx_eq(l1.x, 0.25) && approx_eq(l1.y, 0.125));
+        assert!(approx_eq(l1.width, 0.25) && approx_eq(l1.height, 0.125));
+
+        let l2 = &hayro.page_links(2).unwrap()[0].rect_norm;
+        assert!(approx_eq(l2.x, 0.0) && approx_eq(l2.y, 0.0));
+        assert!(approx_eq(l2.width, 0.25) && approx_eq(l2.height, 1.0 / 6.0));
+
+        let l3 = &hayro.page_links(3).unwrap()[0].rect_norm;
+        assert!(approx_eq(l3.x, 5.0 / 6.0) && approx_eq(l3.y, 0.0));
+        assert!(approx_eq(l3.width, 1.0 / 6.0) && approx_eq(l3.height, 0.25));
+    }
+
+    #[test]
+    fn page_links_rejects_out_of_range_page() {
+        let hayro = HayroDocument::open(sample_pdf_bytes(), None).unwrap();
+        assert!(matches!(
+            hayro.page_links(0),
+            Err(YejianError::PageOutOfRange { page: 0, .. })
+        ));
+        assert!(matches!(
+            hayro.page_links(99),
+            Err(YejianError::PageOutOfRange { page: 99, .. })
+        ));
     }
 }

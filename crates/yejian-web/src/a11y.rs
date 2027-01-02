@@ -473,11 +473,91 @@ impl A11yInbox {
     }
 }
 
-/// One visible PDF page's extracted text for the `<main>` document landmark.
+/// A sanitized hyperlink on a visible PDF page mirrored into the semantic DOM.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PageLinkSnapshot {
+    /// Internal jump to a 1-based page number inside the open document.
+    InternalPage(u32),
+    /// Sanitized external URI (`http`, `https`, or `mailto`).
+    ExternalUri(String),
+}
+
+/// Convert core `PageLink` items into sanitized `PageLinkSnapshot` entries for the semantic DOM.
+pub fn sanitize_page_links_for_a11y(links: &[yejian_core::PageLink]) -> Vec<PageLinkSnapshot> {
+    links
+        .iter()
+        .filter_map(|link| match &link.target {
+            yejian_core::LinkTarget::InternalPage(page) => Some(PageLinkSnapshot::InternalPage(*page)),
+            yejian_core::LinkTarget::Uri(uri) => {
+                yejian_core::sanitize_pdf_link_uri(uri).map(PageLinkSnapshot::ExternalUri)
+            }
+        })
+        .collect()
+}
+
+/// Structured DOM description for a mirrored PDF page link control.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct A11yLinkDescriptor {
+    pub id: String,
+    pub tag: &'static str,
+    pub label: String,
+    pub href: Option<String>,
+    pub target: Option<&'static str>,
+    pub rel: Option<&'static str>,
+    pub action: Option<A11yAction>,
+}
+
+/// Build the semantic DOM descriptor for a visible-page link, re-sanitizing external URIs.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn page_link_descriptor(
+    page: u32,
+    index: usize,
+    link: &PageLinkSnapshot,
+    lang: Lang,
+) -> Option<A11yLinkDescriptor> {
+    let id = format!("yejian_a11y_page_{page}_link_{index}");
+    match link {
+        PageLinkSnapshot::InternalPage(dest) => {
+            let label = match lang {
+                Lang::Zh => format!("跳转至第 {dest} 页"),
+                Lang::En => format!("Go to page {dest}"),
+            };
+            Some(A11yLinkDescriptor {
+                id,
+                tag: "button",
+                label,
+                href: None,
+                target: None,
+                rel: None,
+                action: Some(A11yAction::JumpToPage(*dest)),
+            })
+        }
+        PageLinkSnapshot::ExternalUri(raw) => {
+            let safe = yejian_core::sanitize_pdf_link_uri(raw)?;
+            let label = match lang {
+                Lang::Zh => format!("打开链接: {safe}"),
+                Lang::En => format!("Open link: {safe}"),
+            };
+            Some(A11yLinkDescriptor {
+                id,
+                tag: "a",
+                label,
+                href: Some(safe),
+                target: Some("_blank"),
+                rel: Some("noopener noreferrer"),
+                action: None,
+            })
+        }
+    }
+}
+
+/// One visible PDF page's extracted text and links for the `<main>` document landmark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageTextSection {
     pub page: u32,
     pub text: String,
+    pub links: Vec<PageLinkSnapshot>,
 }
 
 /// Structured snapshot for the encrypted-PDF password modal (never stores password input).
@@ -1711,7 +1791,28 @@ impl A11yBridge {
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_in", A11yAction::ZoomIn);
                     let _ = self.ensure_button(&tb, "yejian_a11y_zoom_fit", A11yAction::ZoomFit);
                 }
-                let _ = self.ensure_el(&reader, "div", "yejian_a11y_pages", Some("a11y-sr"));
+                if let Some(pages) =
+                    self.ensure_el(&reader, "div", "yejian_a11y_pages", Some("a11y-sr"))
+                {
+                    let inbox = self.inbox.clone();
+                    let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                        move |ev: web_sys::Event| {
+                            if let Some(target) = ev.target()
+                                && let Ok(el) =
+                                    wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                                && let Some(page_str) = el.get_attribute("data-link-page")
+                                && let Ok(page) = page_str.parse::<u32>()
+                            {
+                                inbox.push(A11yAction::JumpToPage(page));
+                            }
+                        },
+                    );
+                    let _ = pages.add_event_listener_with_callback(
+                        "click",
+                        wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                    );
+                    cb.forget();
+                }
             }
         }
 
@@ -3339,6 +3440,47 @@ impl A11yBridge {
                 && p.text_content().as_deref() != Some(body.as_str())
             {
                 p.set_text_content(Some(&body));
+            }
+
+            let links_id = format!("{id}_links");
+            if let Some(links_el) = self.ensure_el(&sec_el, "div", &links_id, None) {
+                let _ = links_el.set_attribute("role", "group");
+                let links_label = match s.lang {
+                    Lang::Zh => format!("第 {} 页链接", section.page),
+                    Lang::En => format!("Page {} links", section.page),
+                };
+                let _ = links_el.set_attribute("aria-label", &links_label);
+                while let Some(child) = links_el.first_child() {
+                    let _ = links_el.remove_child(&child);
+                }
+                let mut rendered_links = 0usize;
+                for (idx, link) in section.links.iter().enumerate() {
+                    let Some(desc) = page_link_descriptor(section.page, idx, link, s.lang) else {
+                        continue;
+                    };
+                    let Ok(el) = self.document.create_element(desc.tag) else {
+                        continue;
+                    };
+                    let _ = el.set_attribute("id", &desc.id);
+                    let _ = el.set_attribute("class", "a11y-sr");
+                    if let Some(href) = desc.href.as_deref() {
+                        let _ = el.set_attribute("href", href);
+                    }
+                    if let Some(target) = desc.target {
+                        let _ = el.set_attribute("target", target);
+                    }
+                    if let Some(rel) = desc.rel {
+                        let _ = el.set_attribute("rel", rel);
+                    }
+                    if let Some(A11yAction::JumpToPage(dest)) = desc.action {
+                        let _ = el.set_attribute("type", "button");
+                        let _ = el.set_attribute("data-link-page", &dest.to_string());
+                    }
+                    el.set_text_content(Some(&desc.label));
+                    let _ = links_el.append_child(&el);
+                    rendered_links += 1;
+                }
+                set_hidden(&links_el, rendered_links == 0);
             }
 
             let err_id = format!("{id}_err");
@@ -5179,6 +5321,7 @@ mod tests {
             visible_pages: vec![PageTextSection {
                 page: 1,
                 text: "Hello world".into(),
+                links: Vec::new(),
             }],
         }
     }
@@ -5228,6 +5371,7 @@ mod tests {
         let sec = PageTextSection {
             page: 3,
             text: "   ".into(),
+            links: Vec::new(),
         };
         assert!(resolved_page_text(&sec, Lang::En).contains("Page 3"));
         assert!(resolved_page_text(&sec, Lang::En).contains("scanned"));
@@ -5255,8 +5399,122 @@ mod tests {
         let sec = PageTextSection {
             page: 1,
             text: normalized,
+            links: Vec::new(),
         };
         assert!(!resolved_page_text(&sec, Lang::Zh).is_empty());
+    }
+
+    #[test]
+    fn sanitize_page_links_for_a11y_keeps_internal_and_safe_uris_and_drops_unsafe() {
+        let rect_norm = yejian_core::NormRect {
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.05,
+        };
+        let rect_pt = yejian_core::PdfRect {
+            left: 10.0,
+            bottom: 20.0,
+            right: 100.0,
+            top: 40.0,
+        };
+        let raw_links = vec![
+            yejian_core::PageLink {
+                rect_norm,
+                rect_pt,
+                target: yejian_core::LinkTarget::InternalPage(5),
+            },
+            yejian_core::PageLink {
+                rect_norm,
+                rect_pt,
+                target: yejian_core::LinkTarget::Uri("https://example.com/guide".into()),
+            },
+            yejian_core::PageLink {
+                rect_norm,
+                rect_pt,
+                target: yejian_core::LinkTarget::Uri("javascript:alert(1)".into()),
+            },
+            yejian_core::PageLink {
+                rect_norm,
+                rect_pt,
+                target: yejian_core::LinkTarget::Uri("file:///etc/passwd".into()),
+            },
+            yejian_core::PageLink {
+                rect_norm,
+                rect_pt,
+                target: yejian_core::LinkTarget::Uri("mailto:help@example.com".into()),
+            },
+        ];
+        assert_eq!(
+            sanitize_page_links_for_a11y(&raw_links),
+            vec![
+                PageLinkSnapshot::InternalPage(5),
+                PageLinkSnapshot::ExternalUri("https://example.com/guide".into()),
+                PageLinkSnapshot::ExternalUri("mailto:help@example.com".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn page_link_descriptor_builds_safe_anchor_and_jump_button_and_dispatches_action() {
+        let internal = page_link_descriptor(2, 0, &PageLinkSnapshot::InternalPage(7), Lang::En)
+            .expect("internal link descriptor");
+        assert_eq!(internal.id, "yejian_a11y_page_2_link_0");
+        assert_eq!(internal.tag, "button");
+        assert_eq!(internal.label, "Go to page 7");
+        assert_eq!(internal.href, None);
+        assert_eq!(internal.target, None);
+        assert_eq!(internal.rel, None);
+        assert_eq!(internal.action, Some(A11yAction::JumpToPage(7)));
+
+        let internal_zh = page_link_descriptor(2, 0, &PageLinkSnapshot::InternalPage(7), Lang::Zh)
+            .expect("zh internal link descriptor");
+        assert_eq!(internal_zh.label, "跳转至第 7 页");
+
+        let external = page_link_descriptor(
+            2,
+            1,
+            &PageLinkSnapshot::ExternalUri("https://example.com/docs".into()),
+            Lang::En,
+        )
+        .expect("external link descriptor");
+        assert_eq!(external.id, "yejian_a11y_page_2_link_1");
+        assert_eq!(external.tag, "a");
+        assert_eq!(external.label, "Open link: https://example.com/docs");
+        assert_eq!(external.href.as_deref(), Some("https://example.com/docs"));
+        assert_eq!(external.target, Some("_blank"));
+        assert_eq!(external.rel, Some("noopener noreferrer"));
+        assert_eq!(external.action, None);
+
+        // Defense-in-depth: even if an unsafe URI reaches PageLinkSnapshot, descriptor drops it.
+        assert!(
+            page_link_descriptor(
+                2,
+                2,
+                &PageLinkSnapshot::ExternalUri("javascript:alert(1)".into()),
+                Lang::En,
+            )
+            .is_none()
+        );
+
+        // Bridge diffs visible page link updates and inbox dispatches JumpToPage.
+        let mut bridge = A11yBridge::noop();
+        let mut snap = sample_snapshot();
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 1);
+        snap.visible_pages[0].links = vec![
+            PageLinkSnapshot::InternalPage(7),
+            PageLinkSnapshot::ExternalUri("https://example.com/docs".into()),
+        ];
+        bridge.sync(&snap);
+        assert_eq!(bridge.sync_count(), 2);
+        assert_eq!(bridge.last_snapshot().unwrap().visible_pages[0].links.len(), 2);
+
+        let inbox = A11yInbox::default();
+        if let Some(action) = internal.action {
+            inbox.push(action);
+        }
+        assert_eq!(inbox.drain(), vec![A11yAction::JumpToPage(7)]);
     }
 
     #[test]
