@@ -229,6 +229,122 @@ pub fn import_error_for_lang(kind: ImportErrorKind, lang: Lang) -> &'static str 
     }
 }
 
+/// Structured classification for desktop PDF toolbox errors.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolkitErrorKind {
+    InvalidPageRange,
+    EmptyInput,
+    FileNotFound,
+    PermissionDenied,
+    EncryptedPdf,
+    UnreadablePdf,
+    OutputWriteFailed,
+    Import(ImportErrorKind),
+    ProtectedBook,
+    PathDenied,
+    ImageEncodeFailed,
+    Unexpected,
+}
+
+#[allow(dead_code)]
+impl ToolkitErrorKind {
+    /// Representative non-import error kinds for exhaustive localization tests.
+    pub const CORE_VARIANTS: [Self; 11] = [
+        Self::InvalidPageRange,
+        Self::EmptyInput,
+        Self::FileNotFound,
+        Self::PermissionDenied,
+        Self::EncryptedPdf,
+        Self::UnreadablePdf,
+        Self::OutputWriteFailed,
+        Self::ProtectedBook,
+        Self::PathDenied,
+        Self::ImageEncodeFailed,
+        Self::Unexpected,
+    ];
+}
+
+/// Localized PDF toolbox error message with recovery guidance for the current interface language.
+#[allow(dead_code)]
+pub fn toolkit_error(kind: ToolkitErrorKind) -> &'static str {
+    toolkit_error_for_lang(kind, lang())
+}
+
+/// Localized PDF toolbox error message with recovery guidance for a specific interface language.
+#[allow(dead_code)]
+pub fn toolkit_error_for_lang(kind: ToolkitErrorKind, lang: Lang) -> &'static str {
+    match (kind, lang) {
+        (ToolkitErrorKind::InvalidPageRange, Lang::Zh) => {
+            "页码范围无效或超出文档总页数，请检查后使用如 1-3, 5 的格式重试。"
+        }
+        (ToolkitErrorKind::InvalidPageRange, Lang::En) => {
+            "Invalid or out-of-range page selection. Check the page count and use a format like 1-3, 5."
+        }
+        (ToolkitErrorKind::EmptyInput, Lang::Zh) => {
+            "未选择有效的输入文件，或文档不包含可处理的页面，请重新添加文件。"
+        }
+        (ToolkitErrorKind::EmptyInput, Lang::En) => {
+            "No valid input files or pages to process. Add at least one non-empty PDF and try again."
+        }
+        (ToolkitErrorKind::FileNotFound, Lang::Zh) => {
+            "找不到指定的源文件，文件可能已被移动或删除，请重新选择文件。"
+        }
+        (ToolkitErrorKind::FileNotFound, Lang::En) => {
+            "The source file could not be found. It may have been moved or deleted—choose the file again."
+        }
+        (ToolkitErrorKind::PermissionDenied, Lang::Zh) => {
+            "没有读写该文件或输出目录的权限，请检查系统权限或改选其他目录保存。"
+        }
+        (ToolkitErrorKind::PermissionDenied, Lang::En) => {
+            "Permission denied when reading the input or writing to the output folder. Choose another folder or check permissions."
+        }
+        (ToolkitErrorKind::EncryptedPdf, Lang::Zh) => {
+            "该 PDF 已加密，工具箱暂无法直接处理受密码保护的文档，请先解除密码后再试。"
+        }
+        (ToolkitErrorKind::EncryptedPdf, Lang::En) => {
+            "This PDF is password-protected and cannot be processed directly. Remove the password and try again."
+        }
+        (ToolkitErrorKind::UnreadablePdf, Lang::Zh) => {
+            "无法解析该 PDF 文件，文件可能已损坏或格式不受支持，请检查原文件后重试。"
+        }
+        (ToolkitErrorKind::UnreadablePdf, Lang::En) => {
+            "Could not read this PDF. The file may be corrupted or unsupported—check the source file and try again."
+        }
+        (ToolkitErrorKind::OutputWriteFailed, Lang::Zh) => {
+            "无法写入输出文件或创建目标目录，请检查磁盘空间或更换保存位置。"
+        }
+        (ToolkitErrorKind::OutputWriteFailed, Lang::En) => {
+            "Could not create the output folder or write the file. Check available disk space or pick a different folder."
+        }
+        (ToolkitErrorKind::Import(import_kind), lang) => import_error_for_lang(import_kind, lang),
+        (ToolkitErrorKind::ProtectedBook, Lang::Zh) => {
+            "这本书受 DRM 保护，无法在 PDF 工具箱中处理。"
+        }
+        (ToolkitErrorKind::ProtectedBook, Lang::En) => {
+            "This book is protected by DRM and cannot be processed in the PDF toolbox."
+        }
+        (ToolkitErrorKind::PathDenied, Lang::Zh) => {
+            "目标路径不在允许访问的目录范围内，请改选其他本地文件夹。"
+        }
+        (ToolkitErrorKind::PathDenied, Lang::En) => {
+            "The selected path is not allowed. Choose a different local folder and try again."
+        }
+        (ToolkitErrorKind::ImageEncodeFailed, Lang::Zh) => {
+            "渲染或编码页面图片时失败，请尝试降低导出分辨率或更换图片格式。"
+        }
+        (ToolkitErrorKind::ImageEncodeFailed, Lang::En) => {
+            "Failed to render or encode page images. Try a lower DPI or a different image format."
+        }
+        (ToolkitErrorKind::Unexpected, Lang::Zh) => {
+            "工具箱处理时发生意外错误，请确认源文件与输出目录正常后重试。"
+        }
+        (ToolkitErrorKind::Unexpected, Lang::En) => {
+            "An unexpected toolbox error occurred. Check the source file and output folder, then try again."
+        }
+    }
+}
+
 /// Web notice when browser sandboxing prevented sibling local images from loading.
 /// Used by `yejian-web`, which shares this module via `#[path]`.
 #[allow(dead_code)]
@@ -462,5 +578,48 @@ mod tests {
         let combined_zh = open_warnings_web_for_lang(5, 2, Lang::Zh).unwrap();
         assert!(combined_zh.contains("2 张本地图片"));
         assert!(combined_zh.contains("5 个字"));
+    }
+
+    #[test]
+    fn toolkit_errors_are_distinct_and_localized_for_every_variant() {
+        use std::collections::HashSet;
+
+        let mut zh_messages = HashSet::new();
+        let mut en_messages = HashSet::new();
+
+        for kind in ToolkitErrorKind::CORE_VARIANTS {
+            let zh = toolkit_error_for_lang(kind, Lang::Zh);
+            let en = toolkit_error_for_lang(kind, Lang::En);
+
+            assert!(!zh.trim().is_empty(), "empty Zh copy for {kind:?}");
+            assert!(!en.trim().is_empty(), "empty En copy for {kind:?}");
+            assert_ne!(zh, en, "Zh and En copy must differ for {kind:?}");
+            assert!(
+                zh.chars().any(|c| c >= '\u{4e00}'),
+                "Zh copy should contain CJK characters for {kind:?}: {zh}"
+            );
+            assert!(
+                !zh.contains("PDF toolkit error:") && !en.contains("PDF toolkit error:"),
+                "raw prefix leaked for {kind:?}"
+            );
+            assert!(
+                !zh.contains(" / ") && !en.contains(" / "),
+                "localized copy should not use bilingual slash format: {zh} | {en}"
+            );
+            assert!(zh_messages.insert(zh), "duplicate Zh toolkit error for {kind:?}");
+            assert!(en_messages.insert(en), "duplicate En toolkit error for {kind:?}");
+        }
+
+        // Import errors delegate cleanly to import_error_for_lang
+        for import_kind in ImportErrorKind::ALL {
+            assert_eq!(
+                toolkit_error_for_lang(ToolkitErrorKind::Import(import_kind), Lang::Zh),
+                import_error_for_lang(import_kind, Lang::Zh)
+            );
+            assert_eq!(
+                toolkit_error_for_lang(ToolkitErrorKind::Import(import_kind), Lang::En),
+                import_error_for_lang(import_kind, Lang::En)
+            );
+        }
     }
 }

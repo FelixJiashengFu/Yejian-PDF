@@ -159,6 +159,9 @@ pub enum YejianError {
     #[error("PDF toolkit error: {0}")]
     Toolkit(String),
 
+    #[error("Operation cancelled")]
+    Cancelled,
+
     #[error("Image processing error: {0}")]
     Image(String),
 

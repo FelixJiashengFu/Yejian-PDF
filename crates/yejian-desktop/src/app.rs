@@ -54,7 +54,8 @@ use crate::state::{
     DeletedAnnotation, DocumentTab, FocusModeChoice, FocusTimerState, InterfacePreferences,
     OutlineExpandedSet, PasswordModalState, PendingAnnotationOp, PendingAnnotationUndo,
     PersistenceDebouncer, PointerTool, SidebarTab, StorageErrorNotice, SwatchTextureMap,
-    ToastKind, ToastNotice, ToolkitModalState, ZoomMode, collect_document_metadata,
+    ToastKind, ToastNotice, ToolkitModalState, ToolkitProgressState, ZoomMode,
+    collect_document_metadata,
 };
 use crate::style::{
     YejianPalette, apply_palette_to_context, configure_fonts_and_base_style, hex_to_color32,
@@ -1801,11 +1802,27 @@ impl YejianDesktopApp {
                         tab.page_details.insert(page, crate::state::PageDetails { text, links });
                     }
                 }
+                WorkerEvent::ToolkitProgress {
+                    request_id,
+                    completed,
+                    total,
+                    stage,
+                } => {
+                    if request_id == self.toolkit_modal.last_request_id {
+                        self.toolkit_modal.progress = Some(ToolkitProgressState {
+                            completed,
+                            total,
+                            stage,
+                        });
+                    }
+                }
                 WorkerEvent::ToolkitDone {
                     request_id,
                     outcome,
                 } => {
                     if request_id == self.toolkit_modal.last_request_id {
+                        self.toolkit_modal.progress = None;
+                        self.toolkit_modal.cancelling = false;
                         if let ToolkitOutcome::Inspected(ref info) = outcome {
                             self.toolkit_modal.inspected_info = Some((**info).clone());
                         }
@@ -1828,7 +1845,22 @@ impl YejianDesktopApp {
                                     .to_string(),
                                 false,
                             )),
-                            ToolkitOutcome::Error(e) => Some((e.clone(), true)),
+                            ToolkitOutcome::Cancelled {
+                                completed_count, ..
+                            } => {
+                                let msg = if *completed_count > 0 {
+                                    crate::trf!(
+                                        "已取消操作（已写入 {completed_count} 个文件）",
+                                        "Operation cancelled ({completed_count} files written)"
+                                    )
+                                } else {
+                                    crate::i18n::tr("已取消操作", "Operation cancelled").to_string()
+                                };
+                                Some((msg, false))
+                            }
+                            ToolkitOutcome::Error(kind) => {
+                                Some((crate::i18n::toolkit_error(*kind).to_string(), true))
+                            }
                         };
                         self.toolkit_modal.last_outcome = Some(outcome);
                         if let Some((msg, is_err)) = toast_msg {
@@ -3597,8 +3629,43 @@ impl eframe::App for YejianDesktopApp {
                     let req_id = self.next_toolkit_req_id;
                     self.next_toolkit_req_id += 1;
                     self.toolkit_modal.last_request_id = req_id;
+                    self.toolkit_modal.progress = None;
+                    self.toolkit_modal.cancelling = false;
                     self.toolkit_modal.last_outcome = None;
                     self.worker.submit_toolkit(req_id, req);
+                }
+                ToolkitUiAction::OpenOutput(path) => {
+                    self.open_pdf_path(&path, None, false);
+                    self.toolkit_modal.open = false;
+                }
+                ToolkitUiAction::RevealPath(path) => {
+                    if let Err(err) = reveal_path_in_file_manager(&path) {
+                        let msg = match err {
+                            RevealPathError::NotFound => crate::i18n::tr(
+                                "找不到目标文件或目录，可能已被移动或删除。",
+                                "Target file or folder no longer exists.",
+                            ),
+                            RevealPathError::LaunchFailed => crate::i18n::tr(
+                                "无法打开系统文件管理器，请手动前往该目录查看。",
+                                "Could not open the system file manager.",
+                            ),
+                        };
+                        self.push_toast(msg.to_string(), true);
+                    }
+                }
+                ToolkitUiAction::CopyPath(path) => {
+                    ctx.copy_text(path.display().to_string());
+                    self.push_toast(
+                        crate::i18n::tr("已复制路径到剪贴板", "Path copied to clipboard")
+                            .to_string(),
+                        false,
+                    );
+                }
+                ToolkitUiAction::Cancel => {
+                    if self.worker.is_toolkit_busy() && !self.toolkit_modal.cancelling {
+                        self.toolkit_modal.cancelling = true;
+                        self.worker.cancel_toolkit(self.toolkit_modal.last_request_id);
+                    }
                 }
             }
         }
@@ -3891,6 +3958,72 @@ fn reconcile_focus_timers(
         timer.pause();
         FocusHandoff::PausedTimerForFlight
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RevealPathError {
+    NotFound,
+    LaunchFailed,
+}
+
+fn build_reveal_command(path: &Path) -> Result<(String, Vec<std::ffi::OsString>), RevealPathError> {
+    if !path.exists() {
+        return Err(RevealPathError::NotFound);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if path.is_dir() {
+            Ok(("open".to_string(), vec![path.as_os_str().to_os_string()]))
+        } else {
+            Ok((
+                "open".to_string(),
+                vec![
+                    std::ffi::OsString::from("-R"),
+                    path.as_os_str().to_os_string(),
+                ],
+            ))
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if path.is_dir() {
+            Ok((
+                "explorer".to_string(),
+                vec![path.as_os_str().to_os_string()],
+            ))
+        } else {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(path.as_os_str());
+            Ok(("explorer".to_string(), vec![arg]))
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let target = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        Ok((
+            "xdg-open".to_string(),
+            vec![target.as_os_str().to_os_string()],
+        ))
+    }
+}
+
+fn reveal_path_in_file_manager(path: &Path) -> Result<(), RevealPathError> {
+    let (program, args) = build_reveal_command(path)?;
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| RevealPathError::LaunchFailed)
 }
 
 #[cfg(test)]
@@ -5252,6 +5385,109 @@ mod tests {
         // Once closed, bare P toggles handwriting ink mode as before.
         dispatch_key(&mut app, &ctx, egui::Key::P, egui::Modifiers::NONE);
         assert!(app.tabs[0].ink.active());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_toolkit_events_are_ignored_and_matching_errors_are_localized() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian_stale_toolkit_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = make_test_app(&dir);
+        app.toolkit_modal.last_request_id = 5;
+
+        // Inject stale progress & done events for request_id 4 (must be ignored)
+        app.worker.inject_event_for_test(WorkerEvent::ToolkitProgress {
+            request_id: 4,
+            completed: 1,
+            total: 3,
+            stage: crate::worker::ToolkitProgressStage::Exporting,
+        });
+        app.worker.inject_event_for_test(WorkerEvent::ToolkitDone {
+            request_id: 4,
+            outcome: ToolkitOutcome::Error(crate::i18n::ToolkitErrorKind::InvalidPageRange),
+        });
+        app.drain_worker_events(&ctx);
+        assert!(app.toolkit_modal.progress.is_none());
+        assert!(app.toolkit_modal.last_outcome.is_none());
+        assert!(app.toast.is_none());
+
+        // Inject matching progress event for request_id 5
+        app.worker.inject_event_for_test(WorkerEvent::ToolkitProgress {
+            request_id: 5,
+            completed: 2,
+            total: 4,
+            stage: crate::worker::ToolkitProgressStage::Splitting,
+        });
+        app.drain_worker_events(&ctx);
+        let prog = app.toolkit_modal.progress.expect("matching progress recorded");
+        assert_eq!(prog.completed, 2);
+        assert_eq!(prog.total, 4);
+        assert_eq!(prog.stage, crate::worker::ToolkitProgressStage::Splitting);
+
+        // Inject matching error outcome in English and verify localization
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        app.toolkit_modal.cancelling = true;
+        app.worker.inject_event_for_test(WorkerEvent::ToolkitDone {
+            request_id: 5,
+            outcome: ToolkitOutcome::Error(crate::i18n::ToolkitErrorKind::InvalidPageRange),
+        });
+        app.drain_worker_events(&ctx);
+        assert!(app.toolkit_modal.progress.is_none());
+        assert!(!app.toolkit_modal.cancelling);
+        assert!(matches!(
+            app.toolkit_modal.last_outcome,
+            Some(ToolkitOutcome::Error(
+                crate::i18n::ToolkitErrorKind::InvalidPageRange
+            ))
+        ));
+        let toast = app.toast.as_ref().expect("localized error toast");
+        assert_eq!(
+            toast.message,
+            crate::i18n::toolkit_error_for_lang(
+                crate::i18n::ToolkitErrorKind::InvalidPageRange,
+                crate::i18n::Lang::En
+            )
+        );
+        assert!(!toast.message.contains("PDF toolkit error:"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_reveal_command_validates_target_and_builds_safe_args() {
+        let dir = std::env::temp_dir().join(format!(
+            "yejian_reveal_cmd_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("output.pdf");
+        std::fs::write(&file, b"%PDF-1.5").unwrap();
+        let missing = dir.join("does_not_exist.pdf");
+
+        assert_eq!(build_reveal_command(&missing), Err(RevealPathError::NotFound));
+
+        let (prog_file, args_file) = build_reveal_command(&file).unwrap();
+        let (prog_dir, args_dir) = build_reveal_command(&dir).unwrap();
+        assert!(!prog_file.is_empty());
+        assert!(!prog_dir.is_empty());
+        assert!(!args_file.is_empty());
+        assert!(!args_dir.is_empty());
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            assert_eq!(prog_file, "xdg-open");
+            assert_eq!(args_file, vec![dir.as_os_str().to_os_string()]);
+            assert_eq!(prog_dir, "xdg-open");
+            assert_eq!(args_dir, vec![dir.as_os_str().to_os_string()]);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

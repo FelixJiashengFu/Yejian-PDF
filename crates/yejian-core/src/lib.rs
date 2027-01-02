@@ -84,6 +84,8 @@ pub use theme::{
 pub use toolkit::{
     DetailedPdfInfo, EmbeddedFontInfo, FileChecksumInfo, MAX_EXPANDED_PAGES,
     MAX_PAGE_RANGE_SEGMENTS, MAX_SPLIT_RANGES, SplitMode, ToolkitOutputSummary,
-    compute_file_sha256, extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges,
-    parse_page_ranges_with_limit, rotate_pages_and_save, split_pdf, verify_file_sha256,
+    compute_file_sha256, extract_pages, extract_pages_with_progress, inspect_pdf_details,
+    merge_pdfs, merge_pdfs_with_progress, parse_page_ranges, parse_page_ranges_with_limit,
+    rotate_pages_and_save, rotate_pages_and_save_with_progress, split_pdf, split_pdf_with_progress,
+    verify_file_sha256,
 };
