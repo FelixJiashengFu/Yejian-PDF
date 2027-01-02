@@ -871,8 +871,9 @@ fn hayro_text_extraction_encrypted_and_concurrent_search() {
         .map(|page| {
             let data = doc.extract_page_text(page).unwrap();
             assert_eq!(data.page, page);
-            assert!(data.chars.is_empty());
-            assert!(data.words.is_empty());
+            assert!(!data.text.is_empty());
+            assert_eq!(data.chars.len(), data.text.chars().count());
+            assert!(!data.words.is_empty());
             data.text
         })
         .collect();
@@ -895,8 +896,8 @@ fn hayro_text_extraction_encrypted_and_concurrent_search() {
                     let data = doc.extract_page_text(page).unwrap();
                     assert_eq!(data.page, page);
                     assert_eq!(data.text, expected_pages[(page - 1) as usize]);
-                    assert!(data.chars.is_empty());
-                    assert!(data.words.is_empty());
+                    assert_eq!(data.chars.len(), data.text.chars().count());
+                    assert!(!data.words.is_empty());
                 }
             });
         }
@@ -935,20 +936,11 @@ fn hayro_text_extraction_encrypted_and_concurrent_search() {
         )
         .unwrap();
     for page in 1..=enc_doc.page_count() {
-        let expected_enc_text = lopdf::Document::load_mem(&enc_bytes)
-            .ok()
-            .and_then(|mut doc| {
-                if doc.is_encrypted() {
-                    doc.decrypt("yejian-user-pass").ok()?;
-                }
-                doc.extract_text(&[page]).ok()
-            })
-            .unwrap_or_default();
         let data = enc_doc.extract_page_text(page).unwrap();
         assert_eq!(data.page, page);
-        assert_eq!(data.text, expected_enc_text);
-        assert!(data.chars.is_empty());
-        assert!(data.words.is_empty());
+        assert_eq!(data.text, expected_pages[(page - 1) as usize]);
+        assert_eq!(data.chars.len(), data.text.chars().count());
+        assert!(!data.words.is_empty());
     }
 
     // Multi-page search on nahan-luxun.pdf preserves all 3 matches on pages 1..=20

@@ -265,6 +265,56 @@ impl HayroDocument {
             })
             .as_ref()
     }
+    fn extract_lopdf_plain_text(&self, page: u32) -> String {
+        self.lopdf_document()
+            .and_then(|doc| doc.extract_text(&[page]).ok())
+            .unwrap_or_default()
+    }
+
+    fn extract_text_impl(&self, page: u32, collect_geometry: bool) -> Result<PageTextData> {
+        let page_idx = page
+            .checked_sub(1)
+            .filter(|&i| i < self.page_count)
+            .ok_or(YejianError::PageOutOfRange {
+                page,
+                total_pages: self.page_count,
+            })? as usize;
+
+        let p = self
+            .pdf
+            .pages()
+            .get(page_idx)
+            .ok_or(YejianError::PageOutOfRange {
+                page,
+                total_pages: self.page_count,
+            })?;
+        let (pw, ph) = p.render_dimensions();
+        let initial_transform = p.initial_transform(true).to_kurbo();
+        let bbox = KurboRect::new(0.0, 0.0, f64::from(pw.max(1.0)), f64::from(ph.max(1.0)));
+        let interp_cache = InterpreterCache::new();
+        let interp_settings = InterpreterSettings::default();
+        let mut ctx = InterpretContext::new(
+            initial_transform,
+            bbox,
+            &interp_cache,
+            p.xref(),
+            interp_settings,
+        );
+        let mut device = HayroTextDevice::new(pw, ph, collect_geometry);
+        interpret_page(p, &mut ctx, &mut device);
+        let data = device.finish(page);
+
+        if data.text.is_empty() {
+            let fallback_text = self.extract_lopdf_plain_text(page);
+            return Ok(PageTextData {
+                page,
+                text: fallback_text,
+                chars: Vec::new(),
+                words: Vec::new(),
+            });
+        }
+        Ok(data)
+    }
 }
 
 impl Drop for HayroDocument {
@@ -537,11 +587,12 @@ fn walk_lopdf_outline(
 struct HayroTextDevice {
     page_w: f32,
     page_h: f32,
+    collect_geometry: bool,
     text: String,
     chars: Vec<CharBox>,
     prev_was_cr: bool,
     last_char_was_whitespace: bool,
-    /// Previous non-whitespace glyph bounds in top-left y-down page points `(x0, y0, x1, y1)`.
+    /// Previous non-whitespace glyph advance bounds in top-left y-down page points `(x0, y0, x1, y1)`.
     prev_bbox: Option<(f32, f32, f32, f32)>,
     prev_em: f32,
     /// Signature of the immediately preceding `DrawMode::Fill` glyph run so that
@@ -550,10 +601,11 @@ struct HayroTextDevice {
 }
 
 impl HayroTextDevice {
-    fn new(page_w: f32, page_h: f32) -> Self {
+    fn new(page_w: f32, page_h: f32, collect_geometry: bool) -> Self {
         Self {
             page_w: page_w.max(1.0),
             page_h: page_h.max(1.0),
+            collect_geometry,
             text: String::new(),
             chars: Vec::new(),
             prev_was_cr: false,
@@ -577,18 +629,26 @@ impl HayroTextDevice {
         }
     }
 
-    fn push_char(&mut self, ch: char, rect_pt: PdfRect) {
-        let rect_norm = NormRect::from_pdf_rect(rect_pt, self.page_w, self.page_h);
+    fn push_char(&mut self, ch: char, rect_pt: Option<PdfRect>) {
         let byte_offset = self.text.len();
-        let char_index = self.chars.len();
         self.text.push(ch);
-        self.chars.push(CharBox {
-            ch,
-            byte_offset,
-            char_index,
-            rect_norm,
-            rect_pt,
-        });
+        if self.collect_geometry {
+            let rect_pt = rect_pt.unwrap_or(PdfRect {
+                left: 0.0,
+                bottom: 0.0,
+                right: 0.0,
+                top: 0.0,
+            });
+            let rect_norm = NormRect::from_pdf_rect(rect_pt, self.page_w, self.page_h);
+            let char_index = self.chars.len();
+            self.chars.push(CharBox {
+                ch,
+                byte_offset,
+                char_index,
+                rect_norm,
+                rect_pt,
+            });
+        }
         self.last_char_was_whitespace = ch.is_whitespace();
     }
 
@@ -605,15 +665,17 @@ impl HayroTextDevice {
                 let prev_cy = (py0 + py1) * 0.5;
                 let curr_cy = (y0 + y1) * 0.5;
                 if (curr_cy - prev_cy).abs() > ref_em * 0.6 {
-                    let rect = self.y_down_to_pdf_rect(px1, py0, px1, py0);
+                    let rect = self.collect_geometry.then(|| self.y_down_to_pdf_rect(px1, py0, px1, py0));
                     self.push_char('\n', rect);
                 } else {
                     let gap = x0 - px1;
                     if gap > ref_em * 0.22 {
-                        let rect = self.y_down_to_pdf_rect(px1, py0.min(y0), x0, py1.max(y1));
+                        let rect = self
+                            .collect_geometry
+                            .then(|| self.y_down_to_pdf_rect(px1, py0.min(y0), x0, py1.max(y1)));
                         self.push_char(' ', rect);
                     } else if x0 < px0 - ref_em * 0.5 {
-                        let rect = self.y_down_to_pdf_rect(px1, py0, px1, py0);
+                        let rect = self.collect_geometry.then(|| self.y_down_to_pdf_rect(px1, py0, px1, py0));
                         self.push_char('\n', rect);
                     }
                 }
@@ -622,15 +684,17 @@ impl HayroTextDevice {
                 let prev_cx = (px0 + px1) * 0.5;
                 let curr_cx = (x0 + x1) * 0.5;
                 if (curr_cx - prev_cx).abs() > ref_em * 0.6 {
-                    let rect = self.y_down_to_pdf_rect(px0, py1, px0, py1);
+                    let rect = self.collect_geometry.then(|| self.y_down_to_pdf_rect(px0, py1, px0, py1));
                     self.push_char('\n', rect);
                 } else {
                     let gap = y0 - py1;
                     if gap > ref_em * 0.22 {
-                        let rect = self.y_down_to_pdf_rect(px0.min(x0), py1, px1.max(x1), y0);
+                        let rect = self
+                            .collect_geometry
+                            .then(|| self.y_down_to_pdf_rect(px0.min(x0), py1, px1.max(x1), y0));
                         self.push_char(' ', rect);
                     } else if y0 < py0 - ref_em * 0.5 {
-                        let rect = self.y_down_to_pdf_rect(px0, py1, px0, py1);
+                        let rect = self.collect_geometry.then(|| self.y_down_to_pdf_rect(px0, py1, px0, py1));
                         self.push_char('\n', rect);
                     }
                 }
@@ -639,7 +703,11 @@ impl HayroTextDevice {
     }
 
     fn finish(self, page: u32) -> PageTextData {
-        let words = group_chars_into_words(&self.chars);
+        let words = if self.collect_geometry {
+            group_chars_into_words(&self.chars)
+        } else {
+            Vec::new()
+        };
         PageTextData {
             page,
             text: self.text,
@@ -701,34 +769,23 @@ impl<'a> Device<'a> for HayroTextDevice {
             let em = ((c * c + d * d).sqrt().max((a * a + b * b).sqrt()) * 1000.0) as f32;
             let em = if em.is_finite() && em > 0.5 { em } else { 12.0 };
 
-            let bbox = match &**pg {
-                Glyph::Outline(outline_glyph) => {
-                    let outline = outline_glyph.outline();
-                    let tight = (total_transform * outline).bounding_box();
-                    if tight.width() > 1e-4 || tight.height() > 1e-4 {
-                        tight
-                    } else {
-                        let adv = f64::from(outline_glyph.advance_width().unwrap_or(500.0)).max(100.0);
-                        total_transform.transform_rect_bbox(KurboRect::new(0.0, -200.0, adv, 800.0))
-                    }
-                }
-                Glyph::Type3(type3_glyph) => {
-                    let adv = f64::from(type3_glyph.advance_width().unwrap_or(500.0)).max(100.0);
-                    total_transform.transform_rect_bbox(KurboRect::new(0.0, -200.0, adv, 800.0))
-                }
+            let adv = match &**pg {
+                Glyph::Outline(outline_glyph) => outline_glyph.advance_width(),
+                Glyph::Type3(type3_glyph) => type3_glyph.advance_width(),
             };
-
-            if !bbox.x0.is_finite()
-                || !bbox.y0.is_finite()
-                || !bbox.x1.is_finite()
-                || !bbox.y1.is_finite()
+            let adv = f64::from(adv.unwrap_or(500.0)).max(100.0);
+            let adv_bbox = total_transform.transform_rect_bbox(KurboRect::new(0.0, -200.0, adv, 800.0));
+            if !adv_bbox.x0.is_finite()
+                || !adv_bbox.y0.is_finite()
+                || !adv_bbox.x1.is_finite()
+                || !adv_bbox.y1.is_finite()
             {
                 continue;
             }
-            let x0 = bbox.x0 as f32;
-            let y0 = bbox.y0 as f32;
-            let x1 = bbox.x1 as f32;
-            let y1 = bbox.y1 as f32;
+            let ax0 = adv_bbox.x0 as f32;
+            let ay0 = adv_bbox.y0 as f32;
+            let ax1 = adv_bbox.x1 as f32;
+            let ay1 = adv_bbox.y1 as f32;
 
             let mut normalized_chars = Vec::with_capacity(4);
             match unicode {
@@ -751,37 +808,68 @@ impl<'a> Device<'a> for HayroTextDevice {
 
             let all_ws = normalized_chars.iter().all(|c| c.is_whitespace());
             if !all_ws {
-                self.maybe_insert_separator(x0, y0, x1, y1, em, mode);
+                self.maybe_insert_separator(ax0, ay0, ax1, ay1, em, mode);
             }
+
+            let geom_bbox = if self.collect_geometry {
+                let tight = match &**pg {
+                    Glyph::Outline(outline_glyph) => {
+                        let outline = outline_glyph.outline();
+                        let b = (total_transform * outline).bounding_box();
+                        if b.x0.is_finite()
+                            && b.y0.is_finite()
+                            && b.x1.is_finite()
+                            && b.y1.is_finite()
+                            && (b.width() > 1e-4 || b.height() > 1e-4)
+                        {
+                            Some(b)
+                        } else {
+                            None
+                        }
+                    }
+                    Glyph::Type3(_) => None,
+                }
+                .unwrap_or(adv_bbox);
+                Some((
+                    tight.x0 as f32,
+                    tight.y0 as f32,
+                    tight.x1 as f32,
+                    tight.y1 as f32,
+                ))
+            } else {
+                None
+            };
 
             let count = normalized_chars.len();
             for (idx, ch) in normalized_chars.into_iter().enumerate() {
-                let (cx0, cy0, cx1, cy1) = if count == 1 {
-                    (x0, y0, x1, y1)
-                } else {
-                    let t0 = idx as f32 / count as f32;
-                    let t1 = (idx + 1) as f32 / count as f32;
-                    match mode {
-                        WritingMode::Horizontal => (
-                            x0 + (x1 - x0) * t0,
-                            y0,
-                            x0 + (x1 - x0) * t1,
-                            y1,
-                        ),
-                        WritingMode::Vertical => (
-                            x0,
-                            y0 + (y1 - y0) * t0,
-                            x1,
-                            y0 + (y1 - y0) * t1,
-                        ),
-                    }
-                };
-                let rect_pt = self.y_down_to_pdf_rect(cx0, cy0, cx1, cy1);
+                let rect_pt = geom_bbox.map(|(x0, y0, x1, y1)| {
+                    let (cx0, cy0, cx1, cy1) = if count == 1 {
+                        (x0, y0, x1, y1)
+                    } else {
+                        let t0 = idx as f32 / count as f32;
+                        let t1 = (idx + 1) as f32 / count as f32;
+                        match mode {
+                            WritingMode::Horizontal => (
+                                x0 + (x1 - x0) * t0,
+                                y0,
+                                x0 + (x1 - x0) * t1,
+                                y1,
+                            ),
+                            WritingMode::Vertical => (
+                                x0,
+                                y0 + (y1 - y0) * t0,
+                                x1,
+                                y0 + (y1 - y0) * t1,
+                            ),
+                        }
+                    };
+                    self.y_down_to_pdf_rect(cx0, cy0, cx1, cy1)
+                });
                 self.push_char(ch, rect_pt);
             }
 
             if !all_ws {
-                self.prev_bbox = Some((x0, y0, x1, y1));
+                self.prev_bbox = Some((ax0, ay0, ax1, ay1));
                 self.prev_em = em;
             }
         }
@@ -891,57 +979,11 @@ impl PdfBackendImpl for HayroDocument {
     }
 
     fn extract_page_text(&self, page: u32) -> Result<PageTextData> {
-        let page_idx = page
-            .checked_sub(1)
-            .filter(|&i| i < self.page_count)
-            .ok_or(YejianError::PageOutOfRange {
-                page,
-                total_pages: self.page_count,
-            })? as usize;
-
-        let p = self
-            .pdf
-            .pages()
-            .get(page_idx)
-            .ok_or(YejianError::PageOutOfRange {
-                page,
-                total_pages: self.page_count,
-            })?;
-        let (pw, ph) = p.render_dimensions();
-        let initial_transform = p.initial_transform(true).to_kurbo();
-        let bbox = KurboRect::new(0.0, 0.0, f64::from(pw.max(1.0)), f64::from(ph.max(1.0)));
-        let interp_cache = InterpreterCache::new();
-        let interp_settings = InterpreterSettings::default();
-        let mut ctx = InterpretContext::new(
-            initial_transform,
-            bbox,
-            &interp_cache,
-            p.xref(),
-            interp_settings,
-        );
-        let mut device = HayroTextDevice::new(pw, ph);
-        interpret_page(p, &mut ctx, &mut device);
-        let data = device.finish(page);
-
-        if data.text.is_empty() {
-            let fallback_text = self.extract_plain_text(page)?;
-            return Ok(PageTextData {
-                page,
-                text: fallback_text,
-                chars: Vec::new(),
-                words: Vec::new(),
-            });
-        }
-        Ok(data)
+        self.extract_text_impl(page, true)
     }
 
     fn extract_plain_text(&self, page: u32) -> Result<String> {
-        // Basic text fallback via lazily cached lopdf::Document when PDFium is absent
-        let text = self
-            .lopdf_document()
-            .and_then(|doc| doc.extract_text(&[page]).ok())
-            .unwrap_or_default();
-        Ok(text)
+        Ok(self.extract_text_impl(page, false)?.text)
     }
 
     fn image_object_boxes(
@@ -1173,19 +1215,26 @@ mod tests {
 
         for page in 1..=doc.page_count() {
             let plain = doc.extract_plain_text(page).unwrap();
-            assert_eq!(plain, expected_lopdf_text(&bytes, None, page));
-
             let extracted = doc.extract_page_text(page).unwrap();
             assert_eq!(extracted.page, page);
             assert!(!extracted.text.is_empty());
+            assert_eq!(plain, extracted.text);
             assert_eq!(extracted.chars.len(), extracted.text.chars().count());
             assert!(!extracted.words.is_empty());
+
+            // Fallback lopdf helper still matches direct lopdf extraction and caches once.
+            assert_eq!(
+                doc.extract_lopdf_plain_text(page),
+                expected_lopdf_text(&bytes, None, page)
+            );
         }
 
-        // Repeated plain-text extraction across pages must reuse the single cached lopdf::Document.
+        // Repeated lopdf fallback calls across pages must reuse the single cached lopdf::Document.
         for page in 1..=doc.page_count() {
-            let plain = doc.extract_plain_text(page).unwrap();
-            assert_eq!(plain, expected_lopdf_text(&bytes, None, page));
+            assert_eq!(
+                doc.extract_lopdf_plain_text(page),
+                expected_lopdf_text(&bytes, None, page)
+            );
         }
         assert_eq!(doc.lopdf_load_count.load(Ordering::Relaxed), 1);
     }
@@ -1193,19 +1242,24 @@ mod tests {
     #[test]
     fn encrypted_pdf_decrypts_lopdf_once_and_matches_direct_extraction() {
         let password = "yejian-user-pass";
+        let plain_doc = HayroDocument::open(sample_pdf_bytes(), None).unwrap();
         let enc_bytes = encrypt_pdf_bytes(&sample_pdf_bytes(), password);
         let doc = HayroDocument::open(enc_bytes.clone(), Some(password)).unwrap();
         assert_eq!(doc.lopdf_load_count.load(Ordering::Relaxed), 0);
 
         for page in 1..=doc.page_count() {
             let plain = doc.extract_plain_text(page).unwrap();
-            assert_eq!(plain, expected_lopdf_text(&enc_bytes, Some(password), page));
-
             let extracted = doc.extract_page_text(page).unwrap();
             assert_eq!(extracted.page, page);
-            assert!(!extracted.text.is_empty());
+            assert_eq!(plain, extracted.text);
+            assert_eq!(extracted.text, plain_doc.extract_page_text(page).unwrap().text);
             assert_eq!(extracted.chars.len(), extracted.text.chars().count());
             assert!(!extracted.words.is_empty());
+
+            assert_eq!(
+                doc.extract_lopdf_plain_text(page),
+                expected_lopdf_text(&enc_bytes, Some(password), page)
+            );
         }
 
         assert_eq!(doc.lopdf_load_count.load(Ordering::Relaxed), 1);
@@ -1214,10 +1268,13 @@ mod tests {
     #[test]
     fn concurrent_extract_page_text_initializes_once_without_races() {
         let bytes = sample_pdf_bytes();
-        let expected: Vec<String> = (1..=3)
+        let expected_lopdf: Vec<String> = (1..=3)
             .map(|p| expected_lopdf_text(&bytes, None, p))
             .collect();
         let doc = Arc::new(HayroDocument::open(bytes, None).unwrap());
+        let expected_hayro: Vec<String> = (1..=3)
+            .map(|p| doc.extract_page_text(p).unwrap().text)
+            .collect();
 
         let threads = 8usize;
         let barrier = Arc::new(Barrier::new(threads));
@@ -1226,19 +1283,25 @@ mod tests {
             for tid in 0..threads {
                 let doc = Arc::clone(&doc);
                 let barrier = Arc::clone(&barrier);
-                let expected = &expected;
+                let expected_lopdf = &expected_lopdf;
+                let expected_hayro = &expected_hayro;
                 scope.spawn(move || {
                     barrier.wait();
                     for round in 0..3 {
                         let page = ((tid + round) % 3) as u32 + 1;
                         let plain = doc.extract_plain_text(page).unwrap();
-                        assert_eq!(plain, expected[(page - 1) as usize]);
+                        assert_eq!(plain, expected_hayro[(page - 1) as usize]);
 
                         let data = doc.extract_page_text(page).unwrap();
                         assert_eq!(data.page, page);
-                        assert!(!data.text.is_empty());
+                        assert_eq!(data.text, expected_hayro[(page - 1) as usize]);
                         assert_eq!(data.chars.len(), data.text.chars().count());
                         assert!(!data.words.is_empty());
+
+                        assert_eq!(
+                            doc.extract_lopdf_plain_text(page),
+                            expected_lopdf[(page - 1) as usize]
+                        );
                     }
                 });
             }
@@ -1261,9 +1324,23 @@ mod tests {
         ));
 
         for page in 1..=doc.page_count() {
+            let plain = doc.extract_plain_text(page).unwrap();
             let data = doc.extract_page_text(page).unwrap();
             assert_eq!(data.page, page);
             assert!(!data.text.is_empty(), "page {page} should extract text");
+            assert_eq!(plain, data.text, "plain text must match full text on page {page}");
+            if page == 1 {
+                assert!(
+                    data.text.contains("Yejian PDF 2.0"),
+                    "expected clean word spacing without intra-word splits: {:?}",
+                    data.text
+                );
+                assert!(
+                    data.text.contains("15 paper-ink themes"),
+                    "expected '15' without spurious space: {:?}",
+                    data.text
+                );
+            }
             assert_eq!(data.chars.len(), data.text.chars().count());
             assert!(!data.words.is_empty(), "page {page} should extract words");
 
@@ -1366,7 +1443,7 @@ mod tests {
         let sample_res = search_document(&sample_doc, &SearchOptions::literal("yejian")).unwrap();
         assert_eq!(sample_res.searched_from, 1);
         assert_eq!(sample_res.searched_to, 3);
-        assert_eq!(thread_lopdf_loads(), 1);
+        assert!(thread_lopdf_loads() <= 1);
 
         let demo_path = repo_root().join("media/demo/nahan-luxun.pdf");
         if demo_path.exists() {
@@ -1381,7 +1458,7 @@ mod tests {
             assert_eq!(res.searched_from, 1);
             assert_eq!(res.searched_to, 20);
             assert_eq!(res.total_matches, 3);
-            assert_eq!(thread_lopdf_loads(), 1);
+            assert!(thread_lopdf_loads() <= 1);
         }
     }
 
