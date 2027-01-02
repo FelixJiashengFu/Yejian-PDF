@@ -1053,6 +1053,56 @@ impl YejianDesktopApp {
         );
     }
 
+    fn save_active_doc_as_pdf(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        if tab.doc.source_format() == yejian_core::SourceFormat::Pdf {
+            return;
+        }
+        let Some(pdf_bytes) = tab.doc.pdf_bytes() else {
+            self.push_toast(
+                crate::i18n::tr(
+                    "当前文档没有可导出的 PDF 缓存",
+                    "No converted PDF bytes are available for this document",
+                ),
+                true,
+            );
+            return;
+        };
+        let stem = tab.doc.title();
+        let default_name = if stem.is_empty() {
+            "document.pdf".to_string()
+        } else {
+            format!("{stem}.pdf")
+        };
+        let Some(output_path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PDF", &["pdf"])
+            .save_file()
+        else {
+            return;
+        };
+        match std::fs::write(&output_path, pdf_bytes) {
+            Ok(()) => {
+                let saved_name = output_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| output_path.display().to_string());
+                self.push_toast(
+                    crate::trf!("已保存 PDF：{}", "Saved PDF: {}", saved_name),
+                    false,
+                );
+            }
+            Err(err) => {
+                self.push_toast(
+                    crate::trf!("保存 PDF 失败：{}", "Failed to save PDF: {}", err),
+                    true,
+                );
+            }
+        }
+    }
+
     fn start_save_print_pdf(&mut self, options: yejian_core::PrintOptions) {
         if self.print_modal.busy {
             return;
@@ -2451,6 +2501,7 @@ impl YejianDesktopApp {
                     }
                 }
                 ChromeAction::OpenPet => self.garden.visit(),
+                ChromeAction::SaveAsPdf => self.save_active_doc_as_pdf(),
                 ChromeAction::ToggleToolkit => {
                     self.toolkit_modal.open = !self.toolkit_modal.open;
                 }
@@ -3446,11 +3497,15 @@ impl eframe::App for YejianDesktopApp {
         );
         self.apply_chrome_actions(&ctx, focus_pop_actions);
 
+        let can_save_as_pdf = self.tabs.get(self.active_tab).is_some_and(|t| {
+            t.doc.source_format() != yejian_core::SourceFormat::Pdf && t.doc.pdf_bytes().is_some()
+        });
         let more_tools_actions = show_more_tools_popover(
             &ctx,
             &mut self.more_tools_popover_open,
             self.top_bar_anchors.more_tools_btn,
             has_doc,
+            can_save_as_pdf,
             self.toolkit_modal.open,
             self.focus_ruler_enabled,
             is_dual_spread,
