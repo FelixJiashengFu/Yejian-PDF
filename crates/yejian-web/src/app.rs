@@ -12,7 +12,7 @@ use eframe::emath::GuiRounding as _;
 use serde::{Deserialize, Serialize};
 use yejian_core::{
     BACKGROUNDS, BookmarkEntry, DocumentNavState, FlightLogState, InkBackupBundle, InkHistory,
-    InkStroke, OutlineNode, PAPER_INKS, PageRotation, PdfEngine, Polarity,
+    InkStroke, NormRect, OutlineNode, PAPER_INKS, PageRotation, PdfEngine, Polarity,
     RenderPageRequest, SearchOptions, ThemeRenderOptions, UiTone, YejianDocument, YejianError,
     clear_strokes_on_page, current_unix_secs_f64, find_airport, new_annotation_id, now_iso8601,
     remove_strokes_by_ids, render_background, resolve_paper_ink,
@@ -573,6 +573,7 @@ pub struct WebReaderApp {
     previous_view: Option<(Vec2, f32)>,
     current_page: u32,
     jump_to: Option<u32>,
+    pending_search_rect: Option<NormRect>,
     page_jump_editing: bool,
     page_jump_buf: String,
     page_jump_focus_requested: bool,
@@ -780,6 +781,7 @@ impl WebReaderApp {
             previous_view: None,
             current_page: 1,
             jump_to: None,
+            pending_search_rect: None,
             page_jump_editing: false,
             page_jump_buf: String::new(),
             page_jump_focus_requested: false,
@@ -926,6 +928,7 @@ impl WebReaderApp {
 
     fn jump_to_page_and_announce(&mut self, target: u32, total: u32) {
         self.jump_to = Some(target);
+        self.pending_search_rect = None;
         let msg = match self.lang() {
             Lang::Zh => format!("第 {target} / {total} 页"),
             Lang::En => format!("Page {target} of {total}"),
@@ -1003,6 +1006,7 @@ impl WebReaderApp {
                 self.previous_view = None;
                 self.pan = Vec2::ZERO;
                 self.jump_to = Some(start);
+                self.pending_search_rect = None;
                 self.page_jump_editing = false;
                 self.page_jump_buf.clear();
                 self.page_jump_focus_requested = false;
@@ -1093,6 +1097,7 @@ impl WebReaderApp {
         self.search.clear_results();
         self.current_page = 1;
         self.jump_to = None;
+        self.pending_search_rect = None;
         self.page_jump_editing = false;
         self.page_jump_buf.clear();
         self.page_jump_focus_requested = false;
@@ -1584,6 +1589,7 @@ impl WebReaderApp {
                     if active_rotation_changed {
                         self.pages.clear();
                         self.jump_to = Some(self.current_page);
+                        self.pending_search_rect = None;
                     }
                 }
                 InkStorageEvent::LoadedAllNav(Err(e)) => {
@@ -1916,6 +1922,7 @@ impl WebReaderApp {
         };
         self.pages.clear();
         self.jump_to = Some(self.current_page);
+        self.pending_search_rect = None;
         let msg = crate::trf!(
             "已顺时针旋转至 {}°",
             "Rotated clockwise to {}°",
@@ -2013,7 +2020,7 @@ impl WebReaderApp {
         options.case_sensitive = self.search.case_sensitive;
         options.regex = self.search.regex;
         options.max_matches = SEARCH_MAX_MATCHES;
-        options.include_rects = false;
+        options.include_rects = true;
         if let Some(doc) = &self.doc {
             match ReaderSearch::new(&doc.doc, &options) {
                 Ok(search) => self.search.active_job = Some(search),
@@ -2050,6 +2057,7 @@ impl WebReaderApp {
             }
             if was_empty && let Some(first) = self.search.flat_hits.first() {
                 self.jump_to = Some(first.page);
+                self.pending_search_rect = first.highlights.first().map(|h| h.rect_norm);
                 break;
             }
             if current_unix_secs_f64() >= deadline { break; }
@@ -2074,8 +2082,10 @@ impl WebReaderApp {
         if let Some(hit) = self.search.flat_hits.get(idx) {
             let page = hit.page;
             let total = self.search.flat_hits.len();
+            let rect = hit.highlights.first().map(|h| h.rect_norm);
             self.search.active_hit_idx = idx;
             self.jump_to = Some(page);
+            self.pending_search_rect = rect;
             self.announce_polite(format_search_hit_announcement(
                 idx,
                 total,
@@ -2171,7 +2181,25 @@ impl WebReaderApp {
         };
         if let Some(page) = self.jump_to.take() {
             self.zoom_anchor = None;
-            scroll = scroll.vertical_scroll_offset(column.jump_offset(page, view.height()));
+            let page_idx = page.saturating_sub(1) as usize;
+            let total_pages = doc.doc.page_count() as usize;
+            if let Some(hit_rect) = self.pending_search_rect.take()
+                && page_idx < total_pages
+            {
+                let (py, w, h) = column.page(page_idx);
+                let left = ((content.x - w) * 0.5).max(24.0);
+                let page_rect = Rect::from_min_size(pos2(left, py), vec2(w, h));
+                scroll = scroll.scroll_offset(search_offset(
+                    hit_rect,
+                    rotation,
+                    page_rect,
+                    view.size(),
+                    content,
+                    self.search.show_snippets,
+                ));
+            } else {
+                scroll = scroll.vertical_scroll_offset(column.jump_offset(page, view.height()));
+            }
         } else if let Some((point, ratio)) = self.zoom_anchor.take() {
             let (size, old_width) = previous.unwrap_or((view.size(), col_w / ratio));
             scroll = scroll.scroll_offset(map_anchor(point, point, size, old_width));
@@ -2209,6 +2237,9 @@ impl WebReaderApp {
         let ink_index = &self.ink_index;
         let ink_state = &mut self.ink;
         let pages = &self.pages;
+        let search_open = self.search.open;
+        let search_hits = &self.search.flat_hits;
+        let active_hit_idx = self.search.active_hit_idx;
 
         let garden_open = self.garden.open;
         let out = scroll.show_viewport(ui, |ui, vis| {
@@ -2311,6 +2342,37 @@ impl WebReaderApp {
                         rotation,
                         rect,
                     );
+                    if search_open {
+                        let first = search_hits.partition_point(|h| h.page < page);
+                        for (idx, hit) in search_hits
+                            .iter()
+                            .enumerate()
+                            .skip(first)
+                            .take_while(|(_, h)| h.page == page)
+                        {
+                            let is_active = idx == active_hit_idx;
+                            let fill = if is_active {
+                                palette.search_active_fill
+                            } else {
+                                palette.search_fill
+                            };
+                            for line in &hit.highlights {
+                                let screen = norm_rect_to_screen(line.rect_norm, rotation, rect);
+                                if !painter.clip_rect().intersects(screen) {
+                                    continue;
+                                }
+                                painter.rect_filled(screen.expand(1.5), CornerRadius::same(2), fill);
+                                if is_active {
+                                    painter.rect_stroke(
+                                        screen.expand(2.0),
+                                        CornerRadius::same(3),
+                                        Stroke::new(1.6, palette.search_active_stroke),
+                                        StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if drawing {
                         let erase = ink_state.mode == InkMode::Erase;
                         ink_events.extend(crate::ink::handle_page_input(
@@ -2882,6 +2944,7 @@ impl WebReaderApp {
                         self.page_jump_editing = false;
                         self.current_page = target;
                         self.jump_to = Some(target);
+                        self.pending_search_rect = None;
                     }
                 }
                 A11yAction::ToggleInk => {
@@ -4361,6 +4424,7 @@ impl WebReaderApp {
         if let Some(p) = jump_page {
             self.current_page = p.clamp(1, total_pages.max(1));
             self.jump_to = Some(self.current_page);
+            self.pending_search_rect = None;
         }
         if toggle_bm {
             self.toggle_bookmark_current_page(ctx);
@@ -6157,6 +6221,50 @@ fn should_allow_buddy(
     !drawer_open && !ink_active && !(pencil_writes && pencil_down) && !is_flying
 }
 
+/// Convert a normalized unrotated PDF rect into screen coordinates on `page_rect`.
+fn norm_rect_to_screen(r: NormRect, rotation: PageRotation, page_rect: Rect) -> Rect {
+    let rr = r.rotated(rotation);
+    Rect::from_min_size(
+        pos2(
+            page_rect.left() + rr.x * page_rect.width(),
+            page_rect.top() + rr.y * page_rect.height(),
+        ),
+        vec2(rr.width * page_rect.width(), rr.height * page_rect.height()),
+    )
+}
+
+/// Put the first line of a search hit clearly below the top bar and floating
+/// `yejian-web-search` overlay, including horizontal panning at high zoom.
+fn search_offset(
+    hit: NormRect,
+    rotation: PageRotation,
+    page: Rect,
+    viewport: Vec2,
+    content: Vec2,
+    expanded: bool,
+) -> Vec2 {
+    let rect = norm_rect_to_screen(hit, rotation, page);
+    let center = rect.center();
+    let x = (center.x - viewport.x * 0.42).clamp(0.0, (content.x - viewport.x).max(0.0));
+    let overlay_w = (viewport.x - 24.0)
+        .clamp(240.0, 420.0)
+        .min((viewport.x - 16.0).max(200.0));
+    let under_panel = rect.right() - x > viewport.x - (overlay_w + 24.0);
+    let y = if expanded && under_panel {
+        (viewport.y * 0.6)
+            .max(TOP_BAR_H + 340.0)
+            .min(viewport.y * 0.78)
+    } else {
+        let min_y = if under_panel {
+            TOP_BAR_H + 104.0
+        } else {
+            TOP_BAR_H + 24.0
+        };
+        (viewport.y * 0.5).min((center.y - page.top() + 20.0).max(min_y))
+    };
+    vec2(x, (center.y - y).clamp(0.0, (content.y - viewport.y).max(0.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::a11y::GardenGameSnapshot;
@@ -6467,6 +6575,7 @@ mod tests {
             previous_view: None,
             current_page: 1,
             jump_to: None,
+            pending_search_rect: None,
             page_jump_editing: false,
             page_jump_buf: String::new(),
             page_jump_focus_requested: false,
@@ -8275,5 +8384,121 @@ mod tests {
         app.handle_escape_key();
         assert!(!app.print_modal.open);
         assert!(!app.ink.active());
+    }
+
+    #[test]
+    fn start_search_enables_include_rects_and_populates_pending_search_rect() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.open_bytes(&ctx, "sample-yejian.pdf".into(), TEST_PDF.to_vec(), None);
+
+        app.search.open = true;
+        app.search.query = "yejian".into();
+        app.start_search(&ctx);
+
+        let mut steps = 0;
+        while app.search.is_searching() && steps < 20 {
+            app.step_search(&ctx);
+            steps += 1;
+        }
+        assert!(app.search.completed);
+        assert!(!app.search.flat_hits.is_empty());
+        for hit in &app.search.flat_hits {
+            assert!(
+                !hit.highlights.is_empty(),
+                "web search hit on page {} should have non-empty highlights",
+                hit.page
+            );
+        }
+        assert_eq!(
+            app.pending_search_rect,
+            app.search.flat_hits[0].highlights.first().map(|h| h.rect_norm)
+        );
+
+        if app.search.flat_hits.len() > 1 {
+            app.jump_to_search_hit(1);
+            assert_eq!(
+                app.pending_search_rect,
+                app.search.flat_hits[1].highlights.first().map(|h| h.rect_norm)
+            );
+        }
+    }
+
+    #[test]
+    fn norm_rect_to_screen_transforms_all_four_rotations() {
+        let page = Rect::from_min_size(pos2(100.0, 200.0), vec2(400.0, 600.0));
+        let r = NormRect {
+            x: 0.1,
+            y: 0.2,
+            width: 0.3,
+            height: 0.1,
+        };
+
+        let s0 = norm_rect_to_screen(r, PageRotation::Deg0, page);
+        assert!((s0.left() - 140.0).abs() < 1e-3);
+        assert!((s0.top() - 320.0).abs() < 1e-3);
+        assert!((s0.width() - 120.0).abs() < 1e-3);
+        assert!((s0.height() - 60.0).abs() < 1e-3);
+
+        let s90 = norm_rect_to_screen(r, PageRotation::Deg90, page);
+        // x' = 1 - (0.2 + 0.1) = 0.7, y' = 0.1, w' = 0.1, h' = 0.3
+        assert!((s90.left() - (100.0 + 0.7 * 400.0)).abs() < 1e-3);
+        assert!((s90.top() - (200.0 + 0.1 * 600.0)).abs() < 1e-3);
+        assert!((s90.width() - 40.0).abs() < 1e-3);
+        assert!((s90.height() - 180.0).abs() < 1e-3);
+
+        let s180 = norm_rect_to_screen(r, PageRotation::Deg180, page);
+        // x' = 1 - 0.4 = 0.6, y' = 1 - 0.3 = 0.7, w' = 0.3, h' = 0.1
+        assert!((s180.left() - (100.0 + 0.6 * 400.0)).abs() < 1e-3);
+        assert!((s180.top() - (200.0 + 0.7 * 600.0)).abs() < 1e-3);
+        assert!((s180.width() - 120.0).abs() < 1e-3);
+        assert!((s180.height() - 60.0).abs() < 1e-3);
+
+        let s270 = norm_rect_to_screen(r, PageRotation::Deg270, page);
+        // x' = 0.2, y' = 1 - 0.4 = 0.6, w' = 0.1, h' = 0.3
+        assert!((s270.left() - (100.0 + 0.2 * 400.0)).abs() < 1e-3);
+        assert!((s270.top() - (200.0 + 0.6 * 600.0)).abs() < 1e-3);
+        assert!((s270.width() - 40.0).abs() < 1e-3);
+        assert!((s270.height() - 180.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn search_offset_clears_top_bar_and_overlay_across_rotations_and_zoom() {
+        let view = vec2(960.0, 720.0);
+        let page = Rect::from_min_size(pos2(1200.0, 2400.0), vec2(1800.0, 2400.0));
+        let content = vec2(3200.0, 5200.0);
+        let hit = NormRect {
+            x: 0.78,
+            y: 0.85,
+            width: 0.04,
+            height: 0.02,
+        };
+        for rotation in [
+            PageRotation::Deg0,
+            PageRotation::Deg90,
+            PageRotation::Deg180,
+            PageRotation::Deg270,
+        ] {
+            for expanded in [false, true] {
+                let offset = search_offset(hit, rotation, page, view, content, expanded);
+                let point = norm_rect_to_screen(hit, rotation, page).center() - offset;
+                assert!(point.x > 0.0 && point.x < view.x, "x out of view: {point:?}");
+                assert!(
+                    point.y >= TOP_BAR_H + 20.0 && point.y < view.y,
+                    "y did not clear top bar: {point:?}"
+                );
+                if expanded && point.x > view.x - 444.0 {
+                    assert!(
+                        point.y >= TOP_BAR_H + 335.0,
+                        "expanded overlay obscured hit at {point:?}"
+                    );
+                }
+            }
+        }
+        // When content fits viewport, offset clamps to zero.
+        assert_eq!(
+            search_offset(hit, PageRotation::Deg0, page, view, view, true),
+            Vec2::ZERO
+        );
     }
 }
