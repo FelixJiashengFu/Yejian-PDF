@@ -19,8 +19,9 @@ use pdfium_render::prelude::*;
 use crate::backend::{
     BackendKind, CharBox, LinkTarget, NormRect, OutlineNode, PageLink, PageRotation, PageSizePt,
     PageTextData, PdfBackendImpl, PdfMetadata, PdfRect, Raster, RenderPageRequest,
-    RenderTileRequest, RenderedBitmap, TextRect, TileGeometry, clip_rects_to_tile,
-    compute_render_dimensions, compute_tile_geometry, rotate_pixel_rect, rotate_rgba_image,
+    RenderTileRequest, RenderedBitmap, TileGeometry, clip_rects_to_tile,
+    compute_render_dimensions, compute_tile_geometry, group_chars_into_words, normalize_pdf_char,
+    rotate_pixel_rect, rotate_rgba_image,
 };
 use crate::error::{Result, YejianError};
 use crate::security::sanitize_pdf_link_uri;
@@ -740,87 +741,6 @@ fn image_coverage(
         PageRotation::Deg180 => image::imageops::rotate180(&mask),
         PageRotation::Deg270 => image::imageops::rotate270(&mask),
     })
-}
-
-/// Group consecutive non-whitespace characters on the same visual line into word `TextRect`s.
-fn group_chars_into_words(chars: &[CharBox]) -> Vec<TextRect> {
-    let mut words = Vec::new();
-    let mut current: Option<(String, usize, usize, NormRect, PdfRect)> = None;
-
-    for c in chars {
-        if c.ch.is_whitespace() {
-            if let Some((text, start_char, end_char, rect_norm, rect_pt)) = current.take() {
-                words.push(TextRect {
-                    text,
-                    start_char,
-                    end_char,
-                    rect_norm,
-                    rect_pt,
-                });
-            }
-            continue;
-        }
-
-        let same_line = current.as_ref().is_some_and(|(_, _, _, rn, _)| {
-            let cy_prev = rn.y + rn.height * 0.5;
-            let cy_curr = c.rect_norm.y + c.rect_norm.height * 0.5;
-            let max_h = rn.height.max(c.rect_norm.height).max(0.008);
-            (cy_prev - cy_curr).abs() <= max_h * 0.8
-        });
-
-        if same_line && let Some((ref mut txt, _, ref mut end_c, ref mut rn, ref mut rp)) = current
-        {
-            txt.push(c.ch);
-            *end_c = c.char_index + 1;
-            *rn = rn.union(c.rect_norm);
-            *rp = rp.union(c.rect_pt);
-        } else {
-            if let Some((text, start_char, end_char, rect_norm, rect_pt)) = current.take() {
-                words.push(TextRect {
-                    text,
-                    start_char,
-                    end_char,
-                    rect_norm,
-                    rect_pt,
-                });
-            }
-            let mut s = String::new();
-            s.push(c.ch);
-            current = Some((s, c.char_index, c.char_index + 1, c.rect_norm, c.rect_pt));
-        }
-    }
-
-    if let Some((text, start_char, end_char, rect_norm, rect_pt)) = current {
-        words.push(TextRect {
-            text,
-            start_char,
-            end_char,
-            rect_norm,
-            rect_pt,
-        });
-    }
-
-    words
-}
-
-/// Normalize a single PDFium Unicode character by stripping NUL (`\0`) and
-/// collapsing `\r\n` and standalone `\r` into `\n`.
-#[inline]
-fn normalize_pdf_char(raw_ch: char, prev_was_cr: &mut bool) -> Option<char> {
-    if raw_ch == '\0' {
-        return None;
-    }
-    if raw_ch == '\n' && *prev_was_cr {
-        *prev_was_cr = false;
-        return None;
-    }
-    if raw_ch == '\r' {
-        *prev_was_cr = true;
-        Some('\n')
-    } else {
-        *prev_was_cr = false;
-        Some(raw_ch)
-    }
 }
 
 #[cfg(test)]
