@@ -845,17 +845,32 @@ fn show_inspect_tab(
                 ui.label(&info.file_name);
                 ui.end_row();
 
-                ui.label(
-                    RichText::new(crate::i18n::tr("版本 / 页数", "Version / pages"))
-                        .color(palette.text_secondary),
-                );
-                ui.label(crate::trf!(
-                    "PDF {} · {} 页 · {:.2} MB",
-                    "PDF {} · {} pages · {:.2} MB",
-                    info.pdf_version,
-                    info.page_count,
-                    info.file_size_bytes as f64 / (1024.0 * 1024.0)
-                ));
+                let size_mb = info.file_size_bytes as f64 / (1024.0 * 1024.0);
+                if info.source_format == yejian_core::SourceFormat::Pdf {
+                    ui.label(
+                        RichText::new(crate::i18n::tr("版本 / 页数", "Version / pages"))
+                            .color(palette.text_secondary),
+                    );
+                    ui.label(crate::trf!(
+                        "PDF {} · {} 页 · {:.2} MB",
+                        "PDF {} · {} pages · {:.2} MB",
+                        info.pdf_version,
+                        info.page_count,
+                        size_mb
+                    ));
+                } else {
+                    ui.label(
+                        RichText::new(crate::i18n::tr("格式 / 页数", "Format / pages"))
+                            .color(palette.text_secondary),
+                    );
+                    ui.label(crate::trf!(
+                        "{}（已转为 PDF）· {} 页 · {:.2} MB",
+                        "{} (converted to PDF) · {} pages · {:.2} MB",
+                        info.source_format.label(),
+                        info.page_count,
+                        size_mb
+                    ));
+                }
                 ui.end_row();
 
                 ui.label(

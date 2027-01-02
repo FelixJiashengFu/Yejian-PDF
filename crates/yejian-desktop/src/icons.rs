@@ -39,6 +39,7 @@ pub enum IconKind {
     Muted,
     Toolkit,
     Print,
+    Download,
     ChevronLeft,
     ChevronRight,
     ChevronUp,
@@ -514,6 +515,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: IconKind, color: Co
             painter.rect_stroke(out_sheet, CornerRadius::same(1), thin, StrokeKind::Middle);
             painter.line_segment([pt(6.0, 11.1), pt(10.0, 11.1)], thin);
             painter.line_segment([pt(6.0, 12.6), pt(8.8, 12.6)], thin);
+        }
+        IconKind::Download => {
+            painter.line_segment([pt(8.0, 2.6), pt(8.0, 10.2)], stroke);
+            painter.add(egui::Shape::line(
+                vec![pt(5.0, 7.6), pt(8.0, 10.6), pt(11.0, 7.6)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![pt(2.8, 10.8), pt(2.8, 13.2), pt(13.2, 13.2), pt(13.2, 10.8)],
+                stroke,
+            ));
         }
         IconKind::ChevronLeft => {
             painter.add(egui::Shape::line(

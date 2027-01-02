@@ -53,6 +53,10 @@ pub struct EmbeddedFontInfo {
     pub embedded: bool,
 }
 
+fn default_source_format() -> SourceFormat {
+    SourceFormat::Pdf
+}
+
 /// Detailed structural inspection report for a PDF file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +65,8 @@ pub struct DetailedPdfInfo {
     pub file_name: String,
     pub file_size_bytes: u64,
     pub sha256: String,
+    #[serde(default = "default_source_format")]
+    pub source_format: SourceFormat,
     pub pdf_version: String,
     pub page_count: u32,
     pub is_encrypted: bool,
@@ -615,7 +621,7 @@ fn extract_pages_from_doc(
 
 /// Load a PDF, or set any other supported file as one first. This is also how a book or a
 /// folder of pictures is saved as a PDF.
-fn load_document(path: &Path) -> Result<Document> {
+fn load_document_with_format(path: &Path) -> Result<(Document, SourceFormat)> {
     let failed = |e: lopdf::Error| YejianError::Toolkit(e.to_string());
     let name = path
         .file_name()
@@ -625,16 +631,22 @@ fn load_document(path: &Path) -> Result<Document> {
         SourceFormat::from_name(&name),
         None | Some(SourceFormat::Pdf)
     ) {
-        return Document::load(path).map_err(failed);
+        return Ok((Document::load(path).map_err(failed)?, SourceFormat::Pdf));
     }
     let bytes = std::fs::read(path)?;
     match SourceFormat::detect(&name, &bytes) {
-        None | Some(SourceFormat::Pdf) => Document::load_mem(&bytes).map_err(failed),
+        None | Some(SourceFormat::Pdf) => {
+            Ok((Document::load_mem(&bytes).map_err(failed)?, SourceFormat::Pdf))
+        }
         Some(format) => {
             let made = crate::import::to_pdf(&bytes, &name, format, path.parent())?;
-            Document::load_mem(&made.pdf).map_err(failed)
+            Ok((Document::load_mem(&made.pdf).map_err(failed)?, format))
         }
     }
+}
+
+fn load_document(path: &Path) -> Result<Document> {
+    load_document_with_format(path).map(|(doc, _)| doc)
 }
 
 /// Extract the selected 1-based page list (e.g. `"1-3,5,8-10"`) from `input` into `output`.
@@ -987,7 +999,7 @@ fn font_descriptor_is_embedded(doc: &Document, font_dict: &Dictionary) -> bool {
 /// Inspect detailed structural metadata, encryption state, SHA-256 checksum, and embedded fonts.
 pub fn inspect_pdf_details(input: &Path) -> Result<DetailedPdfInfo> {
     let checksum = compute_file_sha256(input)?;
-    let doc = load_document(input).map_err(|e| {
+    let (doc, source_format) = load_document_with_format(input).map_err(|e| {
         YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
     })?;
 
@@ -1053,6 +1065,7 @@ pub fn inspect_pdf_details(input: &Path) -> Result<DetailedPdfInfo> {
         file_name: checksum.file_name,
         file_size_bytes: checksum.size_bytes,
         sha256: checksum.sha256,
+        source_format,
         pdf_version,
         page_count,
         is_encrypted,
@@ -1203,5 +1216,29 @@ mod tests {
         // Empty or whitespace-only UTF-8 returns None
         assert_eq!(decode_pdf_bytes(b""), None);
         assert_eq!(decode_pdf_bytes(b"   \r\n\t "), None);
+    }
+
+    #[test]
+    fn inspect_pdf_details_detects_source_format_and_deserializes_legacy_json() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let md_path = tmp.path().join("notes.md");
+        std::fs::write(&md_path, "# Title\n\nParagraph text.").unwrap();
+        let md_info = inspect_pdf_details(&md_path).unwrap();
+        assert_eq!(md_info.source_format, SourceFormat::Markdown);
+        assert!(md_info.page_count >= 1);
+
+        let mut pdf_doc = make_in_memory_pdf(2);
+        let pdf_path = tmp.path().join("native.pdf");
+        pdf_doc.save(&pdf_path).unwrap();
+        let pdf_info = inspect_pdf_details(&pdf_path).unwrap();
+        assert_eq!(pdf_info.source_format, SourceFormat::Pdf);
+        assert_eq!(pdf_info.page_count, 2);
+
+        // Legacy JSON without `sourceFormat` must deserialize cleanly as SourceFormat::Pdf.
+        let mut value = serde_json::to_value(&pdf_info).unwrap();
+        value.as_object_mut().unwrap().remove("sourceFormat");
+        let legacy: DetailedPdfInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.source_format, SourceFormat::Pdf);
     }
 }

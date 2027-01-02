@@ -532,6 +532,10 @@ impl PdfBackendImpl for HayroDocument {
         BackendKind::HayroFallback
     }
 
+    fn pdf_bytes(&self) -> Option<&[u8]> {
+        Some(self.bytes.as_slice())
+    }
+
     fn page_count(&self) -> u32 {
         self.page_count
     }

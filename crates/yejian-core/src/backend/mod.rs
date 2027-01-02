@@ -462,6 +462,11 @@ pub(crate) trait PdfBackendImpl: Send + Sync {
     fn raster_tile(&self, req: &RenderTileRequest, _coverage: bool) -> Result<Raster> {
         Ok((self.render_tile(req)?, None))
     }
+
+    /// Read-only view of the underlying PDF byte buffer when the backend retains it.
+    fn pdf_bytes(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// Pluggable PDF engine factory that auto-discovers `libpdfium` and gracefully falls back
@@ -606,6 +611,9 @@ impl PdfEngine {
         };
         let doc_key = make_doc_key(&file_name, file_size_bytes);
 
+        let converted_pdf_bytes = (self.kind == BackendKind::Pdfium && format != SourceFormat::Pdf)
+            .then(|| Arc::clone(&bytes));
+
         let inner: Arc<dyn PdfBackendImpl> = match self.kind {
             BackendKind::Pdfium => Arc::new(pdfium::PdfiumDocument::open(Arc::unwrap_or_clone(bytes), password)?),
             BackendKind::HayroFallback => Arc::new(hayro_fb::HayroDocument::open(bytes, password)?),
@@ -619,6 +627,7 @@ impl PdfEngine {
             missing_glyphs,
             skipped_local_images,
             instance: next_instance(),
+            converted_pdf_bytes,
             inner,
         })
     }
@@ -636,6 +645,8 @@ pub struct YejianDocument {
     skipped_local_images: usize,
     /// Tells apart two opens in this process, even when name and size are equal.
     instance: u64,
+    /// Retained converted PDF bytes when a non-PDF file is opened under PDFium.
+    converted_pdf_bytes: Option<Arc<Vec<u8>>>,
     inner: Arc<dyn PdfBackendImpl>,
 }
 
@@ -693,6 +704,14 @@ impl YejianDocument {
     /// Format of the file on disk. Everything after opening works on a PDF.
     pub fn source_format(&self) -> SourceFormat {
         self.format
+    }
+
+    /// Read-only view of the in-memory PDF bytes when available (always available on Hayro,
+    /// and retained for non-PDF imports on PDFium without duplicating native PDF buffers).
+    pub fn pdf_bytes(&self) -> Option<&[u8]> {
+        self.inner
+            .pdf_bytes()
+            .or_else(|| self.converted_pdf_bytes.as_deref().map(Vec::as_slice))
     }
 
     /// Distinct characters that no available font could draw while importing.
@@ -810,6 +829,7 @@ impl YejianDocument {
             missing_glyphs: 0,
             skipped_local_images: 0,
             instance: next_instance(),
+            converted_pdf_bytes: None,
             inner,
         }
     }
@@ -1149,5 +1169,44 @@ mod tests {
             (g_degen.ux, g_degen.uy, g_degen.uw, g_degen.uh),
             (0, 0, 1, 1)
         );
+    }
+
+    #[test]
+    fn yejian_document_exposes_converted_pdf_bytes_for_imported_formats() {
+        let engine = PdfEngine::hayro_only();
+        let md_doc = engine
+            .open_bytes(b"# Hello\n\nConverted markdown body.".to_vec(), "notes.md", None)
+            .expect("open markdown");
+        assert_eq!(md_doc.source_format(), SourceFormat::Markdown);
+        let pdf_bytes = md_doc.pdf_bytes().expect("hayro exposes converted pdf bytes");
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+
+        // Re-opening the exported bytes as a native PDF succeeds cleanly.
+        let reopened = engine
+            .open_bytes(pdf_bytes.to_vec(), "notes.pdf", None)
+            .expect("reopen exported pdf");
+        assert_eq!(reopened.source_format(), SourceFormat::Pdf);
+        assert_eq!(reopened.page_count(), md_doc.page_count());
+
+        // When PDFium is available, verify imported formats retain PDF bytes while native PDFs do not.
+        if let Ok(pdfium_engine) = PdfEngine::pdfium_only() {
+            let imported = pdfium_engine
+                .open_bytes(b"# PDFium import\n\nBody text.".to_vec(), "guide.md", None)
+                .expect("open markdown on pdfium");
+            assert_eq!(imported.source_format(), SourceFormat::Markdown);
+            let exported = imported
+                .pdf_bytes()
+                .expect("pdfium retains converted pdf bytes for non-PDF inputs");
+            assert!(exported.starts_with(b"%PDF-"));
+
+            let native_pdf = pdfium_engine
+                .open_bytes(exported.to_vec(), "guide.pdf", None)
+                .expect("open native pdf on pdfium");
+            assert_eq!(native_pdf.source_format(), SourceFormat::Pdf);
+            assert!(
+                native_pdf.pdf_bytes().is_none(),
+                "native PDF on PDFium must not retain a duplicate Vec<u8>"
+            );
+        }
     }
 }

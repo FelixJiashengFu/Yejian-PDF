@@ -1232,6 +1232,48 @@ impl WebReaderApp {
         ctx.request_repaint();
     }
 
+    fn download_converted_pdf(&mut self, ctx: &egui::Context) {
+        let Some(open_doc) = self.doc.as_ref() else {
+            return;
+        };
+        if open_doc.doc.source_format() == yejian_core::SourceFormat::Pdf {
+            return;
+        }
+        let Some(pdf_bytes) = open_doc.doc.pdf_bytes() else {
+            return;
+        };
+        let stem = open_doc.doc.title();
+        let filename = if stem.is_empty() {
+            "document.pdf".to_string()
+        } else {
+            format!("{stem}.pdf")
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            match platform::download(&filename, pdf_bytes, "application/pdf") {
+                Ok(()) => {
+                    let msg = crate::trf!(
+                        "已下载转换后的 PDF：{filename}",
+                        "Downloaded converted PDF: {filename}"
+                    );
+                    self.toast(ctx, msg);
+                }
+                Err(err) => {
+                    self.toast_error(ctx, format!("{err:?}"));
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = pdf_bytes;
+            let msg = crate::trf!(
+                "已准备好 PDF：{filename}（开发模式已跳过浏览器下载）",
+                "Prepared PDF: {filename} (download skipped in native dev build)"
+            );
+            self.toast(ctx, msg);
+        }
+    }
+
     fn finish_web_pdf_download(
         &mut self,
         ctx: &egui::Context,
@@ -3750,6 +3792,21 @@ impl WebReaderApp {
                         {
                             self.close_document();
                         }
+                        if self.doc.as_ref().is_some_and(|d| {
+                            d.doc.source_format() != yejian_core::SourceFormat::Pdf
+                                && d.doc.pdf_bytes().is_some()
+                        }) && glass_ui::icon_button(
+                            ui,
+                            IconKind::Download,
+                            tr("下载 PDF", "Download PDF"),
+                            false,
+                            palette,
+                            btn_size,
+                        )
+                        .clicked()
+                        {
+                            self.download_converted_pdf(ui.ctx());
+                        }
                         if glass_ui::icon_button(
                             ui,
                             IconKind::Print,
@@ -5269,8 +5326,8 @@ impl WebReaderApp {
         ui.add_space(14.0);
         ui.label(
             RichText::new(tr(
-                "缩放：双指捏合、触控板捏合、Ctrl/⌘ + 滚轮，或 Ctrl/⌘ + +/-/0。\n隐私保护：PDF 完全在您的设备上本地渲染，不会上传至服务器。",
-                "Zoom: pinch with two fingers or a trackpad, Ctrl/⌘ + wheel, or Ctrl/⌘ + +/-/0.\nPrivacy: PDFs render privately on this device and are never uploaded.",
+                "缩放：双指捏合、触控板捏合、Ctrl/⌘ + 滚轮，或 Ctrl/⌘ + +/-/0。\n隐私保护：所有打开的文档均在您的设备上本地渲染，不会上传至服务器。",
+                "Zoom: pinch with two fingers or a trackpad, Ctrl/⌘ + wheel, or Ctrl/⌘ + +/-/0.\nPrivacy: All opened documents render locally on this device and are never uploaded to a server.",
             ))
             .size(11.5)
             .color(palette.text_muted),

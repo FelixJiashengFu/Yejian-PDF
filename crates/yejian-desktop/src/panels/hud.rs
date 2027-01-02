@@ -26,6 +26,7 @@ pub struct TopBarAnchors {
 pub enum ChromeAction {
     OpenFileDialog,
     OpenPrint,
+    SaveAsPdf,
     /// Fold the brand capsule down to the seal, or unfold it.
     ToggleBrandCollapsed,
     /// Enter or leave handwriting mode.
@@ -173,10 +174,19 @@ pub fn show_top_bar(
                         ui.set_height(32.0);
                         for (idx, t) in tabs.iter().enumerate() {
                             let is_active = idx == active_tab_idx;
-                            let short_name = truncate_label(&t.title(), 18);
-                            if glass_ui::lens_chip(ui, &short_name, is_active, palette, 28.0)
-                                .on_hover_text(t.title())
-                                .clicked()
+                            let format_label = t.doc.source_format().label();
+                            let short_name = truncate_label(&t.doc.title(), 18);
+                            let tooltip = format!("{} ({})", t.title(), format_label);
+                            if glass_ui::lens_chip_with_badge(
+                                ui,
+                                &short_name,
+                                format_label,
+                                is_active,
+                                palette,
+                                28.0,
+                            )
+                            .on_hover_text(tooltip)
+                            .clicked()
                             {
                                 actions.push(ChromeAction::SelectTab(idx));
                             }
@@ -619,6 +629,7 @@ pub fn show_more_tools_popover(
     open: &mut bool,
     anchor: Option<Rect>,
     has_doc: bool,
+    can_save_as_pdf: bool,
     toolkit_open: bool,
     focus_ruler_open: bool,
     is_dual_spread: bool,
@@ -648,6 +659,33 @@ pub fn show_more_tools_popover(
             floating_glass(ui, palette, 16.0, Margin::same(8), |ui| {
                 ui.set_width(popover_w - 16.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
+
+                let save_pdf_tip = if can_save_as_pdf {
+                    crate::i18n::tr(
+                        "将当前已转换的文档直接另存为 PDF",
+                        "Save the converted document directly as a PDF",
+                    )
+                } else {
+                    crate::i18n::tr(
+                        "打开非 PDF 文档后可另存为 PDF",
+                        "Open a non-PDF document to save as PDF",
+                    )
+                };
+                if more_tool_row(
+                    ui,
+                    IconKind::Download,
+                    crate::i18n::tr("另存为 PDF", "Save as PDF"),
+                    "",
+                    false,
+                    can_save_as_pdf,
+                    palette,
+                )
+                .on_hover_text(save_pdf_tip)
+                .clicked()
+                {
+                    actions.push(ChromeAction::SaveAsPdf);
+                    *open = false;
+                }
 
                 if more_tool_row(
                     ui,
@@ -835,6 +873,9 @@ fn more_tool_row(
     }
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if enabled {
+        glass_ui::focus_ring(ui, &resp, rect, 10.0, palette);
     }
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label)

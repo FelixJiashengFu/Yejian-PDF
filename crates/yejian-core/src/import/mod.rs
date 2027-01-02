@@ -19,10 +19,13 @@ use std::path::Path;
 use fonts::FontBook;
 pub use fonts::KAI as KAI_FONT;
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{ImportErrorKind, Result, YejianError};
 
 /// What a file is, by content first and by name second.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum SourceFormat {
     Pdf,
     Epub,

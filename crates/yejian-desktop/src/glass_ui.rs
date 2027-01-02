@@ -304,6 +304,75 @@ pub fn lens_chip(
     resp
 }
 
+/// Selectable capsule with a compact format badge pill beside the label.
+pub fn lens_chip_with_badge(
+    ui: &mut Ui,
+    label: &str,
+    badge: &str,
+    selected: bool,
+    palette: &YejianPalette,
+    height: f32,
+) -> Response {
+    let font = FontId::proportional((height * 0.46).clamp(11.0, 13.5));
+    let fg = if selected {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    let badge_galley = ui.painter().layout_no_wrap(
+        badge.to_string(),
+        FontId::proportional(9.0),
+        palette.accent,
+    );
+    let pad = (height * 0.38).clamp(8.0, 12.0);
+    let gap = 6.0;
+    let badge_w = badge_galley.size().x + 8.0;
+    let badge_h = 15.0;
+    let total_w = pad + galley.size().x + gap + badge_w + pad;
+    let (rect, resp) = ui.allocate_exact_size(vec2(total_w, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (sx, sy, shown) = wobble(ui, &resp, selected);
+        let (light, at) = press_light(ui.ctx(), &resp);
+        if shown > 0.01 {
+            let body = scaled(rect, sx, sy);
+            let glass = palette
+                .glass(Surface::Lens)
+                .radius(body.height() * 0.5)
+                .opacity(shown * if selected { 1.0 } else { 0.5 })
+                .elevation(if selected { 0.7 } else { 0.0 })
+                .lit(light, at);
+            ui.painter().add(glass.shape(ui.ctx(), body));
+        }
+        let c = if resp.hovered() {
+            palette.text_primary
+        } else {
+            fg
+        };
+        let label_x = rect.left() + pad;
+        let label_w = galley.size().x;
+        ui.painter().galley(
+            pos2(label_x, rect.center().y - galley.size().y * 0.5),
+            galley,
+            c,
+        );
+        let badge_rect = Rect::from_center_size(
+            pos2(label_x + label_w + gap + badge_w * 0.5, rect.center().y),
+            vec2(badge_w, badge_h),
+        );
+        ui.painter()
+            .rect_filled(badge_rect, 4.5, palette.accent.gamma_multiply(0.13));
+        ui.painter().galley(
+            badge_rect.center() - badge_galley.size() * 0.5,
+            badge_galley,
+            palette.accent,
+        );
+    }
+    let accessible = format!("{label} ({badge})");
+    label_button(ui, &resp, &accessible, selected, palette);
+    resp
+}
+
 pub(crate) const BUTTON_HEIGHT: f32 = 30.0;
 
 /// Text button on glass. `primary` is tinted accent glass, otherwise clear glass.
