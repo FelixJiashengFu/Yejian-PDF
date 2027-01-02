@@ -622,6 +622,14 @@ pub struct PasswordModalState {
     pub focus_requested: bool,
 }
 
+/// Active progress snapshot for a running PDF Toolbox job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolkitProgressState {
+    pub completed: usize,
+    pub total: usize,
+    pub stage: crate::worker::ToolkitProgressStage,
+}
+
 /// PDF Toolbox modal state (`Ctrl/Cmd+K`).
 #[derive(Debug, Clone)]
 pub struct ToolkitModalState {
@@ -640,6 +648,8 @@ pub struct ToolkitModalState {
     pub export_format: ImageOutputFormat,
     pub export_include_scene: bool,
     pub last_request_id: u64,
+    pub progress: Option<ToolkitProgressState>,
+    pub cancelling: bool,
     pub last_outcome: Option<ToolkitOutcome>,
     pub inspected_info: Option<DetailedPdfInfo>,
 }
@@ -662,6 +672,8 @@ impl Default for ToolkitModalState {
             export_format: ImageOutputFormat::Png,
             export_include_scene: true,
             last_request_id: 0,
+            progress: None,
+            cancelling: false,
             last_outcome: None,
             inspected_info: None,
         }

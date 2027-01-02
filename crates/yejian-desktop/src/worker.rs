@@ -15,15 +15,17 @@ use image::RgbaImage;
 use yejian_core::search::{ReaderHit, ReaderSearch};
 use yejian_core::{
     AnnotationMutation, AnnotationStore, BACKGROUNDS, DetailedPdfInfo, DocumentAnnotations,
-    DocumentMemory, DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, OutlineNode,
-    PageLink, PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore, RenderPageRequest,
-    RenderTileRequest, SearchOptions, SplitMode, ThemeRenderOptions,
-    ToolkitOutputSummary, YejianDocument, YejianError, ImportErrorKind, compose_page_on_scene, encode_image,
-    extract_pages, inspect_pdf_details, merge_pdfs, parse_page_ranges, render_background,
-    render_custom_background, rotate_pages_and_save, split_pdf,
+    DocumentMemory, DocumentMemoryPatch, GlobalPreferencesPatch, ImageOutputFormat, ImportErrorKind,
+    OutlineNode, PageLink, PageSizePt, PageTextData, PdfEngine, ReadingMemoryStore,
+    RenderPageRequest, RenderTileRequest, SearchOptions, SplitMode, ThemeRenderOptions,
+    ToolkitOutputSummary, YejianDocument, YejianError, atomic_write_file, compose_page_on_scene,
+    encode_image, extract_pages_with_progress, inspect_pdf_details, merge_pdfs_with_progress,
+    parse_page_ranges, render_background, render_custom_background,
+    rotate_pages_and_save_with_progress, split_pdf_with_progress,
 };
 
 use crate::cache::{BackgroundCacheKey, PageCacheKey, ThumbCacheKey, TileCacheKey};
+use crate::i18n::ToolkitErrorKind;
 
 /// Lexically normalize a document path without blocking on filesystem metadata calls.
 /// Relative paths are anchored against the current working directory when available.
@@ -129,6 +131,17 @@ pub enum ToolkitRequest {
     },
 }
 
+/// Stage reported by `WorkerEvent::ToolkitProgress` so the UI can localize live progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolkitProgressStage {
+    Extracting,
+    Splitting,
+    Merging,
+    Rotating,
+    Exporting,
+    Inspecting,
+}
+
 /// Completed toolkit operation outcome.
 #[derive(Debug, Clone)]
 pub enum ToolkitOutcome {
@@ -146,7 +159,11 @@ pub enum ToolkitOutcome {
         format: ImageOutputFormat,
     },
     Inspected(Box<DetailedPdfInfo>),
-    Error(String),
+    Cancelled {
+        completed_count: usize,
+        output_dir: Option<PathBuf>,
+    },
+    Error(ToolkitErrorKind),
 }
 
 /// Work item submitted to the background render pool.
@@ -199,6 +216,7 @@ pub enum WorkerJob {
     Toolkit {
         request_id: u64,
         request: ToolkitRequest,
+        cancel: Arc<AtomicBool>,
     },
     RenderPrintPreview {
         request_id: u64,
@@ -285,6 +303,12 @@ pub enum WorkerEvent {
         page: u32,
         text: Option<PageTextData>,
         links: Vec<PageLink>,
+    },
+    ToolkitProgress {
+        request_id: u64,
+        completed: usize,
+        total: usize,
+        stage: ToolkitProgressStage,
     },
     ToolkitDone {
         request_id: u64,
@@ -410,6 +434,7 @@ pub struct RenderWorkerPool {
     in_flight_opens: HashSet<PathBuf>,
     in_flight_searches: HashMap<u64, u64>,
     in_flight_toolkit: bool,
+    toolkit_cancels: HashMap<u64, Arc<AtomicBool>>,
     in_flight_annotation_persist: bool,
 }
 
@@ -504,6 +529,7 @@ impl RenderWorkerPool {
             in_flight_opens: HashSet::new(),
             in_flight_searches: HashMap::new(),
             in_flight_toolkit: false,
+            toolkit_cancels: HashMap::new(),
             in_flight_annotation_persist: false,
         }
     }
@@ -735,14 +761,41 @@ impl RenderWorkerPool {
     }
 
     pub fn submit_toolkit(&mut self, request_id: u64, request: ToolkitRequest) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.toolkit_cancels.insert(request_id, Arc::clone(&cancel));
         self.in_flight_toolkit = true;
         self.enqueue_batch(
             JobPriority::Normal,
             WorkerJob::Toolkit {
                 request_id,
                 request,
+                cancel,
             },
         );
+    }
+
+    pub fn cancel_toolkit(&mut self, request_id: u64) {
+        if let Some(flag) = self.toolkit_cancels.get(&request_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        let mut removed_queued = false;
+        if let Ok(mut queue) = self.batch_queue.0.lock() {
+            let before = queue.normal.len();
+            queue.normal.retain(|job| {
+                !matches!(job, WorkerJob::Toolkit { request_id: id, .. } if *id == request_id)
+            });
+            removed_queued = queue.normal.len() < before;
+        }
+        if removed_queued {
+            let _ = self.tx.send(WorkerEvent::ToolkitDone {
+                request_id,
+                outcome: ToolkitOutcome::Cancelled {
+                    completed_count: 0,
+                    output_dir: None,
+                },
+            });
+            self.ctx.request_repaint();
+        }
     }
 
     /// Submit a non-blocking print preview render onto the interactive worker lane.
@@ -1317,8 +1370,10 @@ impl RenderWorkerPool {
                 WorkerEvent::PageTextAndLinksReady { doc_id, page, .. } => {
                     self.in_flight_text_links.remove(&(*doc_id, *page));
                 }
-                WorkerEvent::ToolkitDone { .. } => {
-                    self.in_flight_toolkit = false;
+                WorkerEvent::ToolkitProgress { .. } => {}
+                WorkerEvent::ToolkitDone { request_id, .. } => {
+                    self.toolkit_cancels.remove(request_id);
+                    self.in_flight_toolkit = !self.toolkit_cancels.is_empty();
                 }
                 WorkerEvent::PrintPreviewReady { .. }
                 | WorkerEvent::PrintPreviewFailed { .. }
@@ -1369,6 +1424,11 @@ impl RenderWorkerPool {
     #[cfg(test)]
     pub fn is_search_busy(&self) -> bool {
         !self.in_flight_searches.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn inject_event_for_test(&self, event: WorkerEvent) {
+        let _ = self.tx.send(event);
     }
 
     fn enqueue_interactive(&mut self, priority: JobPriority, job: WorkerJob) {
@@ -1493,6 +1553,9 @@ impl RenderWorkerPool {
 impl Drop for RenderWorkerPool {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
+        for flag in self.toolkit_cancels.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
         if let Ok(mut latest) = self.latest_search_req.lock() {
             latest.clear();
         }
@@ -1792,8 +1855,9 @@ fn worker_loop(
             WorkerJob::Toolkit {
                 request_id,
                 request,
+                cancel,
             } => {
-                let outcome = execute_toolkit_request(request);
+                let outcome = execute_toolkit_request(request_id, request, &cancel, &tx, &ctx);
                 Some(WorkerEvent::ToolkitDone {
                     request_id,
                     outcome,
@@ -1949,41 +2013,158 @@ fn worker_loop(
     }
 }
 
-fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
+pub(crate) fn classify_toolkit_error(err: &YejianError) -> ToolkitErrorKind {
+    match err {
+        YejianError::InvalidPageRange { .. } | YejianError::PageOutOfRange { .. } => {
+            ToolkitErrorKind::InvalidPageRange
+        }
+        YejianError::PasswordRequired | YejianError::InvalidPassword => {
+            ToolkitErrorKind::EncryptedPdf
+        }
+        YejianError::InvalidPdf(_) => ToolkitErrorKind::UnreadablePdf,
+        YejianError::Import { kind, .. } => ToolkitErrorKind::Import(*kind),
+        YejianError::ProtectedBook => ToolkitErrorKind::ProtectedBook,
+        YejianError::PathDenied { .. } => ToolkitErrorKind::PathDenied,
+        YejianError::Image(_) | YejianError::Backend(_) => ToolkitErrorKind::ImageEncodeFailed,
+        YejianError::Io(io_err) => match io_err.kind() {
+            std::io::ErrorKind::NotFound => ToolkitErrorKind::FileNotFound,
+            std::io::ErrorKind::PermissionDenied => ToolkitErrorKind::PermissionDenied,
+            std::io::ErrorKind::ReadOnlyFilesystem | std::io::ErrorKind::AlreadyExists => {
+                ToolkitErrorKind::OutputWriteFailed
+            }
+            _ => ToolkitErrorKind::OutputWriteFailed,
+        },
+        YejianError::Toolkit(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("encrypted") || lower.contains("password") {
+                ToolkitErrorKind::EncryptedPdf
+            } else if lower.contains("empty")
+                || lower.contains("at least one")
+                || lower.contains("no pages")
+            {
+                ToolkitErrorKind::EmptyInput
+            } else if lower.contains("failed to write")
+                || lower.contains("failed to save")
+                || lower.contains("failed to serialize")
+                || lower.contains("create")
+            {
+                ToolkitErrorKind::OutputWriteFailed
+            } else if lower.contains("load")
+                || lower.contains("missing pdf")
+                || lower.contains("missing catalog")
+                || lower.contains("missing pages")
+            {
+                ToolkitErrorKind::UnreadablePdf
+            } else {
+                ToolkitErrorKind::Unexpected
+            }
+        }
+        _ => ToolkitErrorKind::Unexpected,
+    }
+}
+
+fn classify_io_write_error(err: &std::io::Error) -> ToolkitErrorKind {
+    match err.kind() {
+        std::io::ErrorKind::PermissionDenied => ToolkitErrorKind::PermissionDenied,
+        _ => ToolkitErrorKind::OutputWriteFailed,
+    }
+}
+
+fn emit_toolkit_progress(
+    tx: &Sender<WorkerEvent>,
+    ctx: &egui::Context,
+    request_id: u64,
+    completed: usize,
+    total: usize,
+    stage: ToolkitProgressStage,
+) {
+    let _ = tx.send(WorkerEvent::ToolkitProgress {
+        request_id,
+        completed,
+        total,
+        stage,
+    });
+    ctx.request_repaint();
+}
+
+fn execute_toolkit_request(
+    request_id: u64,
+    req: ToolkitRequest,
+    cancel: &AtomicBool,
+    tx: &Sender<WorkerEvent>,
+    ctx: &egui::Context,
+) -> ToolkitOutcome {
+    if cancel.load(Ordering::SeqCst) {
+        return ToolkitOutcome::Cancelled {
+            completed_count: 0,
+            output_dir: None,
+        };
+    }
+
     match req {
         ToolkitRequest::Extract {
             input,
             output,
             page_spec,
-        } => match extract_pages(&input, &output, &page_spec) {
-            Ok(summary) => ToolkitOutcome::SingleOutput {
-                title: crate::trf!("已提取页面（{}）", "Extracted pages ({})", page_spec),
-                summary,
-            },
-            Err(e) => ToolkitOutcome::Error(e.to_string()),
-        },
+        } => {
+            emit_toolkit_progress(tx, ctx, request_id, 0, 1, ToolkitProgressStage::Extracting);
+            match extract_pages_with_progress(&input, &output, &page_spec, cancel, |c, t| {
+                emit_toolkit_progress(tx, ctx, request_id, c, t, ToolkitProgressStage::Extracting);
+            }) {
+                Ok(summary) => ToolkitOutcome::SingleOutput {
+                    title: crate::trf!("已提取页面（{}）", "Extracted pages ({})", page_spec),
+                    summary,
+                },
+                Err(YejianError::Cancelled) => ToolkitOutcome::Cancelled {
+                    completed_count: 0,
+                    output_dir: None,
+                },
+                Err(e) => ToolkitOutcome::Error(classify_toolkit_error(&e)),
+            }
+        }
         ToolkitRequest::Split {
             input,
             output_dir,
             mode,
-        } => match split_pdf(&input, &output_dir, mode) {
-            Ok(summaries) => ToolkitOutcome::MultiOutput {
-                title: crate::trf!(
-                    "已拆分为 {} 个 PDF 文件",
-                    "Split into {} PDF files",
-                    summaries.len()
-                ),
-                summaries,
-            },
-            Err(e) => ToolkitOutcome::Error(e.to_string()),
-        },
+        } => {
+            let mut completed_parts = 0usize;
+            emit_toolkit_progress(tx, ctx, request_id, 0, 0, ToolkitProgressStage::Splitting);
+            match split_pdf_with_progress(&input, &output_dir, mode, cancel, |c, t| {
+                completed_parts = c;
+                emit_toolkit_progress(tx, ctx, request_id, c, t, ToolkitProgressStage::Splitting);
+            }) {
+                Ok(summaries) => ToolkitOutcome::MultiOutput {
+                    title: crate::trf!(
+                        "已拆分为 {} 个 PDF 文件",
+                        "Split into {} PDF files",
+                        summaries.len()
+                    ),
+                    summaries,
+                },
+                Err(YejianError::Cancelled) => ToolkitOutcome::Cancelled {
+                    completed_count: completed_parts,
+                    output_dir: (completed_parts > 0).then_some(output_dir),
+                },
+                Err(e) => ToolkitOutcome::Error(classify_toolkit_error(&e)),
+            }
+        }
         ToolkitRequest::Merge {
             inputs,
             output,
             add_bookmarks,
         } => {
             let refs: Vec<&std::path::Path> = inputs.iter().map(PathBuf::as_path).collect();
-            match merge_pdfs(&refs, &output, add_bookmarks) {
+            emit_toolkit_progress(
+                tx,
+                ctx,
+                request_id,
+                0,
+                inputs.len(),
+                ToolkitProgressStage::Merging,
+            );
+            match merge_pdfs_with_progress(&refs, &output, add_bookmarks, cancel, |c, t| {
+                emit_toolkit_progress(tx, ctx, request_id, c, t, ToolkitProgressStage::Merging);
+            }) {
                 Ok(summary) => ToolkitOutcome::SingleOutput {
                     title: crate::trf!(
                         "已将 {} 份文件合并为一个 PDF",
@@ -1992,7 +2173,11 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
                     ),
                     summary,
                 },
-                Err(e) => ToolkitOutcome::Error(e.to_string()),
+                Err(YejianError::Cancelled) => ToolkitOutcome::Cancelled {
+                    completed_count: 0,
+                    output_dir: None,
+                },
+                Err(e) => ToolkitOutcome::Error(classify_toolkit_error(&e)),
             }
         }
         ToolkitRequest::Rotate {
@@ -2000,16 +2185,39 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             output,
             page_spec,
             delta_degrees,
-        } => match rotate_pages_and_save(&input, &output, page_spec.as_deref(), delta_degrees) {
-            Ok(summary) => ToolkitOutcome::SingleOutput {
-                title: crate::trf!(
-                    "已旋转 {delta_degrees}° 并保存",
-                    "Rotated {delta_degrees}° and saved"
-                ),
-                summary,
-            },
-            Err(e) => ToolkitOutcome::Error(e.to_string()),
-        },
+        } => {
+            emit_toolkit_progress(tx, ctx, request_id, 0, 0, ToolkitProgressStage::Rotating);
+            match rotate_pages_and_save_with_progress(
+                &input,
+                &output,
+                page_spec.as_deref(),
+                delta_degrees,
+                cancel,
+                |c, t| {
+                    emit_toolkit_progress(
+                        tx,
+                        ctx,
+                        request_id,
+                        c,
+                        t,
+                        ToolkitProgressStage::Rotating,
+                    );
+                },
+            ) {
+                Ok(summary) => ToolkitOutcome::SingleOutput {
+                    title: crate::trf!(
+                        "已旋转 {delta_degrees}° 并保存",
+                        "Rotated {delta_degrees}° and saved"
+                    ),
+                    summary,
+                },
+                Err(YejianError::Cancelled) => ToolkitOutcome::Cancelled {
+                    completed_count: 0,
+                    output_dir: None,
+                },
+                Err(e) => ToolkitOutcome::Error(classify_toolkit_error(&e)),
+            }
+        }
         ToolkitRequest::ExportImages {
             doc,
             page_spec,
@@ -2024,13 +2232,10 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
             let total = doc.page_count();
             let pages = match parse_page_ranges(&page_spec, total) {
                 Ok(p) => p,
-                Err(e) => return ToolkitOutcome::Error(e.to_string()),
+                Err(e) => return ToolkitOutcome::Error(classify_toolkit_error(&e)),
             };
             if let Err(e) = std::fs::create_dir_all(&output_dir) {
-                return ToolkitOutcome::Error(crate::trf!(
-                    "无法创建输出目录: {e}",
-                    "Could not create output folder: {e}"
-                ));
+                return ToolkitOutcome::Error(classify_io_write_error(&e));
             }
             let stem = std::path::Path::new(doc.file_name())
                 .file_stem()
@@ -2038,11 +2243,32 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
                 .unwrap_or_else(|| "page".to_string());
             let scale = (dpi.clamp(72, 600) as f32) / 72.0;
             let ext = format.as_str();
+            let page_total = pages.len();
             let mut count = 0usize;
+            emit_toolkit_progress(
+                tx,
+                ctx,
+                request_id,
+                0,
+                page_total,
+                ToolkitProgressStage::Exporting,
+            );
             for p in pages {
+                if cancel.load(Ordering::SeqCst) {
+                    return ToolkitOutcome::Cancelled {
+                        completed_count: count,
+                        output_dir: (count > 0).then_some(output_dir),
+                    };
+                }
                 let req = RenderPageRequest::at_scale(p, scale);
                 match doc.render_page_themed(&req, &theme) {
                     Ok(bmp) => {
+                        if cancel.load(Ordering::SeqCst) {
+                            return ToolkitOutcome::Cancelled {
+                                completed_count: count,
+                                output_dir: (count > 0).then_some(output_dir),
+                            };
+                        }
                         let final_img = if let Some(bg) = include_scene_bg {
                             compose_page_on_scene(&bmp.image, bg, dim_percent, blur_px)
                         } else {
@@ -2050,20 +2276,30 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
                         };
                         match encode_image(&final_img, format) {
                             Ok(enc) => {
+                                if cancel.load(Ordering::SeqCst) {
+                                    return ToolkitOutcome::Cancelled {
+                                        completed_count: count,
+                                        output_dir: (count > 0).then_some(output_dir),
+                                    };
+                                }
                                 let out_path = output_dir.join(format!("{stem}_p{p:03}.{ext}"));
-                                if let Err(e) = std::fs::write(&out_path, &enc.bytes) {
-                                    return ToolkitOutcome::Error(crate::trf!(
-                                        "写入 {} 失败: {e}",
-                                        "Could not write {}: {e}",
-                                        out_path.display()
-                                    ));
+                                if let Err(e) = atomic_write_file(&out_path, &enc.bytes) {
+                                    return ToolkitOutcome::Error(classify_toolkit_error(&e));
                                 }
                                 count += 1;
+                                emit_toolkit_progress(
+                                    tx,
+                                    ctx,
+                                    request_id,
+                                    count,
+                                    page_total,
+                                    ToolkitProgressStage::Exporting,
+                                );
                             }
-                            Err(e) => return ToolkitOutcome::Error(e.to_string()),
+                            Err(e) => return ToolkitOutcome::Error(classify_toolkit_error(&e)),
                         }
                     }
-                    Err(e) => return ToolkitOutcome::Error(e.to_string()),
+                    Err(e) => return ToolkitOutcome::Error(classify_toolkit_error(&e)),
                 }
             }
             ToolkitOutcome::ExportedImages {
@@ -2072,10 +2308,29 @@ fn execute_toolkit_request(req: ToolkitRequest) -> ToolkitOutcome {
                 format,
             }
         }
-        ToolkitRequest::Inspect { input } => match inspect_pdf_details(&input) {
-            Ok(info) => ToolkitOutcome::Inspected(Box::new(info)),
-            Err(e) => ToolkitOutcome::Error(e.to_string()),
-        },
+        ToolkitRequest::Inspect { input } => {
+            emit_toolkit_progress(tx, ctx, request_id, 0, 1, ToolkitProgressStage::Inspecting);
+            match inspect_pdf_details(&input) {
+                Ok(info) => {
+                    if cancel.load(Ordering::SeqCst) {
+                        return ToolkitOutcome::Cancelled {
+                            completed_count: 0,
+                            output_dir: None,
+                        };
+                    }
+                    emit_toolkit_progress(
+                        tx,
+                        ctx,
+                        request_id,
+                        1,
+                        1,
+                        ToolkitProgressStage::Inspecting,
+                    );
+                    ToolkitOutcome::Inspected(Box::new(info))
+                }
+                Err(e) => ToolkitOutcome::Error(classify_toolkit_error(&e)),
+            }
+        }
     }
 }
 
@@ -2088,7 +2343,7 @@ mod tests {
     use crate::app::SAMPLE_PDF_BYTES;
     use crate::cache::{FROST_BACKDROP_WIDTH, make_frost_backdrop};
     use crate::state::{DocumentTab, PERSIST_DEBOUNCE, PersistenceDebouncer};
-    use yejian_core::{PageRotation, PdfEngine};
+    use yejian_core::{PageRotation, PdfEngine, merge_pdfs};
 
     /// Minimal valid 1-page RC4-128 encrypted PDF with user password `"yejian-test"`.
     const ENCRYPTED_PDF_BYTES: &[u8] = concat!(
@@ -3382,5 +3637,189 @@ mod tests {
             }
             _ => panic!("expected two AddInk mutations in FIFO order"),
         }
+    }
+
+    #[test]
+    fn classify_toolkit_error_maps_all_major_error_categories() {
+        assert_eq!(
+            classify_toolkit_error(&YejianError::InvalidPageRange {
+                spec: "99".to_string(),
+                reason: "out of range".to_string(),
+            }),
+            ToolkitErrorKind::InvalidPageRange
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::PageOutOfRange {
+                page: 5,
+                total_pages: 2,
+            }),
+            ToolkitErrorKind::InvalidPageRange
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::PasswordRequired),
+            ToolkitErrorKind::EncryptedPdf
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::InvalidPdf("bad header".to_string())),
+            ToolkitErrorKind::UnreadablePdf
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::import(ImportErrorKind::EmptyBook)),
+            ToolkitErrorKind::Import(ImportErrorKind::EmptyBook)
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::ProtectedBook),
+            ToolkitErrorKind::ProtectedBook
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::PathDenied {
+                path: "/etc/passwd".to_string(),
+            }),
+            ToolkitErrorKind::PathDenied
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::Image("encode failed".to_string())),
+            ToolkitErrorKind::ImageEncodeFailed
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing"
+            ))),
+            ToolkitErrorKind::FileNotFound
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "denied"
+            ))),
+            ToolkitErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::Toolkit("Cannot split an empty PDF".to_string())),
+            ToolkitErrorKind::EmptyInput
+        );
+        assert_eq!(
+            classify_toolkit_error(&YejianError::Toolkit(
+                "Failed to write output PDF".to_string()
+            )),
+            ToolkitErrorKind::OutputWriteFailed
+        );
+    }
+
+    #[test]
+    fn toolkit_progress_events_and_cooperative_cancellation_work() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "yejian_toolkit_worker_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let src_pdf = tmp_dir.join("sample.pdf");
+        std::fs::write(&src_pdf, SAMPLE_PDF_BYTES).unwrap();
+        let split_dir = tmp_dir.join("split_out");
+
+        let mut pool = RenderWorkerPool::new(egui::Context::default());
+        pool.submit_toolkit(
+            7,
+            ToolkitRequest::Split {
+                input: src_pdf.clone(),
+                output_dir: split_dir.clone(),
+                mode: SplitMode::SinglePages,
+            },
+        );
+        assert!(pool.is_toolkit_busy());
+
+        let mut progress_events = Vec::new();
+        let mut done_outcome = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && done_outcome.is_none() {
+            for ev in pool.drain_events() {
+                match ev {
+                    WorkerEvent::ToolkitProgress {
+                        request_id,
+                        completed,
+                        total,
+                        stage,
+                    } => {
+                        assert_eq!(request_id, 7);
+                        assert_eq!(stage, ToolkitProgressStage::Splitting);
+                        progress_events.push((completed, total));
+                    }
+                    WorkerEvent::ToolkitDone {
+                        request_id,
+                        outcome,
+                    } => {
+                        assert_eq!(request_id, 7);
+                        done_outcome = Some(outcome);
+                    }
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!pool.is_toolkit_busy());
+        assert!(
+            !progress_events.is_empty(),
+            "expected ToolkitProgress events during split"
+        );
+        assert!(matches!(
+            done_outcome,
+            Some(ToolkitOutcome::MultiOutput { .. })
+        ));
+
+        // Now test cancel_toolkit on a pre-cancelled direct execution via execute_toolkit_request
+        let cancel = AtomicBool::new(true);
+        let (tx, _rx) = mpsc::channel();
+        let outcome = execute_toolkit_request(
+            8,
+            ToolkitRequest::Inspect {
+                input: src_pdf.clone(),
+            },
+            &cancel,
+            &tx,
+            &egui::Context::default(),
+        );
+        assert!(matches!(
+            outcome,
+            ToolkitOutcome::Cancelled {
+                completed_count: 0,
+                output_dir: None
+            }
+        ));
+
+        // Test cancel_toolkit removes a queued job immediately when batch worker is shut down
+        {
+            let (lock, cvar) = &*pool.batch_queue;
+            let mut q = lock.lock().unwrap();
+            q.shutdown = true;
+            cvar.notify_all();
+        }
+        thread::sleep(Duration::from_millis(20));
+
+        pool.submit_toolkit(
+            9,
+            ToolkitRequest::Inspect {
+                input: src_pdf.clone(),
+            },
+        );
+        assert!(pool.is_toolkit_busy());
+        pool.cancel_toolkit(9);
+
+        let events = pool.drain_events();
+        assert!(!pool.is_toolkit_busy());
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            WorkerEvent::ToolkitDone {
+                request_id: 9,
+                outcome: ToolkitOutcome::Cancelled {
+                    completed_count: 0,
+                    output_dir: None
+                }
+            }
+        )));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -17,13 +17,17 @@ use yejian_core::{ImageOutputFormat, SplitMode};
 use crate::glass::Surface;
 use crate::state::{AppearanceState, DocumentTab, ToolkitModalState, ToolkitTab};
 use crate::style::YejianPalette;
-use crate::worker::{ToolkitOutcome, ToolkitRequest};
+use crate::worker::{ToolkitOutcome, ToolkitProgressStage, ToolkitRequest};
 
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum ToolkitUiAction {
     Close,
     Submit(ToolkitRequest),
+    OpenOutput(PathBuf),
+    RevealPath(PathBuf),
+    CopyPath(PathBuf),
+    Cancel,
 }
 
 pub fn show_toolkit_modal(
@@ -199,18 +203,14 @@ pub fn show_toolkit_modal(
                     ui.add_space(4.0);
                     glass_ui::hdivider(ui, palette);
                     if busy {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(16.0).color(palette.accent));
-                            ui.label(
-                                RichText::new(tr("正在后台处理…", "Processing in the background…"))
-                                    .color(palette.text_secondary),
-                            );
-                        });
+                        show_busy_footer(ui, modal, palette, &mut actions);
                     } else if let Some(outcome) = &modal.last_outcome {
                         egui::ScrollArea::vertical()
                             .id_salt("toolkit-outcome")
-                            .max_height(70.0)
-                            .show(ui, |ui| show_outcome_banner(ui, outcome, palette));
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                show_outcome_banner(ui, outcome, palette, &mut actions)
+                            });
                     } else if let Some(tab) = active_tab {
                         ui.horizontal(|ui| {
                             let (icon, _) =
@@ -955,7 +955,83 @@ fn show_inspect_tab(
     }
 }
 
-fn show_outcome_banner(ui: &mut Ui, outcome: &ToolkitOutcome, palette: &YejianPalette) {
+fn stage_label(stage: ToolkitProgressStage) -> &'static str {
+    match stage {
+        ToolkitProgressStage::Extracting => tr("正在提取页面…", "Extracting pages…"),
+        ToolkitProgressStage::Splitting => tr("正在拆分 PDF…", "Splitting PDF…"),
+        ToolkitProgressStage::Merging => tr("正在合并 PDF…", "Merging PDFs…"),
+        ToolkitProgressStage::Rotating => tr("正在旋转页面…", "Rotating pages…"),
+        ToolkitProgressStage::Exporting => tr("正在导出图片…", "Exporting images…"),
+        ToolkitProgressStage::Inspecting => tr("正在体检文档…", "Inspecting document…"),
+    }
+}
+
+fn show_busy_footer(
+    ui: &mut Ui,
+    modal: &ToolkitModalState,
+    palette: &YejianPalette,
+    actions: &mut Vec<ToolkitUiAction>,
+) {
+    let status_text = if modal.cancelling {
+        tr("正在取消…", "Cancelling…").to_string()
+    } else if let Some(progress) = modal.progress {
+        let stage = stage_label(progress.stage);
+        if progress.total > 0 {
+            format!(
+                "{stage} ({}/{})",
+                progress.completed.min(progress.total),
+                progress.total
+            )
+        } else {
+            stage.to_string()
+        }
+    } else {
+        tr("正在后台处理…", "Processing in the background…").to_string()
+    };
+
+    ui.vertical(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(egui::Spinner::new().size(15.0).color(palette.accent));
+            ui.label(
+                RichText::new(status_text)
+                    .size(12.0)
+                    .color(palette.text_secondary),
+            );
+            let cancel_label = if modal.cancelling {
+                tr("正在取消…", "Cancelling…")
+            } else {
+                tr("取消", "Cancel")
+            };
+            if ui
+                .add_enabled_ui(!modal.cancelling, |ui| {
+                    glass_ui::button(ui, cancel_label, false, palette)
+                })
+                .inner
+                .clicked()
+            {
+                actions.push(ToolkitUiAction::Cancel);
+            }
+        });
+        ui.add_space(6.0);
+        let bar = match modal.progress {
+            Some(progress) if progress.total > 0 => {
+                let frac = (progress.completed as f32 / progress.total as f32).clamp(0.0, 1.0);
+                egui::ProgressBar::new(frac).desired_height(6.0)
+            }
+            _ => egui::ProgressBar::new(0.0)
+                .animate(true)
+                .desired_height(6.0),
+        };
+        ui.add(bar);
+    });
+}
+
+fn show_outcome_banner(
+    ui: &mut Ui,
+    outcome: &ToolkitOutcome,
+    palette: &YejianPalette,
+    actions: &mut Vec<ToolkitUiAction>,
+) {
     match outcome {
         ToolkitOutcome::SingleOutput { title, summary } => {
             ui.label(
@@ -974,6 +1050,32 @@ fn show_outcome_banner(ui: &mut Ui, outcome: &ToolkitOutcome, palette: &YejianPa
                 .size(11.5)
                 .color(palette.text_secondary),
             );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if glass_ui::button(
+                    ui,
+                    tr("在页间中打开", "Open in Yejian"),
+                    true,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ToolkitUiAction::OpenOutput(summary.output_path.clone()));
+                }
+                if glass_ui::button(
+                    ui,
+                    tr("在文件夹中显示", "Reveal in folder"),
+                    false,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ToolkitUiAction::RevealPath(summary.output_path.clone()));
+                }
+                if glass_ui::button(ui, tr("复制路径", "Copy path"), false, palette).clicked() {
+                    actions.push(ToolkitUiAction::CopyPath(summary.output_path.clone()));
+                }
+            });
         }
         ToolkitOutcome::MultiOutput { title, summaries } => {
             ui.label(
@@ -981,9 +1083,11 @@ fn show_outcome_banner(ui: &mut Ui, outcome: &ToolkitOutcome, palette: &YejianPa
                     .color(palette.success)
                     .strong(),
             );
-            if let Some(first) = summaries.first()
-                && let Some(dir) = first.output_path.parent()
-            {
+            let output_dir = summaries
+                .first()
+                .and_then(|first| first.output_path.parent())
+                .map(PathBuf::from);
+            if let Some(dir) = &output_dir {
                 ui.label(
                     RichText::new(crate::trf!(
                         "输出目录：{}",
@@ -994,6 +1098,37 @@ fn show_outcome_banner(ui: &mut Ui, outcome: &ToolkitOutcome, palette: &YejianPa
                     .color(palette.text_secondary),
                 );
             }
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(first) = summaries.first()
+                    && glass_ui::button(
+                        ui,
+                        tr("打开第一个 PDF", "Open first PDF"),
+                        true,
+                        palette,
+                    )
+                    .clicked()
+                {
+                    actions.push(ToolkitUiAction::OpenOutput(first.output_path.clone()));
+                }
+                if let Some(dir) = &output_dir {
+                    if glass_ui::button(ui, tr("打开目录", "Reveal folder"), false, palette)
+                        .clicked()
+                    {
+                        actions.push(ToolkitUiAction::RevealPath(dir.clone()));
+                    }
+                    if glass_ui::button(
+                        ui,
+                        tr("复制目录路径", "Copy folder path"),
+                        false,
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        actions.push(ToolkitUiAction::CopyPath(dir.clone()));
+                    }
+                }
+            });
         }
         ToolkitOutcome::ExportedImages {
             output_dir,
@@ -1014,6 +1149,22 @@ fn show_outcome_banner(ui: &mut Ui, outcome: &ToolkitOutcome, palette: &YejianPa
                     .size(11.5)
                     .color(palette.text_secondary),
             );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if glass_ui::button(ui, tr("打开目录", "Reveal folder"), true, palette).clicked() {
+                    actions.push(ToolkitUiAction::RevealPath(output_dir.clone()));
+                }
+                if glass_ui::button(
+                    ui,
+                    tr("复制目录路径", "Copy folder path"),
+                    false,
+                    palette,
+                )
+                .clicked()
+                {
+                    actions.push(ToolkitUiAction::CopyPath(output_dir.clone()));
+                }
+            });
         }
         ToolkitOutcome::Inspected(info) => {
             ui.label(
@@ -1027,9 +1178,51 @@ fn show_outcome_banner(ui: &mut Ui, outcome: &ToolkitOutcome, palette: &YejianPa
                 .color(palette.success),
             );
         }
-        ToolkitOutcome::Error(err) => {
+        ToolkitOutcome::Cancelled {
+            completed_count,
+            output_dir,
+        } => {
+            let msg = if *completed_count > 0 {
+                crate::trf!(
+                    "已取消操作（已写入 {completed_count} 个文件）",
+                    "Operation cancelled ({completed_count} files written)"
+                )
+            } else {
+                tr("已取消操作。", "Operation cancelled.").to_string()
+            };
             ui.label(
-                RichText::new(crate::trf!("操作失败：{err}", "Failed: {err}"))
+                RichText::new(msg)
+                    .color(palette.accent_warm)
+                    .size(12.0)
+                    .strong(),
+            );
+            if *completed_count > 0
+                && let Some(dir) = output_dir
+            {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if glass_ui::button(ui, tr("打开目录", "Reveal folder"), false, palette)
+                        .clicked()
+                    {
+                        actions.push(ToolkitUiAction::RevealPath(dir.clone()));
+                    }
+                    if glass_ui::button(
+                        ui,
+                        tr("复制目录路径", "Copy folder path"),
+                        false,
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        actions.push(ToolkitUiAction::CopyPath(dir.clone()));
+                    }
+                });
+            }
+        }
+        ToolkitOutcome::Error(kind) => {
+            let msg = crate::i18n::toolkit_error(*kind);
+            ui.label(
+                RichText::new(crate::trf!("操作失败：{msg}", "Failed: {msg}"))
                     .color(palette.danger)
                     .size(12.0),
             );
@@ -1116,5 +1309,74 @@ mod tests {
         assert_eq!(page_count("1，4", 3), None);
         assert_eq!(page_count(" ", 1), None);
         assert_eq!(split_specs("1—3； 5，4; "), ["1-3", "5,4"]);
+    }
+
+    #[test]
+    fn toolkit_footer_renders_busy_progress_and_outcome_actions_at_min_width() {
+        let ctx = egui::Context::default();
+        let palette = crate::style::YejianPalette::for_polarity(false);
+        let appearance = AppearanceState::default();
+
+        // 1. Busy state with determinate progress at narrow width (304px screen -> 224px modal)
+        let mut modal = ToolkitModalState {
+            open: true,
+            progress: Some(crate::state::ToolkitProgressState {
+                completed: 2,
+                total: 5,
+                stage: ToolkitProgressStage::Exporting,
+            }),
+            ..ToolkitModalState::default()
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(304.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            let _ = show_toolkit_modal(ui.ctx(), &mut modal, None, &appearance, true, &palette);
+        });
+        out.textures_delta.clear();
+
+        // 2. SingleOutput, MultiOutput, ExportedImages, Cancelled, Error outcomes all render cleanly
+        let outcomes = vec![
+            ToolkitOutcome::SingleOutput {
+                title: "Extracted".to_string(),
+                summary: yejian_core::ToolkitOutputSummary {
+                    output_path: PathBuf::from("/tmp/out.pdf"),
+                    page_count: 2,
+                    size_bytes: 2048,
+                    sha256: "abc".to_string(),
+                },
+            },
+            ToolkitOutcome::MultiOutput {
+                title: "Split".to_string(),
+                summaries: vec![yejian_core::ToolkitOutputSummary {
+                    output_path: PathBuf::from("/tmp/split/doc_part001.pdf"),
+                    page_count: 1,
+                    size_bytes: 1024,
+                    sha256: "def".to_string(),
+                }],
+            },
+            ToolkitOutcome::ExportedImages {
+                output_dir: PathBuf::from("/tmp/images"),
+                count: 3,
+                format: ImageOutputFormat::Png,
+            },
+            ToolkitOutcome::Cancelled {
+                completed_count: 2,
+                output_dir: Some(PathBuf::from("/tmp/images")),
+            },
+            ToolkitOutcome::Error(crate::i18n::ToolkitErrorKind::InvalidPageRange),
+        ];
+        for outcome in outcomes {
+            modal.last_outcome = Some(outcome);
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                let _ =
+                    show_toolkit_modal(ui.ctx(), &mut modal, None, &appearance, false, &palette);
+            });
+            out.textures_delta.clear();
+        }
     }
 }

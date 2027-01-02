@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufWriter, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lopdf::{Bookmark, Dictionary, Document, Object, ObjectId};
 use rayon::prelude::*;
@@ -613,10 +614,25 @@ fn extract_pages_from_doc(
     })
 }
 
+fn check_cancelled(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(YejianError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn map_lopdf_load_error(path: &Path, err: lopdf::Error) -> YejianError {
+    match err {
+        lopdf::Error::IO(io_err) => YejianError::Io(io_err),
+        lopdf::Error::Decryption(_) => YejianError::PasswordRequired,
+        other => YejianError::InvalidPdf(format!("Failed to load PDF {}: {other}", path.display())),
+    }
+}
+
 /// Load a PDF, or set any other supported file as one first. This is also how a book or a
 /// folder of pictures is saved as a PDF.
 fn load_document(path: &Path) -> Result<Document> {
-    let failed = |e: lopdf::Error| YejianError::Toolkit(e.to_string());
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -625,25 +641,55 @@ fn load_document(path: &Path) -> Result<Document> {
         SourceFormat::from_name(&name),
         None | Some(SourceFormat::Pdf)
     ) {
-        return Document::load(path).map_err(failed);
+        return Document::load(path).map_err(|e| map_lopdf_load_error(path, e));
     }
     let bytes = std::fs::read(path)?;
     match SourceFormat::detect(&name, &bytes) {
-        None | Some(SourceFormat::Pdf) => Document::load_mem(&bytes).map_err(failed),
+        None | Some(SourceFormat::Pdf) => {
+            Document::load_mem(&bytes).map_err(|e| map_lopdf_load_error(path, e))
+        }
         Some(format) => {
             let made = crate::import::to_pdf(&bytes, &name, format, path.parent())?;
-            Document::load_mem(&made.pdf).map_err(failed)
+            Document::load_mem(&made.pdf).map_err(|e| map_lopdf_load_error(path, e))
         }
     }
 }
 
 /// Extract the selected 1-based page list (e.g. `"1-3,5,8-10"`) from `input` into `output`.
 pub fn extract_pages(input: &Path, output: &Path, page_spec: &str) -> Result<ToolkitOutputSummary> {
-    let doc = load_document(input).map_err(|e| {
-        YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
-    })?;
+    let never_cancel = AtomicBool::new(false);
+    extract_pages_with_progress(input, output, page_spec, &never_cancel, |_, _| {})
+}
+
+/// Extract the selected 1-based page list from `input` into `output`, reporting progress and
+/// honoring cooperative cancellation via `cancel`.
+pub fn extract_pages_with_progress(
+    input: &Path,
+    output: &Path,
+    page_spec: &str,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Result<ToolkitOutputSummary> {
+    check_cancelled(cancel)?;
+    let doc = load_document(input)?;
+    check_cancelled(cancel)?;
     let all_pages = doc.get_pages();
-    extract_pages_from_doc(&doc, &all_pages, output, page_spec)
+    let total_pages = all_pages.len() as u32;
+    let selected = parse_page_ranges(page_spec, total_pages)?;
+    let total_steps = selected.len().max(1);
+    on_progress(0, total_steps);
+    check_cancelled(cancel)?;
+    let mut out_doc = build_extracted_pdf(&doc, &all_pages, &selected)?;
+    check_cancelled(cancel)?;
+    let (size_bytes, sha256) = save_pdf_atomically(&mut out_doc, output, "extracted")?;
+    on_progress(total_steps, total_steps);
+
+    Ok(ToolkitOutputSummary {
+        output_path: output.to_path_buf(),
+        page_count: selected.len() as u32,
+        size_bytes,
+        sha256,
+    })
 }
 
 /// Split `input` into multiple PDF files inside `output_dir` according to [`SplitMode`].
@@ -652,9 +698,22 @@ pub fn split_pdf(
     output_dir: &Path,
     mode: SplitMode,
 ) -> Result<Vec<ToolkitOutputSummary>> {
-    let doc = load_document(input).map_err(|e| {
-        YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
-    })?;
+    let never_cancel = AtomicBool::new(false);
+    split_pdf_with_progress(input, output_dir, mode, &never_cancel, |_, _| {})
+}
+
+/// Split `input` into multiple PDF files inside `output_dir`, reporting per-part progress and
+/// stopping cleanly at part boundaries when `cancel` is set.
+pub fn split_pdf_with_progress(
+    input: &Path,
+    output_dir: &Path,
+    mode: SplitMode,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Result<Vec<ToolkitOutputSummary>> {
+    check_cancelled(cancel)?;
+    let doc = load_document(input)?;
+    check_cancelled(cancel)?;
     let all_pages = doc.get_pages();
     let total_pages = all_pages.len() as u32;
     if total_pages == 0 {
@@ -714,10 +773,15 @@ pub fn split_pdf(
         planned_outputs.push((out_path, spec));
     }
 
-    let mut outputs = Vec::with_capacity(planned_outputs.len());
-    for (out_path, spec) in planned_outputs {
+    let total_parts = planned_outputs.len();
+    on_progress(0, total_parts);
+
+    let mut outputs = Vec::with_capacity(total_parts);
+    for (idx, (out_path, spec)) in planned_outputs.into_iter().enumerate() {
+        check_cancelled(cancel)?;
         let summary = extract_pages_from_doc(&doc, &all_pages, &out_path, spec)?;
         outputs.push(summary);
+        on_progress(idx + 1, total_parts);
     }
 
     Ok(outputs)
@@ -730,21 +794,37 @@ pub fn merge_pdfs(
     output: &Path,
     add_file_bookmarks: bool,
 ) -> Result<ToolkitOutputSummary> {
+    let never_cancel = AtomicBool::new(false);
+    merge_pdfs_with_progress(inputs, output, add_file_bookmarks, &never_cancel, |_, _| {})
+}
+
+/// Merge multiple PDF files in order into `output`, reporting per-file progress and honoring
+/// cooperative cancellation via `cancel`.
+pub fn merge_pdfs_with_progress(
+    inputs: &[&Path],
+    output: &Path,
+    add_file_bookmarks: bool,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Result<ToolkitOutputSummary> {
     if inputs.is_empty() {
         return Err(YejianError::Toolkit(
             "At least one input PDF is required for merge / 合并至少需要一个输入 PDF".to_string(),
         ));
     }
+    check_cancelled(cancel)?;
+
+    let total_inputs = inputs.len();
+    on_progress(0, total_inputs);
 
     let mut max_id = 1u32;
     let mut ordered_pages: Vec<(ObjectId, Object)> = Vec::new();
     let mut documents_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut file_start_pages: Vec<(String, u32)> = Vec::new();
 
-    for path in inputs {
-        let mut doc = load_document(path).map_err(|e| {
-            YejianError::Toolkit(format!("Failed to load input PDF {}: {e}", path.display()))
-        })?;
+    for (idx, path) in inputs.iter().enumerate() {
+        check_cancelled(cancel)?;
+        let mut doc = load_document(path)?;
         doc.renumber_objects_with(max_id);
         max_id = doc.max_id + 1;
 
@@ -764,6 +844,7 @@ pub fn merge_pdfs(
             }
         }
         documents_objects.extend(doc.objects);
+        on_progress(idx + 1, total_inputs);
     }
 
     if ordered_pages.is_empty() {
@@ -771,6 +852,7 @@ pub fn merge_pdfs(
             "Input PDFs contain no pages to merge".to_string(),
         ));
     }
+    check_cancelled(cancel)?;
 
     let mut merged = Document::with_version("1.5");
     let mut catalog_object: Option<(ObjectId, Object)> = None;
@@ -861,6 +943,7 @@ pub fn merge_pdfs(
         }
     }
 
+    check_cancelled(cancel)?;
     let (size_bytes, sha256) = save_pdf_atomically(&mut merged, output, "merged")?;
 
     Ok(ToolkitOutputSummary {
@@ -879,9 +962,30 @@ pub fn rotate_pages_and_save(
     page_spec: Option<&str>,
     delta_degrees: i32,
 ) -> Result<ToolkitOutputSummary> {
-    let mut doc = load_document(input).map_err(|e| {
-        YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
-    })?;
+    let never_cancel = AtomicBool::new(false);
+    rotate_pages_and_save_with_progress(
+        input,
+        output,
+        page_spec,
+        delta_degrees,
+        &never_cancel,
+        |_, _| {},
+    )
+}
+
+/// Rotate selected pages (or all pages when `page_spec` is `None`) by `delta_degrees` and save
+/// to `output`, reporting per-page progress and honoring cooperative cancellation via `cancel`.
+pub fn rotate_pages_and_save_with_progress(
+    input: &Path,
+    output: &Path,
+    page_spec: Option<&str>,
+    delta_degrees: i32,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Result<ToolkitOutputSummary> {
+    check_cancelled(cancel)?;
+    let mut doc = load_document(input)?;
+    check_cancelled(cancel)?;
     let page_map = doc.get_pages();
     let total_pages = page_map.len() as u32;
 
@@ -891,8 +995,11 @@ pub fn rotate_pages_and_save(
     };
 
     let snapped_delta = ((delta_degrees as f32 / 90.0).round() as i32 * 90).rem_euclid(360);
+    let total_targets = target_pages.len();
+    on_progress(0, total_targets.max(1));
 
-    for page_num in target_pages {
+    for (idx, page_num) in target_pages.into_iter().enumerate() {
+        check_cancelled(cancel)?;
         if let Some(&page_id) = page_map.get(&page_num) {
             let current = doc
                 .get_dictionary(page_id)
@@ -905,8 +1012,10 @@ pub fn rotate_pages_and_save(
                 dict.set("Rotate", i64::from(next));
             }
         }
+        on_progress(idx + 1, total_targets.max(1));
     }
 
+    check_cancelled(cancel)?;
     let (size_bytes, sha256) = save_pdf_atomically(&mut doc, output, "rotated")?;
 
     Ok(ToolkitOutputSummary {
@@ -987,9 +1096,7 @@ fn font_descriptor_is_embedded(doc: &Document, font_dict: &Dictionary) -> bool {
 /// Inspect detailed structural metadata, encryption state, SHA-256 checksum, and embedded fonts.
 pub fn inspect_pdf_details(input: &Path) -> Result<DetailedPdfInfo> {
     let checksum = compute_file_sha256(input)?;
-    let doc = load_document(input).map_err(|e| {
-        YejianError::Toolkit(format!("Failed to load PDF {}: {e}", input.display()))
-    })?;
+    let doc = load_document(input)?;
 
     let is_encrypted = doc.is_encrypted();
     let page_count = doc.get_pages().len() as u32;
@@ -1203,5 +1310,113 @@ mod tests {
         // Empty or whitespace-only UTF-8 returns None
         assert_eq!(decode_pdf_bytes(b""), None);
         assert_eq!(decode_pdf_bytes(b"   \r\n\t "), None);
+    }
+
+    #[test]
+    fn progress_and_cooperative_cancellation_work_without_partial_files() {
+        let tmp = TempDir::new().unwrap();
+        let src_path = tmp.path().join("source.pdf");
+        let mut src_doc = make_in_memory_pdf(4);
+        src_doc.save(&src_path).unwrap();
+
+        // 1. Pre-cancelled extract writes nothing and returns Cancelled
+        let cancelled = AtomicBool::new(true);
+        let extract_out = tmp.path().join("extract_cancelled.pdf");
+        let err = extract_pages_with_progress(&src_path, &extract_out, "1-2", &cancelled, |_, _| {})
+            .unwrap_err();
+        assert!(matches!(err, YejianError::Cancelled));
+        assert!(!extract_out.exists());
+
+        // 2. Normal extract reports progress
+        let active = AtomicBool::new(false);
+        let mut extract_events = Vec::new();
+        let extract_ok = tmp.path().join("extract_ok.pdf");
+        let summary = extract_pages_with_progress(&src_path, &extract_ok, "1-2", &active, |c, t| {
+            extract_events.push((c, t));
+        })
+        .unwrap();
+        assert_eq!(summary.page_count, 2);
+        assert_eq!(extract_events, vec![(0, 2), (2, 2)]);
+
+        // 3. Mid-split cancellation stops cleanly after part 2 and leaves valid files only
+        let split_dir = tmp.path().join("split_cancelled");
+        let mid_cancel = AtomicBool::new(false);
+        let mut split_events = Vec::new();
+        let err = split_pdf_with_progress(
+            &src_path,
+            &split_dir,
+            SplitMode::SinglePages,
+            &mid_cancel,
+            |c, t| {
+                split_events.push((c, t));
+                if c == 2 {
+                    mid_cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, YejianError::Cancelled));
+        assert_eq!(split_events, vec![(0, 4), (1, 4), (2, 4)]);
+        assert!(split_dir.join("source_part001.pdf").exists());
+        assert!(split_dir.join("source_part002.pdf").exists());
+        assert!(!split_dir.join("source_part003.pdf").exists());
+        assert_eq!(
+            inspect_pdf_details(&split_dir.join("source_part002.pdf"))
+                .unwrap()
+                .page_count,
+            1
+        );
+
+        // 4. Merge and rotate report progress and honor cancellation
+        let mut merge_events = Vec::new();
+        let merged_out = tmp.path().join("merged.pdf");
+        let merged = merge_pdfs_with_progress(
+            &[src_path.as_path(), extract_ok.as_path()],
+            &merged_out,
+            true,
+            &active,
+            |c, t| merge_events.push((c, t)),
+        )
+        .unwrap();
+        assert_eq!(merged.page_count, 6);
+        assert_eq!(merge_events, vec![(0, 2), (1, 2), (2, 2)]);
+
+        let mut rotate_events = Vec::new();
+        let rotated_out = tmp.path().join("rotated.pdf");
+        let rotated = rotate_pages_and_save_with_progress(
+            &src_path,
+            &rotated_out,
+            Some("1,3"),
+            90,
+            &active,
+            |c, t| rotate_events.push((c, t)),
+        )
+        .unwrap();
+        assert_eq!(rotated.page_count, 4);
+        assert_eq!(rotate_events, vec![(0, 2), (1, 2), (2, 2)]);
+    }
+
+    #[test]
+    fn load_errors_are_not_double_wrapped_in_toolkit_error() {
+        let tmp = TempDir::new().unwrap();
+        let missing = tmp.path().join("missing.pdf");
+        let out = tmp.path().join("out.pdf");
+
+        let err = extract_pages(&missing, &out, "1").unwrap_err();
+        assert!(
+            matches!(err, YejianError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound),
+            "expected Io(NotFound), got {err:?}"
+        );
+        assert!(!err.to_string().contains("PDF toolkit error: PDF toolkit error:"));
+
+        let corrupt = tmp.path().join("corrupt.pdf");
+        fs::write(&corrupt, b"not a valid pdf header").unwrap();
+        let err = split_pdf(&corrupt, &tmp.path().join("split"), SplitMode::SinglePages)
+            .unwrap_err();
+        assert!(
+            matches!(err, YejianError::InvalidPdf(_)),
+            "expected InvalidPdf, got {err:?}"
+        );
+        assert!(!err.to_string().contains("PDF toolkit error: PDF toolkit error:"));
     }
 }

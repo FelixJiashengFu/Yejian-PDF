@@ -148,6 +148,7 @@ pub fn yejian_error_to_code_and_params(err: &YejianError) -> (&'static str, Valu
         }
         YejianError::Backend(_) => ("BACKEND_ERROR", json!({})),
         YejianError::Toolkit(_) => ("TOOLKIT_ERROR", json!({})),
+        YejianError::Cancelled => ("CANCELLED", json!({})),
         YejianError::Image(_) => ("IMAGE_ERROR", json!({})),
         YejianError::Storage(_) => ("STORAGE_ERROR", json!({})),
         YejianError::Io(io_err) => match io_err.kind() {
