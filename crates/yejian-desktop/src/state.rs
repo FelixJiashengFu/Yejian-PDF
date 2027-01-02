@@ -402,6 +402,9 @@ pub struct DocumentTab {
     pub session_visited_pages: BTreeSet<u32>,
 
     /// Inline editing states for the Bookmarks & Notes sidebar.
+    pub editing_bookmark_id: Option<String>,
+    pub editing_bookmark_title_draft: String,
+    pub editing_bookmark_focus_requested: bool,
     pub new_note_draft: String,
     pub editing_note_id: Option<String>,
     pub editing_note_draft: String,
@@ -472,6 +475,9 @@ impl DocumentTab {
             session_start_instant: Instant::now(),
             session_start_page: 1,
             session_visited_pages: visited,
+            editing_bookmark_id: None,
+            editing_bookmark_title_draft: String::new(),
+            editing_bookmark_focus_requested: false,
             new_note_draft: String::new(),
             editing_note_id: None,
             editing_note_draft: String::new(),

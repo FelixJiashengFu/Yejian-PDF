@@ -23,6 +23,10 @@ pub enum SidebarAction {
     Close,
     JumpToPage(u32),
     ToggleBookmarkCurrentPage,
+    UpdateBookmarkTitle {
+        bookmark_id: String,
+        title: String,
+    },
     RemoveBookmark(String),
     AddPageNote {
         page: u32,
@@ -501,16 +505,65 @@ fn show_bookmarks_and_notes_tab(
                 section_title(ui, tr("书签", "Bookmarks"), annotations.bookmarks.len(), palette);
             }
             for bm in &annotations.bookmarks {
-                let title = if bm.title == format!("第 {} 页", bm.page) || bm.title == format!("Page {}", bm.page)
-                    || bm.title.trim().is_empty() {
+                let editing = tab.editing_bookmark_id.as_deref() == Some(bm.id.as_str());
+                let is_default_title = is_default_bookmark_title(bm.page, &bm.title);
+                let title = if is_default_title {
                     crate::trf!("第 {} 页", "Page {}", bm.page)
                 } else {
-                    format!("{} · {}", bm.page, bm.title)
+                    format!("{} · {}", bm.page, bm.title.trim())
                 };
-                let row = annotation_header(ui, palette, bm.page == page, &title, None,
-                    tr("删除书签", "Delete bookmark"));
-                if row.jump { actions.push(SidebarAction::JumpToPage(bm.page)); }
-                if row.delete { actions.push(SidebarAction::RemoveBookmark(bm.id.clone())); }
+                let row = annotation_header(
+                    ui,
+                    palette,
+                    bm.page == page,
+                    &title,
+                    true,
+                    Some((editing, tr("重命名书签", "Rename bookmark"))),
+                    tr("删除书签", "Delete bookmark"),
+                );
+                if row.jump {
+                    actions.push(SidebarAction::JumpToPage(bm.page));
+                }
+                if row.edit {
+                    if editing {
+                        tab.editing_bookmark_id = None;
+                        tab.editing_bookmark_focus_requested = false;
+                    } else {
+                        tab.editing_bookmark_id = Some(bm.id.clone());
+                        tab.editing_bookmark_title_draft = if is_default_title {
+                            String::new()
+                        } else {
+                            bm.title.trim().to_owned()
+                        };
+                        tab.editing_bookmark_focus_requested = true;
+                    }
+                }
+                if row.delete {
+                    if editing {
+                        tab.editing_bookmark_id = None;
+                        tab.editing_bookmark_focus_requested = false;
+                    }
+                    actions.push(SidebarAction::RemoveBookmark(bm.id.clone()));
+                }
+                if tab.editing_bookmark_id.as_deref() == Some(bm.id.as_str()) {
+                    let hint = crate::trf!("第 {} 页", "Page {}", bm.page);
+                    if let Some(save) = edit_bookmark_title(
+                        ui,
+                        &mut tab.editing_bookmark_title_draft,
+                        &mut tab.editing_bookmark_focus_requested,
+                        &hint,
+                        palette,
+                    ) {
+                        if save {
+                            actions.push(SidebarAction::UpdateBookmarkTitle {
+                                bookmark_id: bm.id.clone(),
+                                title: tab.editing_bookmark_title_draft.trim().to_owned(),
+                            });
+                        }
+                        tab.editing_bookmark_id = None;
+                        tab.editing_bookmark_focus_requested = false;
+                    }
+                }
             }
             if !annotations.highlights.is_empty() {
                 section_title(ui, tr("高亮摘录", "Highlights"), annotations.highlights.len(), palette);
@@ -520,7 +573,7 @@ fn show_bookmarks_and_notes_tab(
                 glass_ui::section(ui, palette, Margin::same(8), |ui| {
                     let title = crate::trf!("第 {} 页 · {}", "Page {} · {}", hl.page,
                         crate::i18n::highlight_label(hl.color));
-                    let row = annotation_header(ui, palette, hl.page == page, &title,
+                    let row = annotation_header(ui, palette, hl.page == page, &title, false,
                         Some((editing, tr("编辑批注", "Edit comment"))), tr("删除高亮", "Delete highlight"));
                     if row.jump { actions.push(SidebarAction::JumpToPage(hl.page)); }
                     if row.delete { actions.push(SidebarAction::RemoveHighlight(hl.id.clone())); }
@@ -557,7 +610,7 @@ fn show_bookmarks_and_notes_tab(
                 let editing = tab.editing_note_id.as_deref() == Some(note.id.as_str());
                 glass_ui::section(ui, palette, Margin::same(8), |ui| {
                     let title = crate::trf!("第 {} 页", "Page {}", note.page);
-                    let row = annotation_header(ui, palette, note.page == page, &title,
+                    let row = annotation_header(ui, palette, note.page == page, &title, false,
                         Some((editing, tr("编辑笔记", "Edit note"))), tr("删除笔记", "Delete note"));
                     if row.jump { actions.push(SidebarAction::JumpToPage(note.page)); }
                     if row.delete { actions.push(SidebarAction::RemovePageNote(note.id.clone())); }
@@ -608,21 +661,29 @@ struct AnnotationAction {
     delete: bool,
 }
 
+fn is_default_bookmark_title(page: u32, title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed == format!("第 {} 页", page)
+        || trimmed == format!("Page {}", page)
+}
+
 fn annotation_header(
     ui: &mut Ui,
     palette: &YejianPalette,
     current: bool,
     title: &str,
+    show_bookmark_icon: bool,
     edit: Option<(bool, &str)>,
     delete_tip: &str,
 ) -> AnnotationAction {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
-        if edit.is_none() {
+        if show_bookmark_icon {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
             paint_icon(ui.painter(), r, IconKind::BookmarkFilled, YEJIAN_SEAL_BG);
         }
-        let w = ui.available_width() - if edit.is_some() { 64.0 } else { 32.0 };
+        let w = (ui.available_width() - if edit.is_some() { 64.0 } else { 32.0 }).max(40.0);
         let label = egui::Label::new(RichText::new(title).size(12.0).color(if current {
             palette.accent
         } else {
@@ -643,6 +704,47 @@ fn annotation_header(
         let delete =
             glass_ui::icon_button(ui, IconKind::Trash, delete_tip, false, palette, 26.0).clicked();
         AnnotationAction { jump, edit, delete }
+    })
+    .inner
+}
+
+fn edit_bookmark_title(
+    ui: &mut Ui,
+    draft: &mut String,
+    focus_requested: &mut bool,
+    hint: &str,
+    palette: &YejianPalette,
+) -> Option<bool> {
+    let resp = ui.add(
+        egui::TextEdit::singleline(draft)
+            .desired_width(f32::INFINITY)
+            .hint_text(hint),
+    );
+    if *focus_requested {
+        resp.request_focus();
+        *focus_requested = false;
+    }
+    let pressed_enter = (resp.has_focus() || resp.lost_focus())
+        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let pressed_escape = (resp.has_focus() || resp.lost_focus())
+        && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if pressed_escape {
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+        });
+        return Some(false);
+    }
+    if pressed_enter {
+        return Some(true);
+    }
+    ui.horizontal(|ui| {
+        if glass_ui::chip(ui, None, tr("保存", "Save"), true, palette, 26.0).clicked() {
+            Some(true)
+        } else if glass_ui::chip(ui, None, tr("取消", "Cancel"), false, palette, 26.0).clicked() {
+            Some(false)
+        } else {
+            None
+        }
     })
     .inner
 }
@@ -787,5 +889,113 @@ mod tests {
             ch2_bounds.x0,
             ch1_bounds.x0
         );
+    }
+
+    #[test]
+    fn bookmark_header_exposes_rename_and_delete_buttons_alongside_bookmark_icon() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 120.0));
+
+        let out = run_frame(&ctx, viewport, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = annotation_header(
+                    ui,
+                    &palette,
+                    true,
+                    "3 · Introduction",
+                    true,
+                    Some((false, "Rename bookmark")),
+                    "Delete bookmark",
+                );
+            });
+        });
+
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit update");
+        let has_rename = update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::accesskit::Role::Button && n.label() == Some("Rename bookmark")
+        });
+        let has_delete = update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::accesskit::Role::Button && n.label() == Some("Delete bookmark")
+        });
+        assert!(has_rename, "bookmark row should expose rename pen button");
+        assert!(has_delete, "bookmark row should expose delete trash button");
+    }
+
+    #[test]
+    fn bookmark_inline_editor_saves_on_enter_and_cancels_on_escape() {
+        let ctx = egui::Context::default();
+        let palette = YejianPalette::for_polarity(false);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 160.0));
+
+        let run_with_events = |events: Vec<egui::Event>,
+                               draft: &mut String,
+                               focus_req: &mut bool|
+         -> Option<bool> {
+            let mut result = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        result = edit_bookmark_title(ui, draft, focus_req, "Page 1", &palette);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            result
+        };
+
+        // Frame 1: request focus on the inline single-line editor.
+        let mut draft = "  Chapter 1  ".to_string();
+        let mut focus_req = true;
+        assert_eq!(run_with_events(vec![], &mut draft, &mut focus_req), None);
+        assert!(!focus_req);
+
+        // Frame 2: pressing Enter saves the draft.
+        let enter_event = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(
+            run_with_events(vec![enter_event], &mut draft, &mut focus_req),
+            Some(true)
+        );
+        assert_eq!(draft.trim(), "Chapter 1");
+
+        // Frame 3-4: re-focus and press Escape to cancel.
+        focus_req = true;
+        assert_eq!(run_with_events(vec![], &mut draft, &mut focus_req), None);
+        let esc_event = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(
+            run_with_events(vec![esc_event], &mut draft, &mut focus_req),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn default_bookmark_title_detection_handles_empty_zh_and_en() {
+        assert!(is_default_bookmark_title(4, ""));
+        assert!(is_default_bookmark_title(4, "   "));
+        assert!(is_default_bookmark_title(4, "Page 4"));
+        assert!(is_default_bookmark_title(4, "第 4 页"));
+        assert!(!is_default_bookmark_title(4, "Theorem 1"));
     }
 }

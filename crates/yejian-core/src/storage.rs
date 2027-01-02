@@ -844,6 +844,21 @@ impl AnnotationsFileState {
         true
     }
 
+    fn update_bookmark_title(
+        &mut self,
+        doc_key: &str,
+        bookmark_id: &str,
+        title: String,
+    ) -> Option<BookmarkEntry> {
+        let doc_ann = self.documents.get_mut(doc_key)?;
+        let item = doc_ann
+            .bookmarks
+            .iter_mut()
+            .find(|b| b.id == bookmark_id)?;
+        item.title = title.trim().to_string();
+        Some(item.clone())
+    }
+
     fn remove_bookmark(&mut self, doc_key: &str, bookmark_id: &str) -> bool {
         let Some(doc_ann) = self.documents.get_mut(doc_key) else {
             return false;
@@ -980,6 +995,11 @@ pub enum AnnotationMutation {
         doc_key: String,
         entry: BookmarkEntry,
     },
+    UpdateBookmarkTitle {
+        doc_key: String,
+        bookmark_id: String,
+        title: String,
+    },
     RemoveBookmark {
         doc_key: String,
         bookmark_id: String,
@@ -1062,6 +1082,19 @@ impl AnnotationStore {
             };
             state.save_bookmark(doc_key, entry.clone());
             entry
+        })
+    }
+
+    pub fn update_bookmark_title(
+        &self,
+        doc_key: &str,
+        bookmark_id: &str,
+        title: impl Into<String>,
+    ) -> Result<Option<BookmarkEntry>> {
+        let title = title.into();
+        self.store.update_if(|state| {
+            let updated = state.update_bookmark_title(doc_key, bookmark_id, title.clone());
+            (updated.is_some(), updated)
         })
     }
 
@@ -1235,6 +1268,15 @@ impl AnnotationStore {
                     }
                     AnnotationMutation::SaveBookmark { doc_key, entry } => {
                         changed |= state.save_bookmark(doc_key, entry.clone());
+                    }
+                    AnnotationMutation::UpdateBookmarkTitle {
+                        doc_key,
+                        bookmark_id,
+                        title,
+                    } => {
+                        changed |= state
+                            .update_bookmark_title(doc_key, bookmark_id, title.clone())
+                            .is_some();
                     }
                     AnnotationMutation::RemoveBookmark {
                         doc_key,
@@ -2222,5 +2264,91 @@ mod tests {
         assert_eq!(single_remaining, batch_remaining);
         assert_eq!(single_remaining[0].id, strokes[10].id);
         assert_eq!(single_remaining[1].id, strokes[11].id);
+    }
+
+    #[test]
+    fn update_bookmark_title_trims_persists_clears_and_exports_markdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "book.pdf::4096";
+
+        let bm = store.add_bookmark(doc, 7, "Page 7").unwrap();
+        let updated = store
+            .update_bookmark_title(doc, &bm.id, "  Chapter 2: Methods  ")
+            .unwrap()
+            .expect("existing bookmark should update");
+        assert_eq!(updated.id, bm.id);
+        assert_eq!(updated.page, 7);
+        assert_eq!(updated.title, "Chapter 2: Methods");
+
+        // Persisted across reloads and rendered in Markdown export.
+        let reloaded = AnnotationStore::new(dir.path());
+        let ann = reloaded.get_document_annotations(doc);
+        assert_eq!(ann.bookmarks.len(), 1);
+        assert_eq!(ann.bookmarks[0].title, "Chapter 2: Methods");
+        let md = reloaded.export_notes_markdown(doc, "Book");
+        assert!(md.contains("- **第 7 页**：Chapter 2: Methods"));
+
+        // Clearing to whitespace stores empty string so UI falls back to default label.
+        let cleared = reloaded
+            .update_bookmark_title(doc, &bm.id, "   ")
+            .unwrap()
+            .expect("bookmark should clear title");
+        assert!(cleared.title.is_empty());
+
+        // Missing bookmark or document returns None without modifying state.
+        assert!(
+            reloaded
+                .update_bookmark_title(doc, "missing-id", "Nope")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reloaded
+                .update_bookmark_title("missing-doc", &bm.id, "Nope")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn apply_batch_handles_update_bookmark_title_and_noop_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationStore::new(dir.path());
+        let doc = "batch-bm.pdf::1024";
+
+        // No-op when document/bookmark does not exist -> returns false and does not write file.
+        let noop = vec![AnnotationMutation::UpdateBookmarkTitle {
+            doc_key: doc.to_string(),
+            bookmark_id: "missing".to_string(),
+            title: "Ignored".to_string(),
+        }];
+        assert!(!store.apply_batch(&noop).unwrap());
+        assert!(!store.storage_path().exists());
+
+        let entry = BookmarkEntry {
+            id: "bm-1".to_string(),
+            doc_key: doc.to_string(),
+            page: 3,
+            title: "Page 3".to_string(),
+            created_at: now_iso8601(),
+        };
+        let ops = vec![
+            AnnotationMutation::SaveBookmark {
+                doc_key: doc.to_string(),
+                entry,
+            },
+            AnnotationMutation::UpdateBookmarkTitle {
+                doc_key: doc.to_string(),
+                bookmark_id: "bm-1".to_string(),
+                title: "  Key Formula  ".to_string(),
+            },
+        ];
+        assert!(store.apply_batch(&ops).unwrap());
+
+        let ann = store.get_document_annotations(doc);
+        assert_eq!(ann.bookmarks.len(), 1);
+        assert_eq!(ann.bookmarks[0].id, "bm-1");
+        assert_eq!(ann.bookmarks[0].title, "Key Formula");
     }
 }

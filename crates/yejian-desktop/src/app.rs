@@ -1518,6 +1518,10 @@ impl YejianDesktopApp {
             .cloned()
         {
             tab.annotations.bookmarks.retain(|b| b.id != existing.id);
+            if tab.editing_bookmark_id.as_deref() == Some(existing.id.as_str()) {
+                tab.editing_bookmark_id = None;
+                tab.editing_bookmark_focus_requested = false;
+            }
             let ok = self.execute_annotation_op(PendingAnnotationOp::RemoveBookmark {
                 doc_key: doc_key.clone(),
                 bookmark_id: existing.id.clone(),
@@ -2112,6 +2116,15 @@ impl YejianDesktopApp {
             } else if self
                 .tabs
                 .get(self.active_tab)
+                .is_some_and(|t| t.editing_bookmark_id.is_some())
+            {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.editing_bookmark_id = None;
+                    tab.editing_bookmark_focus_requested = false;
+                }
+            } else if self
+                .tabs
+                .get(self.active_tab)
                 .is_some_and(|t| t.search.open)
             {
                 self.close_search();
@@ -2597,12 +2610,35 @@ impl YejianDesktopApp {
                     }
                 }
                 SidebarAction::ToggleBookmarkCurrentPage => self.toggle_bookmark_current_page(),
+                SidebarAction::UpdateBookmarkTitle { bookmark_id, title } => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let key = tab.doc.doc_key().to_string();
+                        let trimmed = title.trim().to_string();
+                        if let Some(item) = tab
+                            .annotations
+                            .bookmarks
+                            .iter_mut()
+                            .find(|b| b.id == bookmark_id)
+                        {
+                            item.title = trimmed.clone();
+                        }
+                        self.execute_annotation_op(PendingAnnotationOp::UpdateBookmarkTitle {
+                            doc_key: key,
+                            bookmark_id,
+                            title: trimmed,
+                        });
+                    }
+                }
                 SidebarAction::RemoveBookmark(id) => {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         let key = tab.doc.doc_key().to_string();
                         if let Some(pos) = tab.annotations.bookmarks.iter().position(|b| b.id == id)
                         {
                             let removed_entry = tab.annotations.bookmarks.remove(pos);
+                            if tab.editing_bookmark_id.as_deref() == Some(id.as_str()) {
+                                tab.editing_bookmark_id = None;
+                                tab.editing_bookmark_focus_requested = false;
+                            }
                             let ok = self.execute_annotation_op(
                                 PendingAnnotationOp::RemoveBookmark {
                                     doc_key: key.clone(),

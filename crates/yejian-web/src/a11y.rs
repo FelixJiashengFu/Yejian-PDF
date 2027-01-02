@@ -352,7 +352,10 @@ pub enum A11yAction {
     CloseNavDrawer,
     SelectNavTab(A11yNavTab),
     ToggleOutlineExpanded(String),
+    RenameBookmark { id: String, title: String },
     RemoveBookmark(String),
+    UndoBookmarkDelete,
+    DismissBookmarkUndo,
     ToggleSearch,
     CloseSearch,
     SetSearchQuery(String),
@@ -671,6 +674,14 @@ pub struct BookmarkItemSnapshot {
     pub is_current: bool,
 }
 
+/// Pending bookmark deletion surfaced in the semantic DOM so keyboard and screen-reader users
+/// can restore a deleted bookmark within the 8-second undo window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkUndoSnapshot {
+    pub page: u32,
+    pub title: String,
+}
+
 /// Structured snapshot for the navigator drawer (`#yejian_a11y_nav`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NavSnapshot {
@@ -874,6 +885,7 @@ pub struct A11ySnapshot {
     pub print_open: bool,
     pub print_busy: bool,
     pub storage_error: Option<StorageErrorSnapshot>,
+    pub bookmark_undo: Option<BookmarkUndoSnapshot>,
     pub failed_pages: Vec<FailedPageSnapshot>,
     pub loading: bool,
     pub status_announcement: StatusAnnouncement,
@@ -1107,6 +1119,44 @@ pub fn format_bookmark_delete_label(bm: &BookmarkItemSnapshot, lang: Lang) -> St
         match lang {
             Lang::Zh => format!("删除第 {} 页书签", bm.page),
             Lang::En => format!("Delete bookmark for page {}", bm.page),
+        }
+    }
+}
+
+/// Localized accessible label for a bookmark rename text input.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn format_bookmark_rename_input_label(bm: &BookmarkItemSnapshot, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!("第 {} 页书签名称", bm.page),
+        Lang::En => format!("Bookmark title for page {}", bm.page),
+    }
+}
+
+/// Localized accessible label for a bookmark rename save button.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn format_bookmark_rename_button_label(bm: &BookmarkItemSnapshot, lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!("保存第 {} 页书签名称", bm.page),
+        Lang::En => format!("Save title for page {} bookmark", bm.page),
+    }
+}
+
+/// Localized message shown in the semantic bookmark undo notice.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub fn format_bookmark_undo_message(undo: &BookmarkUndoSnapshot, lang: Lang) -> String {
+    let trimmed = undo.title.trim();
+    let has_custom = !trimmed.is_empty()
+        && trimmed != format!("第 {} 页", undo.page)
+        && trimmed != format!("Page {}", undo.page);
+    if has_custom {
+        match lang {
+            Lang::Zh => format!("已移除第 {} 页书签：{}", undo.page, trimmed),
+            Lang::En => format!("Removed bookmark on page {}: {}", undo.page, trimmed),
+        }
+    } else {
+        match lang {
+            Lang::Zh => format!("已移除第 {} 页书签", undo.page),
+            Lang::En => format!("Removed bookmark on page {}", undo.page),
         }
     }
 }
@@ -1369,6 +1419,11 @@ impl A11yBridge {
             p.lang != snapshot.lang || p.storage_error != snapshot.storage_error
         }) {
             self.sync_storage_error(snapshot);
+        }
+        if prev.is_none_or(|p| {
+            p.lang != snapshot.lang || p.bookmark_undo != snapshot.bookmark_undo
+        }) {
+            self.sync_bookmark_undo(snapshot);
         }
         if prev.is_none_or(|p| {
             p.lang != snapshot.lang || p.password_modal != snapshot.password_modal
@@ -1890,14 +1945,29 @@ impl A11yBridge {
             let _ = self.ensure_button(&ink_tb, "yejian_a11y_ink_close", A11yAction::CloseInk);
         }
 
-        if let Some(alerts) = self.el("yejian_a11y_alerts")
-            && let Some(storage) = self.ensure_alert(&alerts, "yejian_a11y_storage_alert")
-        {
-            set_hidden(&storage, true);
-            let _ = self.ensure_el(&storage, "p", "yejian_a11y_storage_msg", Some("a11y-sr"));
-            let _ = self.ensure_button(&storage, "yejian_a11y_storage_retry", A11yAction::RetryStorageSave);
-            let _ = self.ensure_button(&storage, "yejian_a11y_storage_export", A11yAction::ExportInkBackup);
-            let _ = self.ensure_button(&storage, "yejian_a11y_storage_dismiss", A11yAction::DismissStorageError);
+        if let Some(alerts) = self.el("yejian_a11y_alerts") {
+            if let Some(storage) = self.ensure_alert(&alerts, "yejian_a11y_storage_alert") {
+                set_hidden(&storage, true);
+                let _ = self.ensure_el(&storage, "p", "yejian_a11y_storage_msg", Some("a11y-sr"));
+                let _ = self.ensure_button(&storage, "yejian_a11y_storage_retry", A11yAction::RetryStorageSave);
+                let _ = self.ensure_button(&storage, "yejian_a11y_storage_export", A11yAction::ExportInkBackup);
+                let _ = self.ensure_button(&storage, "yejian_a11y_storage_dismiss", A11yAction::DismissStorageError);
+            }
+            if let Some(undo) = self.ensure_el(&alerts, "div", "yejian_a11y_bookmark_undo", None) {
+                let _ = undo.set_attribute("role", "region");
+                set_hidden(&undo, true);
+                let _ = self.ensure_el(&undo, "p", "yejian_a11y_bookmark_undo_msg", Some("a11y-sr"));
+                let _ = self.ensure_button(
+                    &undo,
+                    "yejian_a11y_bookmark_undo_btn",
+                    A11yAction::UndoBookmarkDelete,
+                );
+                let _ = self.ensure_button(
+                    &undo,
+                    "yejian_a11y_bookmark_undo_dismiss",
+                    A11yAction::DismissBookmarkUndo,
+                );
+            }
         }
 
         if let Some(dialogs) = self.el("yejian_a11y_dialogs") {
@@ -2953,6 +3023,68 @@ impl A11yBridge {
                         let _ = row.append_child(&jump_btn);
                     }
 
+                    if let Ok(rename_input) = self.document.create_element("input") {
+                        let _ = rename_input.set_attribute("type", "text");
+                        let _ = rename_input.set_attribute("class", "a11y-sr");
+                        let _ = rename_input.set_attribute("data-role", "rename-input");
+                        let _ = rename_input.set_attribute("autocomplete", "off");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(
+                            move |ev: web_sys::KeyboardEvent| {
+                                if ev.key() == "Enter"
+                                    && let Some(target) = ev.current_target()
+                                    && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
+                                        web_sys::HtmlInputElement,
+                                    >(target)
+                                    && let Some(bm_id) = inp.get_attribute("data-bookmark-id")
+                                {
+                                    ev.prevent_default();
+                                    inbox.push(A11yAction::RenameBookmark {
+                                        id: bm_id,
+                                        title: inp.value(),
+                                    });
+                                }
+                            },
+                        );
+                        let _ = rename_input.add_event_listener_with_callback(
+                            "keydown",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&rename_input);
+                    }
+
+                    if let Ok(rename_btn) = self.document.create_element("button") {
+                        let _ = rename_btn.set_attribute("type", "button");
+                        let _ = rename_btn.set_attribute("class", "a11y-sr");
+                        let _ = rename_btn.set_attribute("data-role", "rename-save");
+                        let inbox = self.inbox.clone();
+                        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+                            move |ev: web_sys::Event| {
+                                if let Some(target) = ev.current_target()
+                                    && let Ok(el) =
+                                        wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(target)
+                                    && let Some(bm_id) = el.get_attribute("data-bookmark-id")
+                                    && let Some(prev) = el.previous_element_sibling()
+                                    && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<
+                                        web_sys::HtmlInputElement,
+                                    >(prev)
+                                {
+                                    inbox.push(A11yAction::RenameBookmark {
+                                        id: bm_id,
+                                        title: inp.value(),
+                                    });
+                                }
+                            },
+                        );
+                        let _ = rename_btn.add_event_listener_with_callback(
+                            "click",
+                            wasm_bindgen::JsCast::unchecked_ref(cb.as_ref()),
+                        );
+                        cb.forget();
+                        let _ = row.append_child(&rename_btn);
+                    }
+
                     if let Ok(del_btn) = self.document.create_element("button") {
                         let _ = del_btn.set_attribute("type", "button");
                         let _ = del_btn.set_attribute("class", "a11y-sr");
@@ -2993,12 +3125,44 @@ impl A11yBridge {
                     let _ = jump_btn.remove_attribute("aria-current");
                 }
 
-                if let Some(del_btn) = jump_btn.next_element_sibling() {
-                    let del_label = format_bookmark_delete_label(bm, lang);
-                    if del_btn.text_content().as_deref() != Some(del_label.as_str()) {
-                        del_btn.set_text_content(Some(&del_label));
+                if let Some(rename_input) = jump_btn.next_element_sibling() {
+                    let input_label = format_bookmark_rename_input_label(bm, lang);
+                    let _ = rename_input.set_attribute("aria-label", &input_label);
+                    let _ = rename_input.set_attribute("data-bookmark-id", &bm.id);
+                    let is_focused = self
+                        .document
+                        .active_element()
+                        .is_some_and(|active| active == rename_input);
+                    if !is_focused
+                        && let Ok(inp) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlInputElement>(
+                            rename_input.clone(),
+                        )
+                    {
+                        let expected = if bookmark_has_custom_title(bm) {
+                            bm.title.trim()
+                        } else {
+                            ""
+                        };
+                        if inp.value() != expected {
+                            inp.set_value(expected);
+                        }
                     }
-                    let _ = del_btn.set_attribute("data-bookmark-id", &bm.id);
+
+                    if let Some(rename_btn) = rename_input.next_element_sibling() {
+                        let rename_label = format_bookmark_rename_button_label(bm, lang);
+                        if rename_btn.text_content().as_deref() != Some(rename_label.as_str()) {
+                            rename_btn.set_text_content(Some(&rename_label));
+                        }
+                        let _ = rename_btn.set_attribute("data-bookmark-id", &bm.id);
+
+                        if let Some(del_btn) = rename_btn.next_element_sibling() {
+                            let del_label = format_bookmark_delete_label(bm, lang);
+                            if del_btn.text_content().as_deref() != Some(del_label.as_str()) {
+                                del_btn.set_text_content(Some(&del_label));
+                            }
+                            let _ = del_btn.set_attribute("data-bookmark-id", &bm.id);
+                        }
+                    }
                 }
             }
 
@@ -4373,6 +4537,34 @@ impl A11yBridge {
         }
     }
 
+    fn sync_bookmark_undo(&self, s: &A11ySnapshot) {
+        let l = s.lang;
+        let Some(region) = self.el("yejian_a11y_bookmark_undo") else {
+            return;
+        };
+        let Some(undo) = &s.bookmark_undo else {
+            if let Some(msg) = self.el("yejian_a11y_bookmark_undo_msg") {
+                msg.set_text_content(Some(""));
+            }
+            set_hidden(&region, true);
+            return;
+        };
+        set_hidden(&region, false);
+        let _ = region.set_attribute("aria-label", pick(l, "撤销删除书签", "Undo bookmark deletion"));
+        let msg_text = format_bookmark_undo_message(undo, l);
+        if let Some(msg) = self.el("yejian_a11y_bookmark_undo_msg")
+            && msg.text_content().as_deref() != Some(msg_text.as_str())
+        {
+            msg.set_text_content(Some(&msg_text));
+        }
+        if let Some(btn) = self.el("yejian_a11y_bookmark_undo_btn") {
+            btn.set_text_content(Some(pick(l, "撤销", "Undo")));
+        }
+        if let Some(btn) = self.el("yejian_a11y_bookmark_undo_dismiss") {
+            btn.set_text_content(Some(pick(l, "关闭提示", "Dismiss")));
+        }
+    }
+
     fn sync_password_modal(&self, s: &A11ySnapshot) {
         let l = s.lang;
         let Some(dlg) = self.el("yejian_a11y_password_dialog") else {
@@ -5173,6 +5365,7 @@ mod tests {
             print_open: false,
             print_busy: false,
             storage_error: None,
+            bookmark_undo: None,
             failed_pages: Vec::new(),
             loading: false,
             status_announcement: StatusAnnouncement::default(),
@@ -5625,6 +5818,77 @@ mod tests {
         }
         assert_eq!(inbox.drain(), expected);
         assert!(inbox.drain().is_empty());
+    }
+
+    #[test]
+    fn bookmark_rename_and_undo_a11y_labels_and_actions_localize_zh_and_en() {
+        let bm = BookmarkItemSnapshot {
+            id: "bm-9".into(),
+            page: 9,
+            title: "Methodology".into(),
+            is_current: false,
+        };
+        assert_eq!(
+            format_bookmark_rename_input_label(&bm, Lang::En),
+            "Bookmark title for page 9"
+        );
+        assert_eq!(
+            format_bookmark_rename_input_label(&bm, Lang::Zh),
+            "第 9 页书签名称"
+        );
+        assert_eq!(
+            format_bookmark_rename_button_label(&bm, Lang::En),
+            "Save title for page 9 bookmark"
+        );
+        assert_eq!(
+            format_bookmark_rename_button_label(&bm, Lang::Zh),
+            "保存第 9 页书签名称"
+        );
+
+        let custom_undo = BookmarkUndoSnapshot {
+            page: 9,
+            title: "Methodology".into(),
+        };
+        assert_eq!(
+            format_bookmark_undo_message(&custom_undo, Lang::En),
+            "Removed bookmark on page 9: Methodology"
+        );
+        assert_eq!(
+            format_bookmark_undo_message(&custom_undo, Lang::Zh),
+            "已移除第 9 页书签：Methodology"
+        );
+
+        let default_undo = BookmarkUndoSnapshot {
+            page: 9,
+            title: "Page 9".into(),
+        };
+        assert_eq!(
+            format_bookmark_undo_message(&default_undo, Lang::En),
+            "Removed bookmark on page 9"
+        );
+        assert_eq!(
+            format_bookmark_undo_message(&default_undo, Lang::Zh),
+            "已移除第 9 页书签"
+        );
+
+        let inbox = A11yInbox::default();
+        inbox.push(A11yAction::RenameBookmark {
+            id: "bm-9".into(),
+            title: "Results".into(),
+        });
+        inbox.push(A11yAction::UndoBookmarkDelete);
+        inbox.push(A11yAction::DismissBookmarkUndo);
+        assert_eq!(
+            inbox.drain(),
+            vec![
+                A11yAction::RenameBookmark {
+                    id: "bm-9".into(),
+                    title: "Results".into(),
+                },
+                A11yAction::UndoBookmarkDelete,
+                A11yAction::DismissBookmarkUndo,
+            ]
+        );
     }
 
     #[test]

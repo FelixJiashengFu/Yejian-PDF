@@ -20,9 +20,9 @@ use yejian_core::{
 
 use crate::a11y::{
     A11yAction, A11yBridge, A11yDrawerTab, A11yFlightTab, A11yGardenTab, A11yNavTab, A11ySnapshot,
-    BadgeSnapshot, BookmarkItemSnapshot, ClearPageConfirmSnapshot, FailedPageSnapshot,
-    FlightLandedSnapshot, FlightModalSnapshot, FlightPassportSnapshot, FlightRecordSnapshot,
-    FlightSoundSnapshot, GardenSnapshot, InkToolbarSnapshot, NavSnapshot,
+    BadgeSnapshot, BookmarkItemSnapshot, BookmarkUndoSnapshot, ClearPageConfirmSnapshot,
+    FailedPageSnapshot, FlightLandedSnapshot, FlightModalSnapshot, FlightPassportSnapshot,
+    FlightRecordSnapshot, FlightSoundSnapshot, GardenSnapshot, InkToolbarSnapshot, NavSnapshot,
     OutlineItemSnapshot, PageTextSection, PasswordModalSnapshot, PetControl, PetSnapshot,
     SearchHitSnapshot, SearchSnapshot, StatusAnnouncement, StorageErrorSnapshot,
     format_search_completed_announcement, format_search_hit_announcement, normalize_page_text,
@@ -70,6 +70,14 @@ const MAX_PAGE_RENDER_ATTEMPTS: u8 = 2;
 const TOAST_GAP: f32 = 16.0;
 const TOAST_MIN_BOTTOM_MARGIN: f32 = 18.0;
 const TOAST_ESTIMATED_HEIGHT: f32 = 38.0;
+const UNDO_TOAST_LIFETIME_SECS: f64 = 8.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct PendingBookmarkUndo {
+    doc_key: String,
+    entry: BookmarkEntry,
+    deleted_at: f64,
+}
 /// Debounce window before coalesced handwriting edits are serialized and written to IndexedDB.
 const INK_SAVE_DEBOUNCE_SECS: f64 = 0.4;
 /// Pages scanned per animation frame during full-text search so WASM stays responsive.
@@ -561,6 +569,10 @@ pub struct WebReaderApp {
     search: WebSearchState,
     /// Per-document bookmarks and page rotation (persisted in IndexedDB `doc_nav` store).
     doc_nav: HashMap<String, DocumentNavState>,
+    editing_bookmark_id: Option<String>,
+    editing_bookmark_title_draft: String,
+    editing_bookmark_focus_requested: bool,
+    pending_bookmark_undo: Option<PendingBookmarkUndo>,
     focus_flight: FocusFlightController,
     sound: crate::sound::Soundscape,
     /// Zoom relative to the fitted page width.
@@ -771,6 +783,10 @@ impl WebReaderApp {
             outline_expanded: HashSet::new(),
             search: WebSearchState::default(),
             doc_nav: HashMap::new(),
+            editing_bookmark_id: None,
+            editing_bookmark_title_draft: String::new(),
+            editing_bookmark_focus_requested: false,
+            pending_bookmark_undo: None,
             focus_flight,
             sound: Default::default(),
             zoom: dev.zoom.unwrap_or(1.0).clamp(MIN_ZOOM, MAX_ZOOM),
@@ -1006,6 +1022,9 @@ impl WebReaderApp {
                 self.page_jump_editing = false;
                 self.page_jump_buf.clear();
                 self.page_jump_focus_requested = false;
+                self.editing_bookmark_id = None;
+                self.editing_bookmark_title_draft.clear();
+                self.editing_bookmark_focus_requested = false;
                 let missing = doc.missing_glyphs();
                 let skipped_images = doc.skipped_local_images();
                 self.print_modal.clear_preview();
@@ -1096,6 +1115,9 @@ impl WebReaderApp {
         self.page_jump_editing = false;
         self.page_jump_buf.clear();
         self.page_jump_focus_requested = false;
+        self.editing_bookmark_id = None;
+        self.editing_bookmark_title_draft.clear();
+        self.editing_bookmark_focus_requested = false;
         self.zoom = 1.0;
         self.zoom_anchor = None;
         self.last_offset = Vec2::ZERO;
@@ -1929,12 +1951,12 @@ impl WebReaderApp {
             return;
         };
         let page = self.current_page;
-        let added = {
+        let removed_entry = {
             let nav = self.doc_nav.entry(doc_key.clone()).or_default();
             if let Some(pos) = nav.bookmarks.iter().position(|b| b.page == page) {
-                nav.bookmarks.remove(pos);
+                let removed = nav.bookmarks.remove(pos);
                 idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
-                false
+                Some(removed)
             } else {
                 nav.bookmarks.push(BookmarkEntry {
                     id: new_annotation_id(),
@@ -1945,25 +1967,35 @@ impl WebReaderApp {
                 });
                 nav.bookmarks.sort_by_key(|b| b.page);
                 idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
-                true
+                None
             }
         };
-        let msg = if added {
-            crate::trf!("已收藏第 {} 页书签", "Bookmarked page {}", page)
+        if let Some(removed) = removed_entry {
+            if self.editing_bookmark_id.as_deref() == Some(removed.id.as_str()) {
+                self.editing_bookmark_id = None;
+                self.editing_bookmark_focus_requested = false;
+            }
+            self.queue_bookmark_undo(ctx, doc_key, removed);
+            let msg = match self.lang() {
+                Lang::Zh => format!("已移除第 {page} 页书签"),
+                Lang::En => format!("Removed bookmark on page {page}"),
+            };
+            self.announce_polite(msg);
         } else {
-            crate::trf!("已移除第 {} 页书签", "Removed bookmark on page {}", page)
-        };
-        self.toast(ctx, msg);
+            let msg = crate::trf!("已收藏第 {} 页书签", "Bookmarked page {}", page);
+            self.toast(ctx, msg);
+        }
     }
 
-    fn remove_bookmark(&mut self, ctx: &egui::Context, bookmark_id: &str) {
+    fn rename_bookmark(&mut self, ctx: &egui::Context, bookmark_id: &str, title: &str) -> bool {
         let Some(doc_key) = self.active_doc_key() else {
-            return;
+            return false;
         };
-        let removed_page = if let Some(nav) = self.doc_nav.get_mut(&doc_key) {
-            if let Some(pos) = nav.bookmarks.iter().position(|b| b.id == bookmark_id) {
-                let page = nav.bookmarks[pos].page;
-                nav.bookmarks.remove(pos);
+        let trimmed = title.trim().to_string();
+        let updated_page = if let Some(nav) = self.doc_nav.get_mut(&doc_key) {
+            if let Some(bm) = nav.bookmarks.iter_mut().find(|b| b.id == bookmark_id) {
+                bm.title = trimmed.clone();
+                let page = bm.page;
                 idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
                 Some(page)
             } else {
@@ -1972,7 +2004,87 @@ impl WebReaderApp {
         } else {
             None
         };
-        if let Some(page) = removed_page {
+        if let Some(page) = updated_page {
+            let msg = if is_default_bookmark_title(page, &trimmed) {
+                match self.lang() {
+                    Lang::Zh => format!("已恢复第 {page} 页书签默认名称"),
+                    Lang::En => format!("Reset bookmark title on page {page}"),
+                }
+            } else {
+                match self.lang() {
+                    Lang::Zh => format!("已更新第 {page} 页书签名称：{trimmed}"),
+                    Lang::En => format!("Renamed bookmark on page {page} to {trimmed}"),
+                }
+            };
+            self.announce_polite(msg);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn queue_bookmark_undo(&mut self, ctx: &egui::Context, doc_key: String, entry: BookmarkEntry) {
+        let now = ctx.input(|i| i.time);
+        self.pending_bookmark_undo = Some(PendingBookmarkUndo {
+            doc_key,
+            entry,
+            deleted_at: now,
+        });
+    }
+
+    fn prune_expired_bookmark_undo(&mut self, now: f64) {
+        if self
+            .pending_bookmark_undo
+            .as_ref()
+            .is_some_and(|u| now - u.deleted_at >= UNDO_TOAST_LIFETIME_SECS)
+        {
+            self.pending_bookmark_undo = None;
+        }
+    }
+
+    fn undo_bookmark_deletion(&mut self, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|i| i.time);
+        self.prune_expired_bookmark_undo(now);
+        let Some(pending) = self.pending_bookmark_undo.take() else {
+            return false;
+        };
+        let page = pending.entry.page;
+        let nav = self.doc_nav.entry(pending.doc_key.clone()).or_default();
+        if !nav.bookmarks.iter().any(|b| b.id == pending.entry.id) {
+            nav.bookmarks.push(pending.entry);
+            nav.bookmarks.sort_by_key(|b| b.page);
+        }
+        idb::save_doc_nav(&pending.doc_key, nav, &self.ink_storage, ctx);
+        let msg = match self.lang() {
+            Lang::Zh => format!("已恢复第 {page} 页书签"),
+            Lang::En => format!("Restored bookmark on page {page}"),
+        };
+        self.toast(ctx, msg);
+        true
+    }
+
+    fn remove_bookmark(&mut self, ctx: &egui::Context, bookmark_id: &str) {
+        let Some(doc_key) = self.active_doc_key() else {
+            return;
+        };
+        let removed_entry = if let Some(nav) = self.doc_nav.get_mut(&doc_key) {
+            if let Some(pos) = nav.bookmarks.iter().position(|b| b.id == bookmark_id) {
+                let removed = nav.bookmarks.remove(pos);
+                idb::save_doc_nav(&doc_key, nav, &self.ink_storage, ctx);
+                Some(removed)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(removed) = removed_entry {
+            let page = removed.page;
+            if self.editing_bookmark_id.as_deref() == Some(removed.id.as_str()) {
+                self.editing_bookmark_id = None;
+                self.editing_bookmark_focus_requested = false;
+            }
+            self.queue_bookmark_undo(ctx, doc_key, removed);
             let msg = match self.lang() {
                 Lang::Zh => format!("已移除第 {page} 页书签"),
                 Lang::En => format!("Removed bookmark on page {page}"),
@@ -2574,8 +2686,17 @@ impl WebReaderApp {
                         self.outline_expanded.insert(path);
                     }
                 }
+                A11yAction::RenameBookmark { id, title } => {
+                    self.rename_bookmark(ctx, &id, &title);
+                }
                 A11yAction::RemoveBookmark(id) => {
                     self.remove_bookmark(ctx, &id);
+                }
+                A11yAction::UndoBookmarkDelete => {
+                    self.undo_bookmark_deletion(ctx);
+                }
+                A11yAction::DismissBookmarkUndo => {
+                    self.pending_bookmark_undo = None;
                 }
                 A11yAction::ToggleSearch => {
                     if self.doc.is_some() {
@@ -3106,6 +3227,14 @@ impl WebReaderApp {
         failed_acc.hash(&mut h);
 
         self.loading.hash(&mut h);
+        if let Some(undo) = &self.pending_bookmark_undo {
+            true.hash(&mut h);
+            undo.entry.id.hash(&mut h);
+            undo.entry.page.hash(&mut h);
+            undo.entry.title.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
         self.status_announcement.seq.hash(&mut h);
         self.status_announcement.text.hash(&mut h);
         self.status_announcement.assertive.hash(&mut h);
@@ -3571,6 +3700,10 @@ impl WebReaderApp {
             print_open: self.print_modal.open,
             print_busy: self.print_modal.busy,
             storage_error,
+            bookmark_undo: self.pending_bookmark_undo.as_ref().map(|u| BookmarkUndoSnapshot {
+                page: u.entry.page,
+                title: u.entry.title.clone(),
+            }),
             failed_pages,
             loading: self.loading,
             status_announcement: self.status_announcement.clone(),
@@ -4014,6 +4147,7 @@ impl WebReaderApp {
         let max_h = drawer_scroll_max_height(screen.height());
         let mut jump_page: Option<u32> = None;
         let mut toggle_bm = false;
+        let mut rename_bm: Option<(String, String)> = None;
         let mut remove_bm_id: Option<String> = None;
         let mut close_nav = false;
         let bookmarks: Vec<BookmarkEntry> = self
@@ -4268,24 +4402,32 @@ impl WebReaderApp {
                                                     ui.spacing_mut().item_spacing.y = 4.0;
                                                     for bm in &bookmarks {
                                                         let active = bm.page == self.current_page;
-                                                        let title = if bm.title.trim().is_empty()
-                                                            || bm.title
-                                                                == format!("第 {} 页", bm.page)
-                                                            || bm.title
-                                                                == format!("Page {}", bm.page)
-                                                        {
+                                                        let editing = self
+                                                            .editing_bookmark_id
+                                                            .as_deref()
+                                                            == Some(bm.id.as_str());
+                                                        let is_default =
+                                                            is_default_bookmark_title(
+                                                                bm.page,
+                                                                &bm.title,
+                                                            );
+                                                        let title = if is_default {
                                                             crate::trf!(
                                                                 "第 {} 页",
                                                                 "Page {}",
                                                                 bm.page
                                                             )
                                                         } else {
-                                                            format!("P.{} · {}", bm.page, bm.title)
+                                                            format!(
+                                                                "P.{} · {}",
+                                                                bm.page,
+                                                                bm.title.trim()
+                                                            )
                                                         };
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().item_spacing.x = 4.0;
                                                             let row_w =
-                                                                (ui.available_width() - 32.0)
+                                                                (ui.available_width() - 62.0)
                                                                     .max(80.0);
                                                             let resp = glass_ui::nav_row(
                                                                 ui,
@@ -4334,6 +4476,31 @@ impl WebReaderApp {
                                                             }
                                                             if glass_ui::icon_button(
                                                                 ui,
+                                                                IconKind::Pen,
+                                                                tr("重命名书签", "Rename bookmark"),
+                                                                editing,
+                                                                palette,
+                                                                26.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                if editing {
+                                                                    self.editing_bookmark_id = None;
+                                                                    self.editing_bookmark_focus_requested = false;
+                                                                } else {
+                                                                    self.editing_bookmark_id =
+                                                                        Some(bm.id.clone());
+                                                                    self.editing_bookmark_title_draft =
+                                                                        if is_default {
+                                                                            String::new()
+                                                                        } else {
+                                                                            bm.title.trim().to_owned()
+                                                                        };
+                                                                    self.editing_bookmark_focus_requested = true;
+                                                                }
+                                                            }
+                                                            if glass_ui::icon_button(
+                                                                ui,
                                                                 IconKind::Trash,
                                                                 tr("删除书签", "Delete bookmark"),
                                                                 false,
@@ -4345,6 +4512,98 @@ impl WebReaderApp {
                                                                 remove_bm_id = Some(bm.id.clone());
                                                             }
                                                         });
+                                                        if self.editing_bookmark_id.as_deref()
+                                                            == Some(bm.id.as_str())
+                                                        {
+                                                            let hint = crate::trf!(
+                                                                "第 {} 页",
+                                                                "Page {}",
+                                                                bm.page
+                                                            );
+                                                            let label = crate::trf!(
+                                                                "第 {} 页书签名称",
+                                                                "Bookmark title for page {}",
+                                                                bm.page
+                                                            );
+                                                            let edit_resp = glass_ui::labeled_text_edit(
+                                                                ui,
+                                                                egui::TextEdit::singleline(
+                                                                    &mut self
+                                                                        .editing_bookmark_title_draft,
+                                                                )
+                                                                .desired_width(f32::INFINITY)
+                                                                .hint_text(&hint),
+                                                                &label,
+                                                                palette,
+                                                            );
+                                                            if self.editing_bookmark_focus_requested
+                                                            {
+                                                                edit_resp.request_focus();
+                                                                self.editing_bookmark_focus_requested = false;
+                                                            }
+                                                            let pressed_enter = (edit_resp
+                                                                .has_focus()
+                                                                || edit_resp.lost_focus())
+                                                                && ui.input(|i| {
+                                                                    i.key_pressed(egui::Key::Enter)
+                                                                });
+                                                            let pressed_escape = (edit_resp
+                                                                .has_focus()
+                                                                || edit_resp.lost_focus())
+                                                                && ui.input(|i| {
+                                                                    i.key_pressed(egui::Key::Escape)
+                                                                });
+                                                            let mut decision: Option<bool> = None;
+                                                            if pressed_escape {
+                                                                ui.input_mut(|i| {
+                                                                    i.consume_key(
+                                                                        egui::Modifiers::NONE,
+                                                                        egui::Key::Escape,
+                                                                    );
+                                                                });
+                                                                decision = Some(false);
+                                                            } else if pressed_enter {
+                                                                decision = Some(true);
+                                                            }
+                                                            ui.horizontal(|ui| {
+                                                                if glass_ui::chip(
+                                                                    ui,
+                                                                    None,
+                                                                    tr("保存", "Save"),
+                                                                    true,
+                                                                    palette,
+                                                                    24.0,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    decision = Some(true);
+                                                                }
+                                                                if glass_ui::chip(
+                                                                    ui,
+                                                                    None,
+                                                                    tr("取消", "Cancel"),
+                                                                    false,
+                                                                    palette,
+                                                                    24.0,
+                                                                )
+                                                                .clicked()
+                                                                {
+                                                                    decision = Some(false);
+                                                                }
+                                                            });
+                                                            if let Some(save) = decision {
+                                                                if save {
+                                                                    rename_bm = Some((
+                                                                        bm.id.clone(),
+                                                                        self.editing_bookmark_title_draft
+                                                                            .trim()
+                                                                            .to_owned(),
+                                                                    ));
+                                                                }
+                                                                self.editing_bookmark_id = None;
+                                                                self.editing_bookmark_focus_requested = false;
+                                                            }
+                                                        }
                                                     }
                                                 });
                                         });
@@ -4364,6 +4623,9 @@ impl WebReaderApp {
         }
         if toggle_bm {
             self.toggle_bookmark_current_page(ctx);
+        }
+        if let Some((id, title)) = rename_bm {
+            self.rename_bookmark(ctx, &id, &title);
         }
         if let Some(id) = remove_bm_id {
             self.remove_bookmark(ctx, &id);
@@ -5480,6 +5742,105 @@ impl WebReaderApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 
+    fn show_undo_toast(
+        &mut self,
+        ctx: &egui::Context,
+        chrome: &ActiveHudChrome,
+        palette: &YejianPalette,
+    ) {
+        let now = ctx.input(|i| i.time);
+        let Some(pending) = self.pending_bookmark_undo.clone() else {
+            return;
+        };
+        let elapsed = (now - pending.deleted_at).max(0.0);
+        if elapsed >= UNDO_TOAST_LIFETIME_SECS {
+            self.pending_bookmark_undo = None;
+            return;
+        }
+        let elapsed_f32 = elapsed as f32;
+        let lifetime_f32 = UNDO_TOAST_LIFETIME_SECS as f32;
+        let alpha = (elapsed_f32 / 0.14)
+            .min((lifetime_f32 - elapsed_f32) / 0.24)
+            .clamp(0.0, 1.0);
+        if alpha < 1.0 {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+                (lifetime_f32 - 0.24 - elapsed_f32).max(0.05),
+            ));
+        }
+
+        let label = if is_default_bookmark_title(pending.entry.page, &pending.entry.title) {
+            crate::trf!("已移除第 {} 页书签", "Removed bookmark on page {}", pending.entry.page)
+        } else {
+            crate::trf!(
+                "已移除第 {} 页书签 · {}",
+                "Removed page {} · {}",
+                pending.entry.page,
+                pending.entry.title.trim()
+            )
+        };
+        let max_w = (chrome.screen.width() - 32.0).clamp(200.0, 440.0);
+        let est_w = (label.chars().count() as f32 * 8.0 + 110.0).clamp(210.0, max_w);
+        let non_interactive_toast_visible = self.loading
+            || self
+                .toast
+                .as_ref()
+                .is_some_and(|(_, at, _)| now - *at <= 3.5);
+        let mut anchor_offset =
+            compute_undo_toast_anchor_offset(chrome, est_w, non_interactive_toast_visible);
+        anchor_offset.y += 6.0 * (1.0 - alpha);
+
+        let mut undo_clicked = false;
+        egui::Area::new(egui::Id::unique("yejian-web-undo-toast"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_BOTTOM, anchor_offset)
+            .constrain_to(chrome.screen)
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(alpha);
+                floating_glass(ui, palette, 14.0, Margin::symmetric(14, 10), |ui| {
+                    ui.set_min_width(210.0);
+                    ui.set_max_width(max_w);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&label)
+                                    .size(12.5)
+                                    .color(palette.text_primary),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let undo_btn = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(tr("撤销", "Undo"))
+                                            .size(12.5)
+                                            .strong()
+                                            .color(palette.accent),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(tr(
+                                    "立即恢复刚才删除的书签",
+                                    "Restore the removed bookmark immediately",
+                                ));
+                            if undo_btn.clicked() {
+                                undo_clicked = true;
+                            }
+                        });
+                    });
+                });
+            });
+
+        if undo_clicked {
+            self.undo_bookmark_deletion(ctx);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.dev.screenshot.clone() else {
@@ -5660,6 +6021,7 @@ impl eframe::App for WebReaderApp {
             drawer: drawer_rect,
         };
         self.show_toast(&ctx, &hud_chrome, &palette);
+        self.show_undo_toast(&ctx, &hud_chrome, &palette);
 
         let pages = self.doc.as_ref().map(|d| {
             let total = d.doc.page_count();
@@ -5861,6 +6223,9 @@ impl WebReaderApp {
             self.ink.confirm_clear_page = None;
         } else if self.page_jump_editing {
             self.page_jump_editing = false;
+        } else if self.editing_bookmark_id.is_some() {
+            self.editing_bookmark_id = None;
+            self.editing_bookmark_focus_requested = false;
         } else if self.search.open {
             self.search.close();
         } else if self.focus_flight.open {
@@ -6117,6 +6482,33 @@ fn compute_toast_anchor_offset(chrome: &ActiveHudChrome, toast_width: f32) -> Ve
     bottom_offset = bottom_offset.min(max_bottom_offset);
 
     vec2(x_offset, -bottom_offset)
+}
+
+fn is_default_bookmark_title(page: u32, title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || trimmed == format!("第 {} 页", page)
+        || trimmed == format!("Page {}", page)
+}
+
+/// Compute the `(x, -y)` anchor offset for the interactive Web bookmark Undo toast, building on
+/// [`compute_toast_anchor_offset`] so it avoids `ActiveHudChrome` controls and stacks above the
+/// non-interactive loading/status toast whenever both are visible.
+fn compute_undo_toast_anchor_offset(
+    chrome: &ActiveHudChrome,
+    toast_width: f32,
+    non_interactive_toast_visible: bool,
+) -> Vec2 {
+    let mut offset = compute_toast_anchor_offset(chrome, toast_width);
+    if non_interactive_toast_visible {
+        let stacked_bottom = -offset.y + TOAST_ESTIMATED_HEIGHT + 12.0;
+        let max_bottom = (chrome.screen.bottom()
+            - (chrome.top_bar_bottom + 8.0)
+            - TOAST_ESTIMATED_HEIGHT)
+            .max(TOAST_MIN_BOTTOM_MARGIN);
+        offset.y = -stacked_bottom.min(max_bottom);
+    }
+    offset
 }
 
 const STORAGE_BANNER_MARGIN: f32 = 16.0;
@@ -6458,6 +6850,10 @@ mod tests {
             outline_expanded: HashSet::new(),
             search: WebSearchState::default(),
             doc_nav: HashMap::new(),
+            editing_bookmark_id: None,
+            editing_bookmark_title_draft: String::new(),
+            editing_bookmark_focus_requested: false,
+            pending_bookmark_undo: None,
             focus_flight: FocusFlightController::from_log(FlightLogState::default()),
             sound: Default::default(),
             zoom: 1.0,
@@ -8275,5 +8671,178 @@ mod tests {
         app.handle_escape_key();
         assert!(!app.print_modal.open);
         assert!(!app.ink.active());
+    }
+
+    #[test]
+    fn web_bookmark_rename_trims_clears_and_round_trips_doc_nav() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample.pdf".into(), TEST_PDF.to_vec(), None);
+        let doc_key = app.active_doc_key().unwrap();
+
+        app.toggle_bookmark_current_page(&ctx);
+        let bm_id = app.doc_nav[&doc_key].bookmarks[0].id.clone();
+
+        // Rename trims leading/trailing whitespace and emits polite announcement.
+        assert!(app.rename_bookmark(&ctx, &bm_id, "  Key Findings  "));
+        assert_eq!(app.doc_nav[&doc_key].bookmarks[0].title, "Key Findings");
+        assert!(!app.status_announcement.assertive);
+        assert_eq!(
+            app.status_announcement.text,
+            "Renamed bookmark on page 1 to Key Findings"
+        );
+
+        // Persisted JSON round-trips custom title cleanly.
+        let json = yejian_core::serialize_doc_nav(&app.doc_nav[&doc_key]).unwrap();
+        let restored = yejian_core::deserialize_doc_nav(&json).unwrap();
+        assert_eq!(restored.bookmarks[0].id, bm_id);
+        assert_eq!(restored.bookmarks[0].title, "Key Findings");
+
+        // Clearing title stores empty string so UI falls back to default localized page label.
+        assert!(app.rename_bookmark(&ctx, &bm_id, "   "));
+        assert!(app.doc_nav[&doc_key].bookmarks[0].title.is_empty());
+        assert_eq!(
+            app.status_announcement.text,
+            "Reset bookmark title on page 1"
+        );
+
+        // Escape cancels inline bookmark editing before closing the nav drawer.
+        app.nav_drawer_open = true;
+        app.editing_bookmark_id = Some(bm_id);
+        app.handle_escape_key();
+        assert!(app.editing_bookmark_id.is_none());
+        assert!(app.nav_drawer_open);
+    }
+
+    #[test]
+    fn web_bookmark_undo_restores_from_drawer_and_toolbar_and_expires_after_8s() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample.pdf".into(), TEST_PDF.to_vec(), None);
+        let doc_key = app.active_doc_key().unwrap();
+
+        // Create and rename a bookmark.
+        app.toggle_bookmark_current_page(&ctx);
+        let bm_id = app.doc_nav[&doc_key].bookmarks[0].id.clone();
+        assert!(app.rename_bookmark(&ctx, &bm_id, "Executive Summary"));
+
+        // 1. Delete via drawer remove_bookmark -> queues undo -> restore preserves ID and title.
+        app.remove_bookmark(&ctx, &bm_id);
+        assert!(app.doc_nav[&doc_key].bookmarks.is_empty());
+        assert!(app.pending_bookmark_undo.is_some());
+        assert!(app.undo_bookmark_deletion(&ctx));
+        assert!(app.pending_bookmark_undo.is_none());
+        assert_eq!(app.doc_nav[&doc_key].bookmarks.len(), 1);
+        assert_eq!(app.doc_nav[&doc_key].bookmarks[0].id, bm_id);
+        assert_eq!(app.doc_nav[&doc_key].bookmarks[0].title, "Executive Summary");
+
+        // 2. Delete via toolbar toggle_bookmark_current_page -> queues undo -> restore works.
+        app.toggle_bookmark_current_page(&ctx);
+        assert!(app.doc_nav[&doc_key].bookmarks.is_empty());
+        assert!(app.pending_bookmark_undo.is_some());
+        assert!(app.undo_bookmark_deletion(&ctx));
+        assert_eq!(app.doc_nav[&doc_key].bookmarks.len(), 1);
+        assert_eq!(app.doc_nav[&doc_key].bookmarks[0].id, bm_id);
+        assert_eq!(app.doc_nav[&doc_key].bookmarks[0].title, "Executive Summary");
+
+        // 3. Undo expires after 8 seconds.
+        app.remove_bookmark(&ctx, &bm_id);
+        let deleted_at = app.pending_bookmark_undo.as_ref().unwrap().deleted_at;
+        app.prune_expired_bookmark_undo(deleted_at + 7.9);
+        assert!(app.pending_bookmark_undo.is_some());
+        app.prune_expired_bookmark_undo(deleted_at + 8.0);
+        assert!(app.pending_bookmark_undo.is_none());
+    }
+
+    #[test]
+    fn web_undo_toast_stacks_above_non_interactive_toast_without_overlap() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let chrome = ActiveHudChrome {
+            screen,
+            top_bar_bottom: 48.0,
+            bottom_pill: Some(Rect::from_min_size(pos2(500.0, 740.0), vec2(280.0, 42.0))),
+            ink_toolbar: None,
+            flight_hud: None,
+            drawer: None,
+        };
+        let base_offset = compute_toast_anchor_offset(&chrome, 280.0);
+        let alone_offset = compute_undo_toast_anchor_offset(&chrome, 280.0, false);
+        assert_eq!(alone_offset, base_offset);
+
+        let stacked_offset = compute_undo_toast_anchor_offset(&chrome, 280.0, true);
+        let base_top = screen.bottom() + base_offset.y - TOAST_ESTIMATED_HEIGHT;
+        let stacked_bottom = screen.bottom() + stacked_offset.y;
+        assert!(
+            stacked_bottom <= base_top - 10.0,
+            "undo toast ({stacked_bottom}) should sit cleanly above loading/status toast ({base_top})"
+        );
+        assert!(
+            stacked_bottom - TOAST_ESTIMATED_HEIGHT >= chrome.top_bar_bottom,
+            "undo toast should never clip into the top bar"
+        );
+    }
+
+    #[test]
+    fn web_a11y_actions_rename_and_undo_bookmark_with_polite_announcements() {
+        let ctx = egui::Context::default();
+        let mut app = make_test_web_app();
+        app.settings.lang = "en".into();
+        app.open_bytes(&ctx, "sample.pdf".into(), TEST_PDF.to_vec(), None);
+
+        app.handle_a11y_actions(
+            &ctx,
+            vec![
+                A11yAction::ToggleNavDrawer,
+                A11yAction::SelectNavTab(A11yNavTab::Bookmarks),
+                A11yAction::ToggleBookmark,
+            ],
+        );
+        app.sync_a11y();
+        let bm_id = app.a11y.last_snapshot().unwrap().nav.bookmarks[0].id.clone();
+
+        // Rename via A11yAction -> updates snapshot and emits polite announcement.
+        app.handle_a11y_actions(
+            &ctx,
+            vec![A11yAction::RenameBookmark {
+                id: bm_id.clone(),
+                title: "  Appendix A  ".into(),
+            }],
+        );
+        assert!(!app.status_announcement.assertive);
+        assert_eq!(
+            app.status_announcement.text,
+            "Renamed bookmark on page 1 to Appendix A"
+        );
+        app.sync_a11y();
+        assert_eq!(
+            app.a11y.last_snapshot().unwrap().nav.bookmarks[0].title,
+            "Appendix A"
+        );
+
+        // Delete via A11yAction -> exposes bookmark_undo in snapshot.
+        app.handle_a11y_actions(&ctx, vec![A11yAction::RemoveBookmark(bm_id.clone())]);
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert!(snap.nav.bookmarks.is_empty());
+        assert_eq!(
+            snap.bookmark_undo,
+            Some(BookmarkUndoSnapshot {
+                page: 1,
+                title: "Appendix A".into(),
+            })
+        );
+
+        // Undo via A11yAction -> restores bookmark with custom title and clears bookmark_undo.
+        app.handle_a11y_actions(&ctx, vec![A11yAction::UndoBookmarkDelete]);
+        assert!(!app.status_announcement.assertive);
+        assert_eq!(app.status_announcement.text, "Restored bookmark on page 1");
+        app.sync_a11y();
+        let snap = app.a11y.last_snapshot().unwrap();
+        assert!(snap.bookmark_undo.is_none());
+        assert_eq!(snap.nav.bookmarks.len(), 1);
+        assert_eq!(snap.nav.bookmarks[0].id, bm_id);
+        assert_eq!(snap.nav.bookmarks[0].title, "Appendix A");
     }
 }
